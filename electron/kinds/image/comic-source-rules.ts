@@ -3,7 +3,7 @@ import type {ComicCatalog,ComicProxy} from '../../../src/types/comic-ingest.ts'
 import {parseProxyInput,serializeProxyInput} from '../../services/network/proxy-rules.ts'
 
 // Pinned to jmcomic 2.7.11. Changes to upstream domains need an adapter update.
-export const JM_API_HOSTS=['www.cdnhjk.net','www.cdngwc.cc','www.cdngwc.net','www.cdngwc.club']
+export const JM_API_HOSTS=['www.cdngwc.net','www.cdnbtd.cc','www.cdnutc.cc','www.cdngwc.club']
 export const JM_IMAGE_HOSTS=['cdn-msp.jmapiproxy1.cc','cdn-msp.jmapiproxy2.cc','cdn-msp2.jmapiproxy2.cc','cdn-msp3.jmapiproxy2.cc','cdn-msp.jmapinodeudzn.net','cdn-msp3.jmapinodeudzn.net']
 export const JM_WEB_HOSTS=['18comic.vip','18comic.org','18comic.com','jmcomic.me','jmcomic1.me','jmcomic2.me']
 export const JM_ADAPTER_VERSION='jmcomic-2.7.11/baoyi-1'

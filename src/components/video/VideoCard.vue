@@ -28,22 +28,27 @@ let frameController = new AbortController()
 let leaveTimer:ReturnType<typeof setTimeout>|undefined
 const frameIndex=computed(()=>{const times=frames.state.value?.times||[],target=position.value*(frames.state.value?.duration||0);return Math.max(0,times.reduce((best,time,index)=>Math.abs(time-target)<Math.abs(times[best]-target)?index:best,0))})
 function stopFrames(){frameController.abort();hover.leave();clearTimeout(leaveTimer);leaveTimer=undefined;frames.stop();const session=frameSession.value;frameSession.value=null;frameActive.value=false;frameClosing.value=false;frameMessage.value='';releaseVideoHover(stopFrames);if(session)void window.baoyi.video.preview.release(session.token).catch(() => { /* best-effort */ })}
+const hasPlayableLocal = computed(() =>
+  props.episode
+    ? props.episode.assets.some(asset => asset.role === 'video' && asset.state === 'present')
+    : props.item.available_files !== 0
+)
 async function startFrames(){
-  if(props.selectable||props.item.media_kind&&props.item.media_kind!=='video')return
+  if(props.selectable||!hasPlayableLocal.value||props.item.media_kind&&props.item.media_kind!=='video')return
   stopFrames()
   claimVideoHover(stopFrames);frameController=new AbortController();const {signal}=frameController;position.value=0;frameActive.value=true;frameMessage.value=tr("正在查找本地视频…")
   try{
     const choices=await window.baoyi.video.preview.choices(props.item.id,props.episode?.id);if(signal.aborted)return
     const remembered=recentVideoAsset(props.item.id,props.episode?.id),selected=choices.assets.find(asset=>asset.key===remembered)
     const episode=choices.assets[0]?.episodeId,versions=choices.assets.filter(asset=>asset.episodeId===episode),asset=selected||versions[0]
-    if(!asset){frameMessage.value=tr("没有可用的本地视频");return}
+    if(!asset){stopFrames();return}
     const session=await window.baoyi.video.preview.open(props.item.id,asset.key)
     if(signal.aborted){await window.baoyi.video.preview.release(session.token);return}
     frameSession.value=session;frameMessage.value='';await frames.start(session.token)
   }catch(e){if(!signal.aborted)frameMessage.value=errorMessage(e)}
 }
 const hover=videoFrameHover(()=>void startFrames())
-function enter(event:PointerEvent){keepFrames();if(frameActive.value)return;if(!props.selectable&&event.pointerType!=='touch')hover.enter()}
+function enter(event:PointerEvent){keepFrames();if(frameActive.value)return;if(!props.selectable&&hasPlayableLocal.value&&event.pointerType!=='touch')hover.enter()}
 function keepFrames(){clearTimeout(leaveTimer);frameClosing.value=false}
 function leaveFrames(){hover.leave();clearTimeout(leaveTimer);leaveTimer=setTimeout(()=>{frameClosing.value=true;leaveTimer=setTimeout(stopFrames,120)},140)}
 function previewFromFrame(){const session=frameSession.value,seconds=frames.state.value?.times[frameIndex.value]||0;stopFrames();void preview.open(props.item.id,props.episode?.id,seconds,session?.asset.key)}
@@ -93,9 +98,9 @@ const videoCount = computed(() => typeof props.item.available_files === 'number'
 </script>
 
 <template>
-  <article class="card" :class="{ 'card--selected': selectable && selected }" :title="title" @pointerenter="enter" @pointerleave="leaveFrames" @focusout="!($event.relatedTarget&&($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node))&&leaveFrames()">
+  <article class="card" :class="{ 'card--selected': selectable && selected }" :title="title" @focusout="!($event.relatedTarget&&($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node))&&leaveFrames()">
     <button class="card__open" :disabled="selectable && locked" type="button" :aria-label="(selectable?$t('选择作品：'):$t('打开作品：'))+title" :aria-pressed="selectable ? selected : undefined" @click="selectable ? $emit('select', item.id, $event) : $emit('open', item.id)" @keydown.space="space">
-    <div ref="anchor" class="card__poster" :style="{ '--hue': hue }">
+    <div ref="anchor" class="card__poster" :style="{ '--hue': hue }" @pointerenter="enter" @pointerleave="leaveFrames">
       <img v-if="poster && !posterFailed" :src="poster" :alt="title" class="card__img"
         @error="posterFailed = true; !episode && $emit('poster-error', item.id)" />
       <span v-else class="card__initial">{{ initial }}</span>
@@ -128,7 +133,7 @@ const videoCount = computed(() => typeof props.item.available_files === 'number'
       </template>
     </div>
     </button>
-    <button v-if="!selectable&&(!item.media_kind||item.media_kind==='video')" class="card__preview" :aria-label="$t('试看视频')" :title="$t('内嵌试看')" @click="previewFromFrame"><Play :size="15"/></button>
+    <button v-if="!selectable&&hasPlayableLocal&&(!item.media_kind||item.media_kind==='video')" class="card__preview" :aria-label="$t('试看视频')" :title="$t('内嵌试看')" @pointerenter="keepFrames" @pointerleave="leaveFrames" @click="previewFromFrame"><Play :size="15"/></button>
     <VideoHoverPreview v-if="frameActive&&anchor" :anchor="anchor" :closing="frameClosing" :state="frames.state.value" :message="frameMessage||frames.error.value" :label="frameSession?.asset.label||frameSession?.asset.name||''" :position="position" @enter="keepFrames" @leave="leaveFrames" @close="stopFrames" @seek="position=$event" @play="previewFromFrame" @open="stopFrames();$emit('open',item.id)"/>
   </article>
 </template>

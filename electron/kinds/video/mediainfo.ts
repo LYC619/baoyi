@@ -292,26 +292,52 @@ function findWasm(): string {
   return ''
 }
 
-/** WASM 模块只初始化一次。它有几 MB，每个文件重来一遍会把扫描拖垮 */
-let cached: Promise<unknown> | null = null
+interface MediaInfoInstance {
+  analyzeData: (
+    size: () => Promise<number>,
+    read: (chunkSize: number, offset: number) => Promise<Uint8Array>
+  ) => Promise<unknown>
+}
 
-async function getMediaInfo(): Promise<unknown> {
-  if (cached) return cached
-  cached = (async () => {
-    const wasmPath = findWasm()
-    const mod = (await import('mediainfo.js')) as unknown as {
-      default: (opts: Record<string, unknown>) => Promise<unknown>
-    }
-    return mod.default({
-      format: 'object',
-      // 不要封面数据：base64 的图片会让结果对象大出几个数量级，
-      // 而海报我们另有来源（侧车图片 + 联网）
-      coverData: false,
-      // 全量标签同理，详情页用不上，只会让映射函数要处理的键翻几倍
-      full: false,
-      locateFile: (p: string, prefix: string) => (wasmPath ? wasmPath : prefix + p)
+/** WASM 模块只初始化一次。它有几 MB，每个文件重来一遍会把扫描拖垮 */
+let cached: Promise<MediaInfoInstance> | null = null
+
+/**
+ * 底层 WASM 实例带可变解析状态，不能并发重入 analyzeData；
+ * 用模块内串行队列保护完整读取与解析周期，无论成功或异常都一定释放锁。
+ */
+let analyzeQueue: Promise<void> = Promise.resolve()
+
+function withMediaInfoLock<T>(task: () => Promise<T>): Promise<T> {
+  const next = analyzeQueue.then(task, task)
+  analyzeQueue = next.then(
+    () => undefined,
+    () => undefined
+  )
+  return next
+}
+
+async function getMediaInfo(): Promise<MediaInfoInstance> {
+  if (!cached) {
+    cached = (async () => {
+      const wasmPath = findWasm()
+      const mod = (await import('mediainfo.js')) as unknown as {
+        default: (opts: Record<string, unknown>) => Promise<MediaInfoInstance>
+      }
+      return mod.default({
+        format: 'object',
+        // 不要封面数据：base64 的图片会让结果对象大出几个数量级，
+        // 而海报我们另有来源（侧车图片 + 联网）
+        coverData: false,
+        // 全量标签同理，详情页用不上，只会让映射函数要处理的键翻几倍
+        full: false,
+        locateFile: (p: string, prefix: string) => (wasmPath ? wasmPath : prefix + p)
+      })
+    })().catch((err) => {
+      cached = null
+      throw err
     })
-  })()
+  }
   return cached
 }
 
@@ -323,32 +349,31 @@ async function getMediaInfo(): Promise<unknown> {
  * 详情页少几行，但条目还在。
  */
 export async function readContainerInfo(filePath: string): Promise<ContainerInfo | null> {
-  let handle: fsp.FileHandle | null = null
   try {
-    const mi = (await getMediaInfo()) as {
-      analyzeData: (
-        size: () => Promise<number>,
-        read: (chunkSize: number, offset: number) => Promise<Uint8Array>
-      ) => Promise<unknown>
-    }
     const stat = await fsp.stat(filePath)
     if (!stat.isFile() || stat.size === 0) return null
 
-    handle = await fsp.open(filePath, 'r')
-    const fh = handle
-    const result = await mi.analyzeData(
-      () => Promise.resolve(stat.size),
-      async (chunkSize: number, offset: number) => {
-        const buf = new Uint8Array(chunkSize)
-        const { bytesRead } = await fh.read(buf, 0, chunkSize, offset)
-        return buf.subarray(0, bytesRead)
+    return await withMediaInfoLock(async () => {
+      let handle: fsp.FileHandle | null = null
+      try {
+        const mi = await getMediaInfo()
+        handle = await fsp.open(filePath, 'r')
+        const fh = handle
+        const result = await mi.analyzeData(
+          () => Promise.resolve(stat.size),
+          async (chunkSize: number, offset: number) => {
+            const buf = new Uint8Array(chunkSize)
+            const { bytesRead } = await fh.read(buf, 0, chunkSize, offset)
+            return buf.subarray(0, bytesRead)
+          }
+        )
+        return mapMediaInfo(result)
+      } finally {
+        if (handle) await handle.close().catch(() => { /* best-effort */ })
       }
-    )
-    return mapMediaInfo(result)
+    })
   } catch {
     return null
-  } finally {
-    if (handle) await handle.close().catch(() => { /* best-effort */ })
   }
 }
 

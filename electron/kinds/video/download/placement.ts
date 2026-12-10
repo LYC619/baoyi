@@ -62,8 +62,8 @@ export function promoteDownloadDirectory(d: SqlDb, resourceId: string, change: V
   d.exec('SAVEPOINT promote_directory')
   try {
     for (const [table, key, fields] of [
-      ['resource', 'id', ['path', 'source_dir', 'icon_path']], ['video_meta', 'resource_id', ['poster_path', 'fanart_path']],
-      ['episode', 'resource_id', ['path', 'poster_path']], ['video_assets', 'resource_id', ['path']],
+      ['resource', 'id', ['path', 'source_dir', 'icon_path']], ['video_meta', 'resource_id', ['poster_path', 'thumbnail_path', 'fanart_path']],
+      ['episode', 'resource_id', ['path', 'poster_path', 'thumbnail_path']], ['video_assets', 'resource_id', ['path']],
       ['video_directories', 'resource_id', ['directory_path']]
     ] as Array<[string, string, string[]]>) {
       for (const row of d.prepare(`SELECT * FROM ${table} WHERE ${key} = ?`).all(resourceId) as Array<Record<string, any>>) {

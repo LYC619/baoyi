@@ -1,6 +1,8 @@
 import vm from 'node:vm'
 import { tr } from '../src/i18n/core.ts'
-import {transform} from 'esbuild'
+import { transform } from 'esbuild'
+import { compileScript, parse } from '@vue/compiler-sfc'
+import * as Vue from 'vue'
 import {createBackup,listBackups,previewRestore,restoreBackup,backupScope} from '../electron/kinds/game/backup.ts'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
@@ -83,7 +85,7 @@ test('leaving a game cancels pending save confirmations and stale retention prom
   const extract=async(name:string,endMarker:string)=>{const start=source.indexOf('async function '+name+'('),end=source.indexOf(endMarker,start);return (await transform(source.slice(start,end),{loader:'ts',format:'esm'})).code}
   const backup=await extract('backupSave','\n/**'),restore=await extract('restore','\nasync function dropBackup')
   const lifecycle=(await transform(source.slice(source.indexOf('let saveAction:'),source.indexOf('async function loadBackups')),{loader:'ts',format:'esm'})).code
-  const make=()=>{const calls:string[]=[],unmount:Array<()=>void>=[];const context={tr,AbortController,onBeforeUnmount:(fn:()=>void)=>unmount.push(fn),unmount:()=>unmount.forEach(fn=>fn()),calls,item:{value:{id:'A'}},props:{id:'A'},backingUp:{value:''},restoring:{value:''},restoreTargets:{value:{}},formatBytes:String,formatDateTime:String,refreshBackups:async()=>{},success:()=>{},pruneOver:async()=>{calls.push('prune')},error:()=>{},errorMessage:String,window:{confirm:()=>{calls.push('confirm');return true},baoyi:{game:{previewBackup:async(..._args:any[])=>({files:1,bytes:1}),backupSave:async(id:string)=>{calls.push('backup '+id);return {ok:true,backup:{size_bytes:1},over:[{}]}},previewRestore:async(..._args:any[])=>({added:[],changed:[],removed:[],unchanged:0}),restoreBackup:async()=>{calls.push('restore');return {ok:true}}}}}};vm.createContext(context);vm.runInContext(lifecycle,context);return context}
+  const make=()=>{const calls:string[]=[],unmount:Array<()=>void>=[];const context={tr,AbortController,confirmDialog:async()=>{calls.push('confirm');return true},onBeforeUnmount:(fn:()=>void)=>unmount.push(fn),unmount:()=>unmount.forEach(fn=>fn()),calls,item:{value:{id:'A'}},props:{id:'A'},backingUp:{value:''},restoring:{value:''},restoreTargets:{value:{}},formatBytes:String,formatDateTime:String,refreshBackups:async()=>{},success:()=>{},pruneOver:async()=>{calls.push('prune')},error:()=>{},errorMessage:String,window:{confirm:()=>{calls.push('confirm');return true},baoyi:{game:{previewBackup:async(..._args:any[])=>({files:1,bytes:1}),backupSave:async(id:string)=>{calls.push('backup '+id);return {ok:true,backup:{size_bytes:1},over:[{}]}},previewRestore:async(..._args:any[])=>({added:[],changed:[],removed:[],unchanged:0}),restoreBackup:async()=>{calls.push('restore');return {ok:true}}}}}};vm.createContext(context);vm.runInContext(lifecycle,context);return context}
   for(const method of ['backup','restore']){
     const c=make();let release!:(value:any)=>void;const gate=new Promise<any>(r=>release=r)
     c.window.baoyi.game[method==='backup'?'previewBackup':'previewRestore']=async()=>gate
@@ -112,4 +114,92 @@ test('PDF header preview, bounded local markdown images, multi-sheet workbook an
     assert.equal(made.ok,true);assert.equal(made.backup?.note,'打最终Boss前')
     assert.equal(listBackups(f.db,f.id)[0]?.note,'打最终Boss前')
   }finally{f.close();fs.rmSync(outside,{recursive:true,force:true})}
+})
+
+test('GameNotes preserves pending edits on current-note click/switch and clears active draft on conflict reload',async()=>{
+  const source=fs.readFileSync(new URL('../src/components/game/GameNotes.vue',import.meta.url),'utf8')
+  const compiled=compileScript(parse(source).descriptor,{id:'game-notes-regression',inlineTemplate:false}).content
+  const js=(await transform(compiled,{loader:'ts',format:'cjs'})).code
+  const mountNotes=(db:DatabaseSync,gameId:string,storage:Map<string,string>,saves:string[])=>{
+    const hooks:Array<()=>void>=[]
+    const mocks:Record<string,unknown>={
+      vue:{...Vue,onBeforeUnmount:(fn:()=>void)=>hooks.push(fn)},
+      '../../i18n/index.ts':{tr},
+      '@/composables/useDialog':{confirmDialog:async()=>true},
+      '@/composables/useToast':{useToast:()=>({error:(message:string)=>{throw new Error(message)}})},
+      '@/utils':{errorMessage:String,formatDateTime:String},
+      '@/utils/game-notes':{markdownLines,toggleMarkdownTask},
+      'lucide-vue-next':{},
+      './GameMarkdown.vue':{},
+      '@/components/library/LibraryToolbarMenu.vue':{}
+    }
+    const mod:{exports:{default?:any}}={exports:{}}
+    const context={
+      module:mod,exports:mod.exports,require:(name:string)=>{if(name in mocks)return mocks[name];throw new Error('Unexpected require: '+name)},
+      Buffer,console,Error,AbortController,setTimeout,clearTimeout,
+      localStorage:{getItem:(k:string)=>storage.get(k)??null,setItem:(k:string,v:string)=>storage.set(k,v),removeItem:(k:string)=>storage.delete(k)},
+      window:{baoyi:{game:{notes:{
+        list:async(id:string)=>listGameNotes(db,id),
+        save:async(id:string,input:any)=>{const saved=saveGameNote(db,id,input);saves.push(saved.body);return saved},
+        remove:async(id:string,noteId:string,expectedUpdatedAt:number)=>removeGameNote(db,id,noteId,expectedUpdatedAt)
+      }}}}
+    }
+    vm.runInNewContext(js,context,{filename:'GameNotes.vue'})
+    const scope=Vue.effectScope()
+    const state=scope.run(()=>mod.exports.default.setup({gameId},{expose(){},emit(){}}))
+    return {state,unmount:()=>{for(const hook of hooks)hook();scope.stop()}}
+  }
+  const f=fixture()
+  try{
+    const noteA=saveGameNote(f.db,f.id,{title:'Note A',body:'old text'})
+    const noteB=saveGameNote(f.db,f.id,{title:'Note B',body:'second note'})
+    const storage=new Map<string,string>(),saves:string[]=[]
+    const m1=mountNotes(f.db,f.id,storage,saves)
+    await new Promise(setImmediate);await Vue.nextTick()
+    const staleNoteA=m1.state.notes.value[0]
+    assert.equal(m1.state.body.value,'old text')
+    // BAOYI-001: clicking the currently selected note before autosave flushes without reverting editor or DB on unmount
+    m1.state.body.value='important new edit';m1.state.edited()
+    await m1.state.choose(staleNoteA)
+    assert.equal(m1.state.body.value,'important new edit')
+    assert.equal(listGameNotes(f.db,f.id).find(n=>n.id===noteA.id)!.body,'important new edit')
+    m1.unmount();await new Promise(setImmediate)
+    assert.equal(listGameNotes(f.db,f.id).find(n=>n.id===noteA.id)!.body,'important new edit')
+    assert.deepEqual(saves,['important new edit'])
+    assert.equal(storage.size,0)
+
+    // BAOYI-001 cross-note switch: passing a stale note object resolves latest content by id after flush
+    const m2=mountNotes(f.db,f.id,storage,saves)
+    await new Promise(setImmediate);await Vue.nextTick()
+    const staleBeforeEdit=m2.state.notes.value.find((n:any)=>n.id===noteA.id)
+    m2.state.body.value='edited before switching';m2.state.edited()
+    await m2.state.choose(noteB)
+    assert.equal(m2.state.selected.value,noteB.id)
+    assert.equal(m2.state.body.value,'second note')
+    await m2.state.choose(staleBeforeEdit)
+    assert.equal(m2.state.selected.value,noteA.id)
+    assert.equal(m2.state.body.value,'edited before switching')
+    m2.unmount();await new Promise(setImmediate)
+
+    // BAOYI-002: conflict reload clears active draft so re-clicking or switching back never resurrects conflict
+    const m3=mountNotes(f.db,f.id,storage,saves)
+    await new Promise(setImmediate);await Vue.nextTick()
+    const latestA=listGameNotes(f.db,f.id).find(n=>n.id===noteA.id)!
+    saveGameNote(f.db,f.id,{id:latestA.id,title:latestA.title,body:'new version saved elsewhere',expectedUpdatedAt:latestA.updated_at})
+    m3.state.body.value='local conflicting draft';m3.state.edited()
+    assert.equal(await m3.state.flush(),false)
+    assert.equal(m3.state.conflict.value,true)
+    await m3.state.reload()
+    assert.equal(m3.state.body.value,'new version saved elsewhere')
+    assert.equal(m3.state.conflict.value,false)
+    assert.equal(storage.get('baoyi-game-note-draft:'+f.id+':'+noteA.id),undefined)
+    await m3.state.choose(m3.state.notes.value.find((n:any)=>n.id===noteA.id))
+    assert.equal(m3.state.body.value,'new version saved elsewhere')
+    assert.equal(m3.state.conflict.value,false)
+    await m3.state.choose(noteB)
+    await m3.state.choose(m3.state.notes.value.find((n:any)=>n.id===noteA.id))
+    assert.equal(m3.state.body.value,'new version saved elsewhere')
+    assert.equal(m3.state.conflict.value,false)
+    m3.unmount();await new Promise(setImmediate)
+  }finally{f.close()}
 })

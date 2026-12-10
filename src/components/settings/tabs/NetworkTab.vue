@@ -3,7 +3,7 @@ import { tr } from '../../../i18n/index.ts'
 
 import { computed, onMounted, ref, watch } from 'vue'
 import { activeModule } from '@/composables/useModules'
-import { Loader2 } from 'lucide-vue-next'
+import { Loader2, RefreshCw } from 'lucide-vue-next'
 import OnlineSourceSettings from '@/components/settings/OnlineSourceSettings.vue'
 import { useTaskCenter } from '@/composables/useTaskCenter'
 import { useToast } from '@/composables/useToast'
@@ -38,6 +38,38 @@ const hanimeNetwork = ref<Awaited<ReturnType<typeof window.baoyi.settings.proxyS
 const hanimeVerifying = computed(() => tasks.runningTasks.value.some(task => task.kind === 'hanime-verify'))
 
 const hanimeHosts = ref(settings.settings.hanime_builtin_hosts !== false)
+const customIps = ref(settings.settings.builtin_custom_ips ?? '')
+const poolRefreshing = ref(false)
+
+function formatUpdatedAt(ts = 0): string {
+  if (!ts) return tr('尚未手动测速（满 24 小时或连接受阻时自动更新）')
+  return new Date(ts).toLocaleString('sv')
+}
+
+async function saveCustomIps(): Promise<void> {
+  try {
+    await settings.patch({ builtin_custom_ips: customIps.value.trim() })
+    success(customIps.value.trim() ? tr('已保存优选 Cloudflare 节点') : tr('已清空自定义优选节点，恢复使用自动池'))
+    await checkProxy()
+  } catch (err) {
+    error(errorMessage(err))
+  }
+}
+
+async function refreshPool(): Promise<void> {
+  if (poolRefreshing.value) return
+  poolRefreshing.value = true
+  try {
+    const res = await window.baoyi.settings.refreshBuiltinPool('cloudflare')
+    Object.assign(settings.settings, res.settings)
+    success(tr('已更新 {p0} 个可用节点（最快 {p1} · {p2}ms）', { p0: res.cloudflareIps.length, p1: res.fastestIp, p2: res.fastestLatencyMs }))
+    await checkProxy()
+  } catch (err) {
+    error(errorMessage(err))
+  } finally {
+    poolRefreshing.value = false
+  }
+}
 
 /**
  * 内置 Hosts 开关分两层生效：取页时的换 IP 回退主进程当场切换；
@@ -156,6 +188,7 @@ async function verifyHanime(): Promise<void> {
 }
 
 watch(() => settings.settings.hanime_builtin_hosts, (value) => { hanimeHosts.value = value !== false })
+watch(() => settings.settings.builtin_custom_ips, (value) => { customIps.value = value ?? '' })
 loadProxyForm(settings.settings.proxy)
 watch(() => settings.settings.proxy, loadProxyForm)
 onMounted(() => {
@@ -167,8 +200,8 @@ watch(activeModule, (kind) => {
 </script>
 
 <template>
-<section class="panel"><h2>{{ $t("通用在线来源") }}</h2><p class="sec-desc">{{ $t("找视频的来源浏览与连接配置。") }}</p><OnlineSourceSettings /></section>
-<section v-if="activeModule === 'video'" class="panel">
+<section class="panel"><h2>{{ $t("通用在线来源") }}</h2><p class="sec-desc">{{ $t("找视频的来源浏览与连接配置，仅作用于影视模块。") }}</p><OnlineSourceSettings /></section>
+<section v-if="activeModule === 'video' && !settings.settings.hide_hentai" class="panel">
   <div class="sec-head">
     <h2>{{ $t("Hanime 专用代理") }}</h2>
   </div>
@@ -230,7 +263,17 @@ watch(activeModule, (kind) => {
     </p>
     <p class="sec-desc">{{ $t("覆盖域名：") }}<span class="mono">{{ hanimeNetwork.hosts.join(', ') }}</span>
     </p>
+    <p class="sec-desc">{{ $t("节点池更新时间：") }}<span class="mono">{{ formatUpdatedAt(settings.settings.builtin_pool_updated_at) }}</span></p>
+    <div class="row" style="margin: 8px 0">
+      <label class="field field--grow">
+        <span class="field__label">{{ $t("补充优选 Cloudflare IP（可选）") }}</span>
+        <input v-model="customIps" class="input mono" :placeholder="$t('多个公网 IPv4 用逗号分隔，优先尝试')" />
+      </label>
+      <button type="button" class="btn btn--subtle" style="align-self: flex-end" @click="saveCustomIps">{{ $t("保存优选 IP") }}</button>
+    </div>
     <div class="row">
+      <button type="button" class="btn btn--subtle" :disabled="poolRefreshing" @click="refreshPool">
+        <Loader2 v-if="poolRefreshing" :size="14" class="spin" /><RefreshCw v-else :size="14" />{{ $t("测速刷新内置节点") }}</button>
       <button class="btn btn--ghost" :disabled="hanimeVerifying" @click="verifyHanime">
         <Loader2 v-if="hanimeVerifying" :size="14" class="spin" />{{ $t("打开内置 Cloudflare 验证") }}</button>
     </div>

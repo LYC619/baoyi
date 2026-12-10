@@ -5,6 +5,7 @@ import { confirmDialog } from '@/composables/useDialog'
 import { errorMessage } from '@/utils'
 import { computed, onMounted, ref, watch } from 'vue'
 import PhotoViewControls from '@/components/image/PhotoViewControls.vue'
+import ImageNetworkSettings from '@/components/settings/ImageNetworkSettings.vue'
 import { usePhotoView } from '@/composables/usePhotoView'
 import { useImageStore } from '@/stores/image'
 import ImageImportDialog from '@/components/image/ImageImportDialog.vue'
@@ -61,10 +62,11 @@ async function rescan() {
 
 <template>
   <section class="ws image-settings">
-    <div class="ws-toolbar"><label>{{ $t("图片类型") }}<select v-model="type" :aria-label="$t('图片类型')" :disabled="busy"><option value="comic">{{ $t("漫画") }}</option><option value="photo">{{ $t("照片") }}</option><option value="misc">{{ $t("杂图") }}</option></select></label></div>
+    <div v-if="section !== 'network'" class="ws-toolbar"><label>{{ $t("图片类型") }}<select v-model="type" :aria-label="$t('图片类型')" :disabled="busy"><option value="comic">{{ $t("漫画") }}</option><option value="photo">{{ $t("照片") }}</option><option value="misc">{{ $t("杂图") }}</option></select></label></div>
     <p v-if="error || store.error" class="ws-error" role="alert">{{ error || store.error }}</p>
     <p v-if="message" role="status">{{ message }}</p>
-    <section v-if="section === 'scan' || section === 'organize' || section === 'tags'" class="ws-card">
+    <ImageNetworkSettings v-if="section === 'network'" />
+    <section v-else-if="section === 'scan' || section === 'organize' || section === 'tags'" class="ws-card">
       <h2>{{ section === 'scan' ? $t('扫描与识别') : section === 'organize' ? $t('目录整理') : $t('标签') }}</h2>
       <p class="ws-muted">{{ section === 'scan' ? $t('扫描目录或 ZIP／CBZ，按文件顺序识别相册、漫画章节和页码。已有作品可重新扫描，更新新增或缺失页面。') : section === 'organize' ? $t('选择作品后指定目标目录，可按分类建立子目录。移动前显示路径预览，同名目录不会覆盖。') : $t('重命名或删除标签会同步更新图片库中的作品；也可向选中的作品添加标签。') }}</p>
       <p v-if="section==='scan'&&type!=='comic'" class="ws-muted">{{ $t("已导入的本地文件夹自动更新：放入、替换或移除图片后，等待文件稳定即可显示；启动时也会补扫。软件关闭期间无需保持运行。磁盘离线时保留索引；新文件夹仍需先导入。") }}</p>

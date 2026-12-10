@@ -9,16 +9,39 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+const MAX_SYMLINK_DEPTH = 32
+
+function resolveExistingAndLinks(resolved: string, depth = 0): string {
+  if (depth > MAX_SYMLINK_DEPTH) return resolved
+  const rest: string[] = []
+  let cursor = resolved
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync.native(cursor), ...rest)
+    } catch {
+      // realpath 对悬空 junction / 符号链接会抛 ENOENT；先检查 cursor 本身是否为链接，
+      // 若是则展开链接目标继续递归规范化，避免 允许目录\悬空链接\新文件 退回父目录后绕过白名单。
+      try {
+        if (fs.lstatSync(cursor).isSymbolicLink()) {
+          const rawTarget = fs.readlinkSync(cursor).replace(/^\\\\\?\\(?![Uu][Nn][Cc]\\)/, '')
+          const expanded = path.resolve(path.dirname(cursor), rawTarget)
+          return resolveExistingAndLinks(path.join(expanded, ...rest), depth + 1)
+        }
+      } catch {
+        /* cursor 确实不存在或无权读取，继续向上找最近一层已存在的父目录 */
+      }
+      const parent = path.dirname(cursor)
+      if (parent === cursor) return resolved
+      rest.unshift(path.basename(cursor))
+      cursor = parent
+    }
+  }
+}
+
 /** 归一化到可比较的形式：解析真实路径、去掉结尾分隔符、转小写 */
 export function canonical(p: string): string {
   const resolved = path.resolve(p)
-  let real = resolved
-  try {
-    // 走一次 realpath，避免 junction / 符号链接绕过白名单
-    real = fs.realpathSync.native(resolved)
-  } catch {
-    /* 路径还不存在或权限不足，退回字面量比较 */
-  }
+  const real = resolveExistingAndLinks(resolved)
   return real.replace(/[\\/]+$/, '').toLowerCase()
 }
 

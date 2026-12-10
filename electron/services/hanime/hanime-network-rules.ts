@@ -22,6 +22,23 @@ export const HANIME_HOSTS = [
   'javchu.com'
 ] as const
 
+export const PICA_HOSTS = [
+  'picaapi.picacomic.com',
+  'img.picacomic.com',
+  's3.picacomic.com',
+  'storage.picacomic.com',
+  'storage1.picacomic.com',
+  'storage-b.picacomic.com',
+  'storage.diwodiwo.xyz',
+  'storage.wikawika.xyz',
+  'tobeimg.wikawika.xyz',
+  'pica-pica.wikawika.xyz'
+] as const
+
+export const HANIME_MEDIA_CDN_HOST = 'vdownload.hembed.com'
+export const HANIME_BACKUP_MEDIA_CDN_HOST = '1497203185.rsc.cdn77.org'
+export const HANIME_MEDIA_CDN_HOSTS = [HANIME_MEDIA_CDN_HOST, HANIME_BACKUP_MEDIA_CDN_HOST] as const
+
 /**
  * Older watch pages use this HLS CDN. Its public name can have poisoned local
  * DNS while the provider's canonical name still resolves correctly. Map only
@@ -33,18 +50,20 @@ const HANIME_CDN_ALIASES: Readonly<Record<string, string>> = {
 }
 const HANIME_ROUTED_HOSTS = [...HANIME_HOSTS, ...Object.keys(HANIME_CDN_ALIASES)]
 
-export const HANIME_BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const CHROME_MAJOR = /^\d+/.exec(typeof process !== 'undefined' ? process.versions?.chrome ?? '' : '')?.[0] || '152'
+export const HANIME_BROWSER_UA = `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`
 
 /**
- * Cloudflare 地址池，顺序即尝试顺序。来自 Han1meViewer 的 HDns.kt。
+ * Cloudflare 地址池，顺序即尝试顺序。参考 Han1meViewer 的 HDns.kt 并结合实测筛选：
+ * 剔除已黑洞劣化的 104.25.254.167（使旧库记录启动时自动回退首项）及触发 Cloudflare 1034 的 .1 路由地址。
  * 第一个用于 Chromium 启动规则，其余供运行时回退。
  */
 export const HANIME_CLOUDFLARE_IPS = [
   '172.64.229.154',
-  '104.25.254.167',
   '172.67.75.184',
   '104.21.7.20',
-  '172.67.187.141'
+  '172.67.187.141',
+  '104.19.0.1'
 ] as const
 
 /**
@@ -67,9 +86,36 @@ export function buildHanimeHostResolverRules(
     .join(', ')
 }
 
+export function buildBuiltinHostResolverRules(ip: string = HANIME_CLOUDFLARE_IPS[0], video = true, image = true): string {
+  return buildHanimeHostResolverRules([...(video ? HANIME_ROUTED_HOSTS : []), ...(image ? PICA_HOSTS : [])], ip)
+}
+
 export function isHanimeHost(hostname: string): boolean {
   const host = String(hostname ?? '').trim().toLowerCase().replace(/\.$/, '')
   return (HANIME_HOSTS as readonly string[]).includes(host)
+}
+
+export function isHanimeMediaCdnHost(hostname: string): boolean {
+  const host = String(hostname ?? '').trim().toLowerCase().replace(/\.$/, '')
+  return (HANIME_MEDIA_CDN_HOSTS as readonly string[]).includes(host)
+}
+
+export function toHanimeMediaCdnUrl(raw: string | URL, targetHost: string = HANIME_BACKUP_MEDIA_CDN_HOST): string {
+  const next = new URL(typeof raw === 'string' ? raw : raw.href)
+  if (isHanimeMediaCdnHost(next.hostname)) next.hostname = targetHost
+  return next.href
+}
+
+export function isPicaHost(hostname: string): boolean {
+  const host = String(hostname ?? '').trim().toLowerCase().replace(/\.$/, '')
+  if (!host) return false
+  if ((PICA_HOSTS as readonly string[]).includes(host)) return true
+  return (
+    host === 'picacomic.com' ||
+    host.endsWith('.picacomic.com') ||
+    host.endsWith('.diwodiwo.xyz') ||
+    host.endsWith('.wikawika.xyz')
+  )
 }
 
 /**
@@ -92,7 +138,7 @@ export function orderedHanimeIps(
  */
 export function isConnectionFailure(cause: unknown): boolean {
   const text = cause instanceof Error ? `${cause.name} ${cause.message} ${(cause as { code?: string }).code ?? ''} ${cause.cause instanceof Error ? cause.cause.message : ''}` : String(cause ?? '')
-  return /net::ERR_(?!ABORTED)|fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|socket hang up|TimeoutError|timed out/i.test(text)
+  return /net::ERR_(?!ABORTED)|fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|EHOSTUNREACH|ENETUNREACH|EPIPE|socket hang up|TimeoutError|timed out|超时/i.test(text)
 }
 
 export interface HanimeHostsState {
@@ -101,6 +147,8 @@ export interface HanimeHostsState {
   startupIp: string
   /** 运行时回退最近一次成功的地址；空串 = 还没回退过 */
   activeIp: string
+  /** 当前生效的 Cloudflare 地址池（含优选自定义与自动测速更新结果） */
+  pool?: readonly string[]
 }
 
 /**
@@ -109,8 +157,9 @@ export interface HanimeHostsState {
  * 下次启动验证窗口和下载就不会再撞同一堵墙。
  */
 export function pickStartupIp(remembered = '', pool: readonly string[] = HANIME_CLOUDFLARE_IPS): string {
+  const effectivePool = pool.length ? pool : HANIME_CLOUDFLARE_IPS
   const ip = String(remembered ?? '').trim()
-  return ip && pool.includes(ip) ? ip : pool[0]
+  return ip && effectivePool.includes(ip) ? ip : effectivePool[0]
 }
 
 /**
@@ -125,11 +174,12 @@ export function isUnreachableLoadError(code: number, description = ''): boolean 
 
 export function getHanimeHostsStatus(state: Partial<HanimeHostsState> = {}) {
   const enabled = state.enabled !== false
-  const startupIp = pickStartupIp(state.startupIp)
+  const effectivePool = state.pool?.length ? [...state.pool] : [...HANIME_CLOUDFLARE_IPS]
+  const startupIp = pickStartupIp(state.startupIp, effectivePool)
   return {
     enabled,
     hosts: [...HANIME_ROUTED_HOSTS],
-    ips: [...HANIME_CLOUDFLARE_IPS],
+    ips: effectivePool,
     startupIp: enabled ? startupIp : '',
     activeIp: enabled ? state.activeIp ?? '' : '',
     resolverRules: enabled ? buildHanimeHostResolverRules(undefined, startupIp) : ''

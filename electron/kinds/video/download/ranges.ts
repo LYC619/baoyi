@@ -2,7 +2,8 @@ import fs from 'node:fs/promises'
 import sync from 'node:fs'
 import path from 'node:path'
 import { createHash, randomUUID, type Hash } from 'node:crypto'
-import { transferVideo, httpUrl, abortable, safeDownloadError, DestinationExistsError, createDownloadTimeout, DOWNLOAD_QUEUE, type DownloadRequestInit, type TransferOptions, type TransferResult } from './transfer.ts'
+import { transferVideo, httpUrl, abortable, safeDownloadError, DestinationExistsError, createDownloadTimeout, DOWNLOAD_QUEUE, DOWNLOAD_UA, type DownloadRequestInit, type TransferOptions, type TransferResult } from './transfer.ts'
+import { isHanimeMediaCdnHost } from '../../../services/hanime/hanime-network-rules.ts'
 import { openDownloadResponse, DownloadHttpError, retryableDownloadError, downloadDelay } from './resource.ts'
 import { withStreamOutput } from './stream-output.ts'
 import { bufferedWriter } from './buffered-writer.ts'
@@ -31,21 +32,31 @@ export async function transferAccelerated(options:Options):Promise<TransferResul
   try{await fs.lstat(options.destination);throw new DestinationExistsError('目标文件已存在，未覆盖')}catch(error){if((error as NodeJS.ErrnoException).code!=='ENOENT')throw error}
   if(options.io)return transferVideo(options)
   // This CDN stalls bounded Range requests; a full GET streams normally (see 2026-11-25 probe).
-  const continuous=new URL(options.url).hostname==='vdownload.hembed.com'
+  const continuous=isHanimeMediaCdnHost(new URL(options.url).hostname)
   const workers=Math.min(8,Math.max(1,Math.floor(options.workers??4)))
-  const headers={'User-Agent':'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',Referer:httpUrl(options.referer),Accept:'*/*','Accept-Encoding':'identity'}
+  const headers={'User-Agent':DOWNLOAD_UA,Referer:httpUrl(options.referer),Accept:'*/*','Accept-Encoding':'identity'}
   let meta:{url:string;total:number;validator?:Validator;etag:string;modified:string}|undefined
-  const probe=createDownloadTimeout(options.idleTimeoutMs??30_000,'下载连接或读取长时间无进展，已超时'),probeSignal=AbortSignal.any([options.signal,probe.controller.signal])
-  let response:Response|undefined,initialResponse:Response|undefined
-  try {
-    probe.tick()
-    const opened=await openDownloadResponse(options.fetch,options.url,{headers:{...headers,...(continuous?{}:{Range:'bytes=0-0'})},[DOWNLOAD_QUEUE]:probe.queue} as DownloadRequestInit,probeSignal)
-    response=opened.response
-    if(!response.ok)throw new DownloadHttpError(response.status)
-    const m=/^bytes 0-0\/(\d+)$/.exec(response.headers.get('content-range')||''),total=Number(continuous?response.headers.get('content-length'):m?.[1]),identity=validator(response.headers),encoding=response.headers.get('content-encoding')
-    if((continuous?response.status===200:response.status===206 && m) && Number.isSafeInteger(total) && total>=256*1024 && (!encoding || encoding==='identity'))meta={url:opened.url,total,validator:identity,etag:response.headers.get('etag')||'',modified:response.headers.get('last-modified')||''}
-    if(continuous && meta)initialResponse=response
-  } finally {probe.close();if(response!==initialResponse)void response?.body?.cancel().catch(() => { /* best-effort */ })}
+  let initialResponse:Response|undefined
+  const probeRetries=Math.min(options.retries??2,4)
+  for(let attempt=0;;attempt++){
+    const probe=createDownloadTimeout(options.idleTimeoutMs??30_000,'下载连接或读取长时间无进展，已超时'),probeSignal=AbortSignal.any([options.signal,probe.controller.signal])
+    let response:Response|undefined
+    try {
+      probe.tick()
+      const opened=await openDownloadResponse(options.fetch,options.url,{headers:{...headers,...(continuous?{}:{Range:'bytes=0-0'})},[DOWNLOAD_QUEUE]:probe.queue} as DownloadRequestInit,probeSignal)
+      response=opened.response
+      if(!response.ok)throw new DownloadHttpError(response.status)
+      const m=/^bytes 0-0\/(\d+)$/.exec(response.headers.get('content-range')||''),total=Number(continuous?response.headers.get('content-length'):m?.[1]),identity=validator(response.headers),encoding=response.headers.get('content-encoding')
+      if((continuous?response.status===200:response.status===206 && m) && Number.isSafeInteger(total) && total>=256*1024 && (!encoding || encoding==='identity'))meta={url:opened.url,total,validator:identity,etag:response.headers.get('etag')||'',modified:response.headers.get('last-modified')||''}
+      if(continuous && meta)initialResponse=response
+      break
+    } catch(error) {
+      if(options.signal.aborted)throw options.signal.reason
+      if(attempt>=probeRetries || !retryableDownloadError(error))throw error
+      try{await options.recoverNetwork?.()}catch(cause){console.error('[下载网络恢复]',cause)}
+    } finally {probe.close();if(response!==initialResponse)void response?.body?.cancel().catch(() => { /* best-effort */ })}
+    await downloadDelay(400*(attempt+1),options.signal)
+  }
   const single=async()=>{
     const result=await transferVideo({...options,onProgress:p=>options.onProgress?.({...p,message:'单连接下载；此来源不支持可靠续传，中断后需从头下载'})})
     result.warnings.push('此来源不支持可靠续传；中断的直链临时文件会清理')
@@ -133,11 +144,12 @@ export async function transferAccelerated(options:Options):Promise<TransferResul
               return
             }catch(error){
               if(signal.aborted)throw signal.reason
-              if(attempt>=Math.min(options.retries??2,4) || !retryableDownloadError(error))throw error
+              if(attempt>=Math.min(options.retries??3,4) || !retryableDownloadError(error))throw error
               if(part.written===part.end-part.start+1)return
+              try{await options.recoverNetwork?.()}catch(cause){console.error('[下载网络恢复]',cause)}
               message='连接中断，保留已接收数据并重试剩余部分';emit('downloading',true)
             }finally{watchdog.close();if(reader){void reader.cancel().catch(() => { /* best-effort */ });reader.releaseLock()}else void response?.body?.cancel().catch(() => { /* best-effort */ })}
-            await downloadDelay(300*(attempt+1),signal)
+            await downloadDelay(400*(attempt+1),signal)
           }
         }finally{try{await checkpoint()}finally{await handle.close()}}
       }

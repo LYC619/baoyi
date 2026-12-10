@@ -90,6 +90,41 @@ try{
     assert.equal(await detail().locator('video').count(),0)
     await page.screenshot({path:path.join(output,'audio-detail.png')})
   })
+  await check('首次加载失败后，详情和底栏均可原曲重试且保留播放清单',async()=>{
+    // The audit reproduced this with real WAV files temporarily renamed inside the profile.
+    assert.ok(first.startsWith(profile+path.sep))
+    for (const entry of ['detail','mini'] as const) {
+      // Use a fresh track for each first-load outage; a successfully played
+      // track may remain fully buffered even after closing the mini player.
+      const file=entry==='detail'?first:second,title=entry==='detail'?'晨光':'晚风'
+      await detail().getByRole('button',{name:'查看歌词 '+title,exact:true}).click()
+      fs.renameSync(file,file+'.offline')
+      try {
+        await detail().getByRole('button',{name:'播放当前曲目',exact:true}).click()
+        await page.waitForFunction(()=>!!(document.querySelector('.audio-mini audio') as HTMLAudioElement)?.error)
+        await page.locator('.audio-mini-error').waitFor()
+      } finally { fs.renameSync(file+'.offline',file) }
+      const failedSource=await page.locator('.audio-mini audio').evaluate((a:HTMLAudioElement)=>a.currentSrc)
+      if(entry==='detail') await detail().getByRole('button',{name:'播放当前曲目',exact:true}).click()
+      else await page.getByRole('button',{name:'播放音频',exact:true}).click()
+      await page.waitForFunction(()=>{const a=document.querySelector('.audio-mini audio') as HTMLAudioElement;return a&&!a.error&&!a.paused&&a.currentTime>0})
+      const recoveredSource=await page.locator('.audio-mini audio').evaluate((a:HTMLAudioElement)=>a.currentSrc)
+      assert.equal(new URL(recoveredSource).pathname,new URL(failedSource).pathname,'retry keeps the same track')
+      assert.notEqual(recoveredSource,failedSource,'retry refreshes the failed media request')
+      await page.locator('.audio-mini-error').waitFor({state:'hidden'})
+      assert.equal((await page.locator('.audio-mini-title').innerText()).split('\n')[0],title)
+      await page.getByRole('button',{name:'播放清单',exact:true}).click()
+      assert.equal(await page.locator('.audio-queue-item').count(),3)
+      await page.keyboard.press('Escape')
+      await page.getByRole('button',{name:'暂停音频',exact:true}).click()
+      const pausedAt=await page.locator('.audio-mini audio').evaluate((a:HTMLAudioElement)=>a.currentTime)
+      await page.getByRole('button',{name:'播放音频',exact:true}).click()
+      await page.waitForFunction(before=>{const a=document.querySelector('.audio-mini audio') as HTMLAudioElement;return !a.paused&&a.currentTime>before},pausedAt)
+      await page.getByRole('button',{name:'关闭音频播放器',exact:true}).click()
+      await page.locator('.audio-mini').waitFor({state:'hidden'})
+    }
+    await detail().getByRole('button',{name:'查看歌词 晨光',exact:true}).click()
+  })
   await check('真实本地音频播放、暂停、点击歌词定位及全局下一曲联动',async()=>{
     await detail().getByRole('button',{name:'播放当前曲目',exact:true}).click()
     await page.waitForFunction(()=>{const a=document.querySelector('.audio-mini audio') as HTMLAudioElement;return a&&!a.paused&&a.currentTime>0})
@@ -146,5 +181,5 @@ try{
   })
   assert.deepEqual(errors,[])
   fs.writeFileSync(path.join(output,'verification.json'),JSON.stringify({passed:checks.length,checks,errors,profile,executable:packed||'development',boundary:'Real Electron UI, local audio protocol, silent WAV playback, LRC/TXT reads and SQLite. OS shell dispatch stubbed; no user data or online music fetched.'},null,2))
-}catch(error){await page.screenshot({path:path.join(output,'failure.png')}).catch(()=>{});fs.writeFileSync(path.join(output,'failure.json'),JSON.stringify({error:String(error),checks,errors},null,2));throw error}
+}catch(error){await page.screenshot({path:path.join(output,'failure.png')}).catch(()=>{});const media=await page.evaluate(async()=>{const a=document.querySelector('.audio-mini audio') as HTMLAudioElement|null;if(!a)return null;return {src:a.currentSrc,error:a.error?.message,code:a.error?.code,paused:a.paused,readyState:a.readyState,networkState:a.networkState,time:a.currentTime}}).catch(()=>null);fs.writeFileSync(path.join(output,'failure.json'),JSON.stringify({error:String(error),checks,errors,media},null,2));throw error}
 finally{await app.close()}

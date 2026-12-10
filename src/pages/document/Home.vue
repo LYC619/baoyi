@@ -16,11 +16,11 @@ import {
   Search,
   SlidersHorizontal,
   ChevronDown,
-  ChevronLeft,
-  Pencil,
-  Trash2,
+  FolderPlus,
+  Check,
 } from 'lucide-vue-next'
 import { useDocumentsStore } from '@/stores/documents'
+import { useToast } from '@/composables/useToast'
 import { workspace } from '@/utils/workspace-api'
 import {
   type DocumentItem,
@@ -34,6 +34,7 @@ import DocumentDetails from '@/components/workspace/DocumentDetails.vue'
 import DocumentBulk from '@/components/workspace/DocumentBulk.vue'
 import DocumentAssistant from '@/components/workspace/DocumentAssistant.vue'
 import DocumentGroupCard from '@/components/workspace/DocumentGroupCard.vue'
+import DocumentGroupModal from '@/components/workspace/DocumentGroupModal.vue'
 import DocumentTagDialog from '@/components/workspace/DocumentTagDialog.vue'
 import DocumentRowItem from '@/components/workspace/DocumentRowItem.vue'
 import DocumentImportDialog from '@/components/workspace/DocumentImportDialog.vue'
@@ -42,7 +43,6 @@ import DropZoneOverlay from '@/components/ui/DropZoneOverlay.vue'
 import DocumentSidebar from '@/components/workspace/DocumentSidebar.vue'
 import { confirmDialog, promptDialog } from '@/composables/useDialog'
 import {
-  groupDocuments,
   documentSections,
   tagCounts,
   projectCounts,
@@ -56,6 +56,7 @@ import '@/styles/workspace.css'
 
 const store = useDocumentsStore()
 const router = useRouter()
+const toast = useToast()
 const details = ref(false)
 const menu = ref<'' | 'import' | 'display'>('')
 const bulk = ref(false)
@@ -108,15 +109,24 @@ const atHome = computed(
     !store.sourceDir
 )
 const activeGroupId = ref('')
+const creatingGroup = ref(false)
+const shelfMode = ref<'all' | 'groups'>('all')
 const categoryTagDialog = ref(false)
+const ctxMenu = ref<{ x: number; y: number; item: DocumentItem } | null>(null)
+const contextGroups = computed(() => {
+  const item = ctxMenu.value?.item
+  return item ? store.customGroups.filter((g) =>
+    g.submodule === item.submodule && (!g.categoryId || g.categoryId === item.type)
+  ) : []
+})
+
+watch([activeGroupId, creatingGroup], () => { error.value = '' })
 
 const currentCategoryName = computed(() => store.categories.find((c) => c.id === store.type)?.name || '')
-const activeGroup = computed(() => store.customGroups.find((g) => g.id === activeGroupId.value))
-const activeGroupItems = computed(() => rows.value.filter((i) => i.customGroupId === activeGroupId.value))
-const activeGroupCategoryName = computed(() => {
-  const catId = activeGroup.value?.categoryId || activeGroupItems.value[0]?.type
-  return store.categories.find((c) => c.id === catId)?.name || ''
-})
+const activeGroup = computed(() => store.customGroups.find((g) => g.id === activeGroupId.value) || null)
+const activeGroupItems = computed(() =>
+  moduleRows.value.filter((i) => i.customGroupId === activeGroupId.value)
+)
 
 function openGroup(groupId: string) {
   activeGroupId.value = groupId
@@ -128,6 +138,72 @@ function exitGroup() {
 
 function toggleGroupView(groupId: string) {
   activeGroupId.value = activeGroupId.value === groupId ? '' : groupId
+}
+
+function openItemContextMenu(event: MouseEvent, item: DocumentItem) {
+  if (bulk.value) return
+  ctxMenu.value = { x: 0, y: 0, item }
+  const menuW = 210
+  const menuH = Math.min(340, 140 + contextGroups.value.length * 32)
+  const x = Math.min(event.clientX, window.innerWidth - menuW - 12)
+  const y = Math.min(event.clientY, window.innerHeight - menuH - 12)
+  ctxMenu.value = { x: Math.max(8, x), y: Math.max(8, y), item }
+}
+
+async function assignItemToGroup(item: DocumentItem, groupId: string) {
+  ctxMenu.value = null
+  await run(async () => {
+    await workspace.documents.update(item.id, { customGroupId: groupId })
+    await store.refresh()
+    if (groupId) {
+      const gName = store.customGroups.find((g) => g.id === groupId)?.name || ''
+      toast.success(tr('已归入分组「{p0}」', { p0: gName }))
+    } else {
+      toast.success(tr('已移出分组'))
+    }
+  })
+}
+
+async function promptCreateGroupForItem(item: DocumentItem) {
+  ctxMenu.value = null
+  const name = await promptDialog({
+    title: tr('新建分组并归入'),
+    placeholder: tr('请输入新分组名称'),
+    confirmText: tr('创建并归入'),
+  })
+  if (!name || !name.trim()) return
+  await run(async () => {
+    const created = await store.saveCustomGroup({
+      submodule: item.submodule || store.submodule,
+      categoryId: allSearch.value ? undefined : store.type || undefined,
+      name: name.trim(),
+      itemIds: [item.id],
+    })
+    toast.success(tr('已创建分组「{p0}」', { p0: created.name }))
+  })
+}
+
+async function addMembersToActiveGroup(itemIds: string[]) {
+  if (!activeGroupId.value || !itemIds.length) return false
+  const targetGroupId = activeGroupId.value
+  return run(async () => {
+    await workspace.documents.addGroupMembers(targetGroupId, itemIds)
+    await store.refresh()
+    toast.success(tr('已加入 {p0} 本到分组', { p0: itemIds.length }))
+  })
+}
+
+async function createGroupWithMembers(payload: { name: string; itemIds: string[] }) {
+  await run(async () => {
+    const created = await store.saveCustomGroup({
+      submodule: store.submodule,
+      categoryId: store.type || undefined,
+      name: payload.name.trim(),
+      itemIds: payload.itemIds,
+    })
+    creatingGroup.value = false
+    toast.success(tr('已创建分组「{p0}」', { p0: created.name }))
+  })
 }
 
 async function renameGroup(group: DocumentCustomGroup) {
@@ -183,44 +259,62 @@ type ShelfEntry =
   | { key: string; isGroup: true; group: DocumentCustomGroup; items: DocumentItem[] }
   | { key: string; isGroup: false; item: DocumentItem }
 
-function getSectionEntries(section: (typeof sections.value)[number]): ShelfEntry[] {
-  if (activeGroupId.value) return []
-  if (store.groupBy !== 'none' || section.key === 'recent') {
-    return section.items.map((item) => ({ key: 'item:' + item.id, isGroup: false, item }))
+const hasNarrowFilter = computed(() =>
+  Boolean(store.search.trim() || store.tag || store.state || store.favorite || store.sourceDir)
+)
+
+function entryActivityAt(entry: ShelfEntry): number {
+  if (entry.isGroup) {
+    if (!entry.items.length) return entry.group.createdAt || 0
+    return Math.max(
+      ...entry.items.map((i) =>
+        store.sort === 'read' ? (i.lastReadAt || i.updatedAt) : Math.max(i.lastReadAt || 0, i.updatedAt)
+      )
+    )
+  }
+  return store.sort === 'read'
+    ? (entry.item.lastReadAt || entry.item.updatedAt)
+    : Math.max(entry.item.lastReadAt || 0, entry.item.updatedAt)
+}
+
+function buildMixedEntries(sourceItems: DocumentItem[]): ShelfEntry[] {
+  const entries: ShelfEntry[] = []
+  const validGroupIds = new Set(sidebarGroups.value.map((g) => g.id))
+
+  for (const group of sidebarGroups.value) {
+    const fullItems = rows.value.filter((i) => i.customGroupId === group.id)
+    if (hasNarrowFilter.value && fullItems.length === 0) continue
+    entries.push({ key: 'group:' + group.id, isGroup: true, group, items: fullItems })
   }
 
-  const entries: ShelfEntry[] = []
-  const groupedMap = new Map<string, DocumentItem[]>()
-  const ungrouped: DocumentItem[] = []
-
-  for (const item of section.items) {
-    if (item.customGroupId && store.customGroups.some((g) => g.id === item.customGroupId)) {
-      if (!groupedMap.has(item.customGroupId)) groupedMap.set(item.customGroupId, [])
-      groupedMap.get(item.customGroupId)!.push(item)
-    } else {
-      ungrouped.push(item)
+  for (const item of sourceItems) {
+    if (!item.customGroupId || !validGroupIds.has(item.customGroupId)) {
+      entries.push({ key: 'item:' + item.id, isGroup: false, item })
     }
   }
 
-  for (const [groupId, items] of groupedMap) {
-    const group = store.customGroups.find((g) => g.id === groupId)!
-    entries.push({ key: 'group:' + groupId, isGroup: true, group, items })
-  }
-
-  for (const item of ungrouped) {
-    entries.push({ key: 'item:' + item.id, isGroup: false, item })
-  }
-
   if (store.sort === 'name') {
-    entries.sort((a, b) => (a.isGroup ? a.group.name : a.item.name).localeCompare(b.isGroup ? b.group.name : b.item.name, 'zh'))
+    entries.sort((a, b) =>
+      (a.isGroup ? a.group.name : a.item.name).localeCompare(b.isGroup ? b.group.name : b.item.name, 'zh')
+    )
   } else {
-    entries.sort((a, b) => {
-      const timeA = a.isGroup ? Math.max(...a.items.map((i) => i.updatedAt)) : a.item.updatedAt
-      const timeB = b.isGroup ? Math.max(...b.items.map((i) => i.updatedAt)) : b.item.updatedAt
-      return timeB - timeA
-    })
+    entries.sort((a, b) => entryActivityAt(b) - entryActivityAt(a))
   }
   return entries
+}
+
+/** 阅读模式统一平铺书架（单书卡与 2x2 分组卡同层陈列，无旧式折叠分段） */
+const readingFlatEntries = computed<ShelfEntry[]>(() =>
+  bulk.value
+    ? rows.value.map((item) => ({ key: 'item:' + item.id, isGroup: false, item }))
+    : buildMixedEntries(rows.value)
+)
+
+function getSectionEntries(section: (typeof sections.value)[number]): ShelfEntry[] {
+  if (store.groupBy !== 'none') {
+    return section.items.map((item) => ({ key: 'item:' + item.id, isGroup: false, item }))
+  }
+  return buildMixedEntries(section.items)
 }
 
 const sidebarGroups = computed(() =>
@@ -232,16 +326,12 @@ const sidebarGroups = computed(() =>
 )
 
 const sections = computed(() => {
-  const recent =
-    store.submodule === 'reading' && atHome.value && !activeGroupId.value
-      ? groupDocuments(rows.value, store.sort).recent
-      : []
-  const used = new Set(recent.map((i) => i.id))
   const names = new Map(store.customGroups.map((g) => [g.id, g.name]))
-  return [
-    ...(recent.length ? [{ key: 'recent', title: tr('最近在读'), items: recent }] : []),
-    ...documentSections(rows.value.filter((i) => !used.has(i.id)), store.groupBy, names, ''),
-  ]
+  const shelfSections = documentSections(rows.value, store.groupBy, names, '')
+  if (!shelfSections.length && store.groupBy === 'none' && !hasNarrowFilter.value && sidebarGroups.value.length) {
+    shelfSections.push({ key: 'none:all', title: '', items: [] })
+  }
+  return shelfSections
 })
 
 function sectionKey(key: string) {
@@ -249,6 +339,7 @@ function sectionKey(key: string) {
 }
 function dismissMenu(event: MouseEvent) {
   if (!(event.target as Element).closest('.toolbar-menu')) menu.value = ''
+  if (!(event.target as Element).closest('.doc-context-menu')) ctxMenu.value = null
 }
 watch(rows, (value) => {
   const visible = new Set(value.map((i) => i.id))
@@ -278,6 +369,9 @@ function switchSubmodule(target: DocumentSubmodule) {
   checked.value = []
   details.value = false
   menu.value = ''
+  ctxMenu.value = null
+  shelfMode.value = 'all'
+  creatingGroup.value = false
   activeGroupId.value = ''
   const currentScroll = main.value?.scrollTop || 0
   store.switchSubmodule(target, currentScroll)
@@ -331,13 +425,15 @@ onBeforeUnmount(() => {
 })
 
 async function run(fn: () => Promise<unknown>) {
-  if (busy.value) return
+  if (busy.value) return false
   busy.value = true
   error.value = ''
   try {
     await fn()
+    return true
   } catch (e) {
     error.value = errorMessage(e)
+    return false
   } finally {
     busy.value = false
   }
@@ -392,7 +488,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
 </script>
 
 <template>
-  <main class="ws ws-layout document-home" v-on="dropHandlers" @click="dismissMenu" @keydown.esc="menu = ''">
+  <main class="ws ws-layout document-home" v-on="dropHandlers" @click="dismissMenu" @keydown.esc="menu = ''; ctxMenu = null">
     <DropZoneOverlay :active="dropActive" :title="$t('松开以导入到{p0}', {p0: currentTitle})" :hint="$t('支持拖入 PDF、EPUB、TXT、Markdown、Word 文档或整个资料文件夹')" />
     <DocumentSidebar
       :submodule="store.submodule"
@@ -479,7 +575,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
                   <option value="name">{{ $t("按名称") }}</option>
                 </select>
               </label>
-              <label>{{ $t("分组") }}<select v-model="store.groupBy" :aria-label="$t('资料分组')">
+              <label v-if="store.submodule !== 'reading'">{{ $t("分组") }}<select v-model="store.groupBy" :aria-label="$t('资料分组')">
                   <option value="none">{{ $t("不分组") }}</option>
                   <option value="category">{{ $t("按分类") }}</option>
                   <option value="source">{{ $t("按来源目录") }}</option>
@@ -533,150 +629,243 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
         </div>
       </header>
 
+      <!-- 番茄小说风格书架顶部切换栏：全部 / 分组 / 分类胶囊 + 新建分组 -->
+      <div class="shelf-mode-bar">
+        <div class="shelf-mode-pills" role="group" :aria-label="$t('书架范围切换')">
+          <button
+            type="button"
+            class="shelf-pill"
+            :class="{ active: shelfMode === 'all' && !store.type }"
+            @click="shelfMode = 'all'; store.type = ''; store.customGroupId = ''"
+          >
+            {{ $t('全部') }}
+          </button>
+          <button
+            type="button"
+            class="shelf-pill"
+            :class="{ active: shelfMode === 'groups' }"
+            @click="shelfMode = 'groups'"
+          >
+            {{ $t('分组') }}
+            <small v-if="sidebarGroups.length">{{ sidebarGroups.length }}</small>
+          </button>
+          <button
+            v-for="cat in store.currentCategories"
+            :key="cat.id"
+            type="button"
+            class="shelf-pill"
+            :class="{ active: shelfMode === 'all' && store.type === cat.id }"
+            @click="shelfMode = 'all'; store.type = store.type === cat.id ? '' : cat.id; store.customGroupId = ''"
+          >
+            {{ cat.name }}
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="ws-button ghost small shelf-new-group-btn"
+          :disabled="busy"
+          @click="creatingGroup = true"
+        >
+          <FolderPlus :size="14" />{{ $t('新建分组') }}
+        </button>
+      </div>
+
       <div v-if="store.type || store.favorite || store.sourceDir || store.tag" class="active-filter-strip">
         <span v-if="store.type" class="ws-badge">{{ currentCategoryName }}</span>
         <span v-if="store.favorite" class="ws-badge">{{ $t("仅看收藏") }}</span>
         <span v-if="store.tag" class="ws-badge">{{ $t("标签：{p0}", {p0: (store.tag)}) }}</span>
         <span v-if="store.sourceDir" class="ws-badge">{{ $t("目录筛选") }}</span>
-        <button type="button" class="ws-button ghost small" @click="store.resetFilters(); activeGroupId = ''">{{ $t("显示全部{p0}", {p0: (currentTitle)}) }}</button>
+        <button type="button" class="ws-button ghost small" @click="store.resetFilters(); shelfMode = 'all'; activeGroupId = ''">{{ $t("显示全部{p0}", {p0: (currentTitle)}) }}</button>
       </div>
       <p v-if="error || store.error" class="ws-error" role="alert">
         {{ error || store.error }}
       </p>
 
-      <div v-if="!rows.length" class="ws-empty">
-        <BookOpen v-if="store.submodule === 'reading'" :size="36" />
-        <FileText v-else :size="36" />
-        <h2>
-          {{
-            store.items.length
-              ? $t('没有匹配的内容')
-              : store.submodule === 'reading'
-                ? $t('从一本好书开始')
-                : $t('留存一份重要资料')
-          }}
-        </h2>
-        <p>
-          {{
-            store.submodule === 'reading'
-              ? $t('导入小说、书籍或论文。断网也能随时翻阅，书签与笔记永久留存。')
-              : $t('导入证书、证件或档案文件。快速检索、预览与关联项目记录。')
-          }}
-        </p>
-        <button type="button" class="ws-button primary" :disabled="busy" @click="scan(false)">{{ $t("选择导入文件") }}</button>
-      </div>
-
-      <div v-if="bulk" class="ws-toolbar bulk-selection">
-        <label>
-          <input
-            type="checkbox"
-            :aria-label="$t('全选当前资料')"
-            :checked="rows.length > 0 && rows.every((i) => checked.includes(i.id))"
-            @change="checked = ($event.target as HTMLInputElement).checked ? rows.map((i) => i.id) : []"
-          />{{ $t("全选当前结果") }}</label>
-        <span>{{ $t("已选 {p0} 份", {p0: (checked.length)}) }}</span>
-      </div>
-      <DocumentBulk
-        v-if="bulk && checked.length"
-        :items="store.items.filter((i) => checked.includes(i.id))"
-        :categories="store.categories"
-        :groups="store.customGroups"
-        :available-tags="tags.map((t) => t.name)"
-        @failure="error = $event"
-        @updated="store.refresh"
-        @removed="checked = []; store.refresh()"
-      />
-
-      <section v-if="activeGroupId && activeGroup" class="document-group-view">
-        <div class="group-view-header">
-          <button type="button" class="ws-button ghost group-back-btn" @click="exitGroup">
-            <ChevronLeft :size="16" />{{ $t("返回{p0}", {p0: (currentCategoryName ? ' ' + currentCategoryName : store.submodule === 'reading' ? $t('阅读') : $t('资料'))}) }}
-          </button>
-          <div class="group-view-title-block">
-            <h2>{{ activeGroup.name }}</h2>
-            <span class="ws-badge count-badge">{{ $t("{p0} 份", {p0: (activeGroupItems.length)}) }}</span>
-            <span v-if="activeGroupCategoryName" class="ws-badge category-badge">{{ activeGroupCategoryName }}</span>
-          </div>
-          <div class="group-view-actions">
-            <button type="button" class="ws-button small" :disabled="busy" @click="renameGroup(activeGroup)">
-              <Pencil :size="13" />{{ $t("重命名") }}</button>
-            <button type="button" class="ws-button danger small" :disabled="busy" @click="dissolveGroup(activeGroup)">
-              <Trash2 :size="13" />{{ $t("解散分组") }}</button>
-          </div>
-        </div>
-
-        <div
-          class="document-list"
-          :class="{ 'document-grid': store.view === 'grid' }"
-          :style="{ '--card-size': store.cardSize + 'px' }"
-        >
-          <DocumentRowItem
-            v-for="item in activeGroupItems"
-            :key="item.id"
-            :item="item"
-            :selected="store.selected === item.id"
-            :view="store.view"
-            :bulk="bulk"
-            :checked="checked.includes(item.id)"
-            :all-search="allSearch"
-            :project-count="counts.get(item.id)"
-            @toggle-check="toggleItemSelection(item.id)"
-            @select="showDetails"
-            @open="open"
-          />
-        </div>
-      </section>
-
-      <template v-else>
-        <section v-for="section in sections" :key="section.key" class="document-section">
-          <button
-            v-if="section.title"
-            type="button"
-            class="document-section-heading"
-            :aria-expanded="!store.collapsed.includes(sectionKey(section.key))"
-            @click="store.toggleSection(sectionKey(section.key))"
-          >
-            <ChevronDown :size="15" :class="{ collapsed: store.collapsed.includes(sectionKey(section.key)) }" />
-            {{ section.title }}
-            <small>{{ section.items.length }}</small>
-          </button>
+      <!-- 专属「分组」页签视图 -->
+      <template v-if="shelfMode === 'groups'">
+        <div v-if="sidebarGroups.length" class="document-section">
           <div
-            v-show="!section.title || !store.collapsed.includes(sectionKey(section.key))"
             class="document-list"
             :class="{ 'document-grid': store.view === 'grid' }"
             :style="{ '--card-size': store.cardSize + 'px' }"
           >
-            <template v-for="entry in getSectionEntries(section)" :key="entry.key">
-              <DocumentGroupCard
-                v-if="entry.isGroup"
-                :group="entry.group"
-                :items="entry.items"
-                :view="store.view === 'insights' ? 'list' : store.view"
-                :category-name="store.categories.find((c) => c.id === entry.group.categoryId)?.name"
-                :submodule="store.submodule"
-                :bulk="bulk"
-                :checked="entry.items.length > 0 && entry.items.every((i) => checked.includes(i.id))"
-                @open="openGroup(entry.group.id)"
-                @toggle-check="toggleGroupSelection(entry.items)"
-              />
-              <DocumentRowItem
-                v-else
-                :item="entry.item"
-                :selected="store.selected === entry.item.id"
-                :view="store.view"
-                :bulk="bulk"
-                :checked="checked.includes(entry.item.id)"
-                :all-search="allSearch"
-                :project-count="counts.get(entry.item.id)"
-                :custom-groups="store.customGroups"
-                show-group-badge
-                @toggle-check="toggleItemSelection(entry.item.id)"
-                @select="showDetails"
-                @open="open"
-              />
-            </template>
+            <DocumentGroupCard
+              v-for="group in sidebarGroups"
+              :key="group.id"
+              :group="group"
+              :items="rows.filter((i) => i.customGroupId === group.id)"
+              :view="store.view === 'insights' ? 'list' : store.view"
+              :category-name="store.categories.find((c) => c.id === group.categoryId)?.name"
+              :submodule="store.submodule"
+              :bulk="bulk"
+              :checked="rows.filter((i) => i.customGroupId === group.id).length > 0 && rows.filter((i) => i.customGroupId === group.id).every((i) => checked.includes(i.id))"
+              @open="openGroup(group.id)"
+              @open-item="open"
+              @toggle-check="toggleGroupSelection(rows.filter((i) => i.customGroupId === group.id))"
+            />
           </div>
-        </section>
+        </div>
+        <div v-else class="ws-empty">
+          <FolderPlus :size="36" />
+          <h2>{{ $t('还没有创建书架分组') }}</h2>
+          <p>{{ $t('把同一作者、同一题材或正在追读的小说收进一个分组，书架更清爽。') }}</p>
+          <button type="button" class="ws-button primary" @click="creatingGroup = true">
+            {{ $t('新建第一个分组') }}
+          </button>
+        </div>
+      </template>
+
+      <template v-else>
+        <div v-if="!rows.length && !( !hasNarrowFilter && sidebarGroups.length )" class="ws-empty">
+          <BookOpen v-if="store.submodule === 'reading'" :size="36" />
+          <FileText v-else :size="36" />
+          <h2>
+            {{
+              !atHome && moduleRows.length
+                ? $t('没有匹配的内容')
+                : store.submodule === 'reading'
+                  ? $t('从一本好书开始')
+                  : $t('留存一份重要资料')
+            }}
+          </h2>
+          <p>
+            {{
+              !atHome && moduleRows.length
+                ? $t('尝试调整搜索词或筛选条件，查看书架中的其他藏书。')
+                : store.submodule === 'reading'
+                  ? $t('导入小说、书籍或论文。断网也能随时翻阅，书签与笔记永久留存。')
+                  : $t('导入证书、证件或档案文件。快速检索、预览与关联项目记录。')
+            }}
+          </p>
+          <button
+            v-if="!atHome && moduleRows.length"
+            type="button"
+            class="ws-button primary"
+            @click="store.resetFilters(); activeGroupId = ''"
+          >{{ $t('清空筛选') }}</button>
+          <button v-else type="button" class="ws-button primary" :disabled="busy" @click="scan(false)">{{ $t("选择导入文件") }}</button>
+        </div>
+
+        <div v-if="bulk" class="ws-toolbar bulk-selection">
+          <label>
+            <input
+              type="checkbox"
+              :aria-label="$t('全选当前资料')"
+              :checked="rows.length > 0 && rows.every((i) => checked.includes(i.id))"
+              @change="checked = ($event.target as HTMLInputElement).checked ? rows.map((i) => i.id) : []"
+            />{{ $t("全选当前结果") }}</label>
+          <span>{{ $t("已选 {p0} 份", {p0: (checked.length)}) }}</span>
+        </div>
+        <DocumentBulk
+          v-if="bulk && checked.length"
+          :items="store.items.filter((i) => checked.includes(i.id))"
+          :categories="store.categories"
+          :groups="store.customGroups"
+          :available-tags="tags.map((t) => t.name)"
+          @failure="error = $event"
+          @updated="store.refresh"
+          @removed="checked = []; store.refresh()"
+        />
+
+        <!-- 阅读模式：纯正番茄小说单层平铺书架（不再保留旧式折叠分段与独立最近在读外框） -->
+        <div
+          v-if="store.submodule === 'reading' && readingFlatEntries.length"
+          class="document-list document-section"
+          :class="{ 'document-grid': store.view === 'grid' }"
+          :style="{ '--card-size': store.cardSize + 'px' }"
+        >
+          <template v-for="entry in readingFlatEntries" :key="entry.key">
+            <DocumentGroupCard
+              v-if="entry.isGroup"
+              :group="entry.group"
+              :items="entry.items"
+              :view="store.view === 'insights' ? 'list' : store.view"
+              :category-name="store.categories.find((c) => c.id === entry.group.categoryId)?.name"
+              :submodule="store.submodule"
+              :bulk="bulk"
+              :checked="entry.items.length > 0 && entry.items.every((i) => checked.includes(i.id))"
+              @open="openGroup(entry.group.id)"
+              @open-item="open"
+              @toggle-check="toggleGroupSelection(entry.items)"
+            />
+            <DocumentRowItem
+              v-else
+              :item="entry.item"
+              :selected="store.selected === entry.item.id"
+              :view="store.view"
+              :bulk="bulk"
+              :checked="checked.includes(entry.item.id)"
+              :all-search="allSearch"
+              :project-count="counts.get(entry.item.id)"
+              :custom-groups="store.customGroups"
+              show-group-badge
+              @toggle-check="toggleItemSelection(entry.item.id)"
+              @select="showDetails"
+              @open="open"
+              @context-menu="openItemContextMenu"
+            />
+          </template>
+        </div>
+
+        <!-- 资料档案模式：保留可选分类分段 -->
+        <template v-else-if="store.submodule !== 'reading'">
+          <section
+            v-for="section in sections"
+            :key="section.key"
+            class="document-section"
+          >
+            <button
+              v-if="section.title"
+              type="button"
+              class="document-section-heading"
+              :aria-expanded="!store.collapsed.includes(sectionKey(section.key))"
+              @click="store.toggleSection(sectionKey(section.key))"
+            >
+              <ChevronDown :size="15" :class="{ collapsed: store.collapsed.includes(sectionKey(section.key)) }" />
+              {{ section.title }}
+              <small>{{ section.items.length }}</small>
+            </button>
+            <div
+              v-show="!section.title || !store.collapsed.includes(sectionKey(section.key))"
+              class="document-list"
+              :class="{ 'document-grid': store.view === 'grid' }"
+              :style="{ '--card-size': store.cardSize + 'px' }"
+            >
+              <template v-for="entry in getSectionEntries(section)" :key="entry.key">
+                <DocumentGroupCard
+                  v-if="entry.isGroup"
+                  :group="entry.group"
+                  :items="entry.items"
+                  :view="store.view === 'insights' ? 'list' : store.view"
+                  :category-name="store.categories.find((c) => c.id === entry.group.categoryId)?.name"
+                  :submodule="store.submodule"
+                  :bulk="bulk"
+                  :checked="entry.items.length > 0 && entry.items.every((i) => checked.includes(i.id))"
+                  @open="openGroup(entry.group.id)"
+                  @open-item="open"
+                  @toggle-check="toggleGroupSelection(entry.items)"
+                />
+                <DocumentRowItem
+                  v-else
+                  :item="entry.item"
+                  :selected="store.selected === entry.item.id"
+                  :view="store.view"
+                  :bulk="bulk"
+                  :checked="checked.includes(entry.item.id)"
+                  :all-search="allSearch"
+                  :project-count="counts.get(entry.item.id)"
+                  :custom-groups="store.customGroups"
+                  show-group-badge
+                  @toggle-check="toggleItemSelection(entry.item.id)"
+                  @select="showDetails"
+                  @open="open"
+                  @context-menu="openItemContextMenu"
+                />
+              </template>
+            </div>
+          </section>
+        </template>
       </template>
     </section>
 
@@ -726,6 +915,83 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
         <p>{{ $t("选择一份资料，查看详情与关联。") }}</p>
       </div>
     </aside>
+
+    <!-- 番茄小说风格居中三列分组弹窗（查看 / 添加书籍 / 新建分组） -->
+    <DocumentGroupModal
+      v-if="(activeGroupId && activeGroup) || creatingGroup"
+      :key="creatingGroup ? '__create__' : activeGroupId"
+      :group="creatingGroup ? null : activeGroup"
+      :submodule="store.submodule"
+      :default-category-id="store.type"
+      :group-items="creatingGroup ? [] : activeGroupItems"
+      :candidate-items="moduleRows"
+      :all-groups="sidebarGroups"
+      :busy="busy"
+      :error="error"
+      :add-members="addMembersToActiveGroup"
+      @close="creatingGroup ? (creatingGroup = false) : exitGroup()"
+      @open-item="exitGroup(); open($event)"
+      @inspect-item="exitGroup(); showDetails($event)"
+      @remove-from-group="assignItemToGroup($event, '')"
+      @create-with-members="createGroupWithMembers"
+      @rename-group="renameGroup"
+      @dissolve-group="dissolveGroup"
+    />
+
+    <!-- 右键书卡快捷菜单：阅读 / 详情 / 移入分组 -->
+    <Teleport to="body">
+      <div
+        v-if="ctxMenu"
+        class="doc-context-menu"
+        :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
+        @click.stop
+      >
+        <button
+          v-if="ctxMenu.item.available"
+          type="button"
+          class="ctx-item"
+          @click="open(ctxMenu.item); ctxMenu = null"
+        >
+          {{ ctxMenu.item.submodule === 'reading' ? $t('立即阅读') : $t('查看文件') }}
+        </button>
+        <button
+          type="button"
+          class="ctx-item"
+          @click="showDetails(ctxMenu.item.id); ctxMenu = null"
+        >
+          {{ $t('查看详情') }}
+        </button>
+        <hr class="ctx-divider" />
+        <div class="ctx-label">{{ $t('归入书架分组') }}</div>
+        <button
+          v-for="g in contextGroups"
+          :key="g.id"
+          type="button"
+          class="ctx-item"
+          :class="{ active: ctxMenu.item.customGroupId === g.id }"
+          @click="assignItemToGroup(ctxMenu.item, g.id)"
+        >
+          <span>{{ g.name }}</span>
+          <Check v-if="ctxMenu.item.customGroupId === g.id" :size="13" />
+        </button>
+        <button
+          v-if="ctxMenu.item.customGroupId"
+          type="button"
+          class="ctx-item ctx-item--muted"
+          @click="assignItemToGroup(ctxMenu.item, '')"
+        >
+          {{ $t('移出当前分组') }}
+        </button>
+        <button
+          type="button"
+          class="ctx-item ctx-item--accent"
+          @click="promptCreateGroupForItem(ctxMenu.item)"
+        >
+          <FolderPlus :size="13" />
+          <span>{{ $t('新建分组并归入…') }}</span>
+        </button>
+      </div>
+    </Teleport>
 
     <DocumentRemove v-if="removing && current" :id="current.id" @close="removing = false" @removed="removed" />
 
@@ -880,16 +1146,129 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
   display: flex;
 }
 .document-section {
-  margin-top: 20px;
+  margin-top: 22px;
+}
+.document-section--recent {
+  padding: 14px 16px 16px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-card) 65%, var(--ws-tint));
+  border: 1px solid var(--divider);
 }
 .document-list {
   border-top: 1px solid var(--divider);
 }
-.document-grid {
+.document-desk-grid {
   border: 0;
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--card-size, 190px)), 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 268px), 1fr));
+  gap: 14px;
+}
+.shelf-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin: 14px 0 6px;
+  flex-wrap: wrap;
+}
+.shelf-mode-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 8px;
+  background: var(--hover-surface);
+  border: 1px solid var(--divider);
+}
+.shelf-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 14px;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-sub);
+  border-radius: 6px;
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  transition: background 140ms ease, color 140ms ease;
+}
+.shelf-pill small {
+  font-size: 11px;
+  opacity: 0.78;
+}
+.shelf-pill.active {
+  background: var(--bg-card);
+  color: var(--text-main);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.1);
+}
+.shelf-new-group-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 12.5px;
+  padding: 5px 11px;
+}
+.doc-context-menu {
+  position: fixed;
+  z-index: 90;
+  width: 206px;
+  max-height: 340px;
+  overflow-y: auto;
+  padding: 6px;
+  border-radius: 10px;
+  background: var(--bg-card);
+  border: 1px solid var(--divider);
+  box-shadow: var(--shadow-pop);
+}
+.ctx-item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-main);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+}
+.ctx-item:hover {
+  background: var(--hover-surface);
+}
+.ctx-item.active {
+  color: var(--accent);
+  font-weight: 500;
+}
+.ctx-item--muted {
+  color: var(--text-sub);
+}
+.ctx-item--accent {
+  justify-content: flex-start;
+  color: var(--accent);
+  margin-top: 2px;
+}
+.ctx-divider {
+  border: 0;
+  border-top: 1px solid var(--divider);
+  margin: 5px 4px;
+}
+.ctx-label {
+  padding: 4px 10px 3px;
+  font-size: 11px;
+  color: var(--text-faint);
+}
+.document-grid {
+  --shelf-col: clamp(160px, var(--card-size, 185px), 240px);
+  border: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--shelf-col)), 1fr));
   gap: 16px;
+  padding: 6px 0 16px;
 }
 .document-inspector {
   position: relative;

@@ -1,5 +1,5 @@
 import { parse } from 'node-html-parser'
-import { fetchHanimeResource, looksLikeChallenge } from '../hentai/hanime.ts'
+import { fetchHanimeResource, looksLikeChallenge, looksLikeIpBlocked } from '../hentai/hanime.ts'
 import { HANIME_BASE, parseDetail, parseSearch, searchUrl, toVideoCode, watchUrl } from '../hentai/selectors.ts'
 import { abortable, DOWNLOAD_UA, httpUrl, safeDownloadError } from './transfer.ts'
 import type { VideoWorkSource } from './workflow.ts'
@@ -23,6 +23,13 @@ function scriptString(literal: string): string {
     return chars[escaped] ?? escaped
   })
 }
+function fixAvCdnHost(raw: string, base: string): string {
+  try {
+    if (new URL(base).hostname.toLowerCase().replace(/^www\./, '') !== 'javchu.com') return raw
+  } catch { return raw }
+  return raw.replace(/^(\s*(?:https?:)?\/\/)t\d+\.cdn2020\.com(?=[/:]|$)/i, '$1t33.cdn2020.com')
+}
+
 export function parseVideoSources(html: string, base = HANIME_BASE): VideoSources {
   const dom = parse(html)
   const metaUrl = dom.querySelector('meta[property="og:url"]')?.getAttribute('content')
@@ -34,7 +41,7 @@ export function parseVideoSources(html: string, base = HANIME_BASE): VideoSource
   const add = (raw: string, size = '', type = '') => {
     if (!raw.trim()) return
     let url: string
-    try { url = httpUrl(raw.trim(), base) } catch { return }
+    try { url = httpUrl(fixAvCdnHost(raw.trim(), base), base) } catch { return }
     const pathname = new URL(url).pathname.toLowerCase()
     const extension = /\.([a-z0-9]+)$/.exec(pathname)?.[1] ?? ''
     const mime = type.split(';')[0].trim().toLowerCase()
@@ -102,7 +109,16 @@ async function loadHtml(
     const pending = fetcher(pageUrl, { cache: 'no-store', signal, headers: { 'User-Agent': DOWNLOAD_UA, Referer: HANIME_BASE } })
     void pending.then(res => { if (signal.aborted) void res.body?.cancel().catch(() => { /* best-effort */ }) }, () => {})
     response = await abortable(pending, signal)
-    if (!response.ok) throw new Error('解析 HTTP ' + response.status + (response.status === 403 ? '：请到设置完成内置 Cloudflare 验证后重新解析' : '：无法获取播放器页面'))
+    if (!response.ok) {
+      let errBody = ''
+      if (response.status === 403 && response.body) {
+        try { errBody = (await abortable(response.text(), signal)).slice(0, 200_000) } catch { /* best-effort */ }
+      }
+      if (errBody && looksLikeIpBlocked(errBody)) {
+        throw new Error('解析 HTTP 403：当前网络或代理出口 IP 被站点封禁（如日本等地节点常被拦截），请改用直连+内置连接或更换其他地区代理')
+      }
+      throw new Error('解析 HTTP ' + response.status + (response.status === 403 ? '：请到设置完成内置 Cloudflare 验证后重新解析' : '：无法获取播放器页面'))
+    }
     if (expectedVideoCode && response.url && toVideoCode(response.url) !== expectedVideoCode) throw new Error('播放器页面发生跳转，站点编号不一致，请重新识别')
     if (!response.body) throw new Error('播放器页面为空')
     reader = response.body.getReader()
@@ -116,6 +132,7 @@ async function loadHtml(
       chunks.push(chunk.value)
     }
     const html = Buffer.concat(chunks).toString('utf8')
+    if (looksLikeIpBlocked(html)) throw new Error('当前网络或代理出口 IP 被站点封禁（如日本等地节点常被拦截），请改用直连+内置连接或更换其他地区代理')
     if (looksLikeChallenge(html)) throw new Error('需要 Cloudflare 验证，请到设置完成内置验证后重新解析')
     return html
   } catch (err) { throw new Error(safeDownloadError(err)) }

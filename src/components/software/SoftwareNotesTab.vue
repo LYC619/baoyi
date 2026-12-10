@@ -5,11 +5,8 @@ import type { SoftwareItem } from '@/types'
 
 defineProps<{
   item: SoftwareItem
-}>()
-
-const emit = defineEmits<{
-  (e: 'save', patch: Partial<SoftwareItem>): void
-  (e: 'commit-alternatives', raw: string): void
+  save: (patch: Partial<SoftwareItem>) => Promise<SoftwareItem | null>
+  saveAlternatives: (raw: string) => Promise<string | null>
 }>()
 </script>
 
@@ -27,7 +24,7 @@ const emit = defineEmits<{
         :model-value="item.why_choose"
         multiline
         :placeholder="$t('同类里为什么留下这一个')"
-        @commit="emit('save', { why_choose: $event })"
+        :save="async value => (await save({ why_choose: value }))?.why_choose ?? null"
       />
     </section>
     <section class="panel">
@@ -36,7 +33,7 @@ const emit = defineEmits<{
         :model-value="item.use_cases"
         multiline
         :placeholder="$t('什么时候会打开它')"
-        @commit="emit('save', { use_cases: $event })"
+        :save="async value => (await save({ use_cases: value }))?.use_cases ?? null"
       />
     </section>
     <section class="panel">
@@ -45,7 +42,7 @@ const emit = defineEmits<{
         :model-value="item.notes"
         multiline
         :placeholder="$t('快捷键、配置位置、踩过的坑…')"
-        @commit="emit('save', { notes: $event })"
+        :save="async value => (await save({ notes: value }))?.notes ?? null"
       />
     </section>
     <section class="panel">
@@ -56,7 +53,7 @@ const emit = defineEmits<{
       <EditableField
         :model-value="item.alternatives.join('、')"
         :placeholder="$t('被它替代掉的软件')"
-        @commit="emit('commit-alternatives', $event)"
+        :save="saveAlternatives"
       />
     </section>
   </div>

@@ -7,7 +7,6 @@ import { computed } from "vue";
 import { Backpack } from "lucide-vue-next";
 import type { PersonalRecord } from "@/types/workspace";
 import { assetAnnualCosts, filterAssets, formatAssetPrice, matchesExpiry, isReminding, isSnoozed, CURRENCY_SYMBOLS } from "@/utils/personal-assets";
-import { usePersonalView } from "@/composables/usePersonalView";
 import { daysUntil, dueText } from "@/utils/personal-view";
 
 const props = defineProps<{
@@ -15,9 +14,10 @@ const props = defineProps<{
   categories: string[];
   today: string;
   remindDays: number;
+  view: { query: string; category: string; sort: string; status: string };
 }>();
 const emit = defineEmits<{ select: [record: PersonalRecord] }>();
-const view = usePersonalView("assets", { query: "", category: "", sort: "expiry", status: "all" });
+const view = props.view;
 
 const categories = computed(() => [
   ...new Set([

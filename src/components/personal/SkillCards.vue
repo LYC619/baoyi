@@ -2,6 +2,7 @@
 import { tr } from "../../i18n/index.ts"
 
 import { errorMessage } from '@/utils'
+import { confirmDialog } from '@/composables/useDialog'
 import { ref, computed, watch, nextTick, onBeforeUnmount } from "vue";
 import { Plus, Sparkles } from "lucide-vue-next";
 import { workspace, plain, localDate } from "@/utils/workspace-api";
@@ -359,7 +360,6 @@ defineExpose({ openCreate });
         </header>
         <div class="ws-toolbar">
           <button class="ws-button" @click="openCreate(card)">{{ $t("编辑技能与指标") }}</button>
-          <button class="ws-button" @click="emit('edit', card.id)">{{ $t("编辑描述") }}</button>
           <button class="ws-button danger" @click="emit('remove', card.id)">{{ $t("删除技能") }}</button>
         </div>
         <p class="ws-pre">{{ card.summary }}</p>
@@ -399,7 +399,7 @@ defineExpose({ openCreate });
             <button
               class="ws-button"
               :disabled="busy"
-              @click="act(() => workspace.skills.undoRecord(record.id))"
+              @click="confirmDialog({ title: $t('撤销这条实践记录？'), message: `${record.date} · ${record.value} ${metric.unit}`, confirmText: $t('撤销记录'), tone: 'danger' }).then(ok => { if (ok) void act(() => workspace.skills.undoRecord(record.id)) })"
             >{{ $t("撤销记录") }}</button>
           </div>
         </section>

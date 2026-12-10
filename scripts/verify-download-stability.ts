@@ -4,6 +4,7 @@ import path from 'node:path'
 import os from 'node:os'
 import { createServer } from 'node:http'
 import { transferAccelerated } from '../electron/kinds/video/download/ranges.ts'
+import { safeDownloadError } from '../electron/kinds/video/download/transfer.ts'
 import { readDownloadResource, retryableDownloadError } from '../electron/kinds/video/download/resource.ts'
 import { createBudgetedFetch, createDownloadLimiter } from '../electron/kinds/video/download/limiter.ts'
 import { downloadHls } from '../electron/kinds/video/download/hls.ts'
@@ -211,6 +212,38 @@ try {
     const run = kind === 'hls' ? downloadHls : downloadDash
     await assert.rejects(run({url:'https://cdn.test/index.'+(kind==='hls'?'m3u8':'mpd'),destination:path.join(root,kind+'.mp4'),headers:{},signal:new AbortController().signal,fetch:fetcher,ffmpeg:path.join(root,'missing-ffmpeg'),retries:0,workers:1,onProgress:p=>{if(p.receivedBytes>0&&!complete)reportedDuringRead=true}}))
     assert.ok(reportedDuringRead, 'fragment byte progress must reach the caller before completion')
+  })
+  await test('continuous CDN recovers from initial and mid-stream ERR_CONNECTION_RESET by refreshing network nodes', async () => {
+    let calls = 0, recoveries = 0
+    const fetcher: typeof fetch = async (_url, init) => {
+      calls++
+      if (calls === 1) throw new Error('net::ERR_CONNECTION_RESET')
+      const range = new Headers(init?.headers).get('range')
+      if (calls === 2) {
+        return new Response(new ReadableStream({
+          start(controller) {
+            controller.enqueue(media.subarray(0, 65536))
+            setTimeout(() => controller.error(new Error('net::ERR_CONNECTION_RESET')), 5)
+          }
+        }), { status: 200, headers: { 'Content-Length': String(media.length), ETag: '"reset-test"' } })
+      }
+      const start = Number(/^bytes=(\d+)-$/.exec(range!)![1])
+      return new Response(media.subarray(start), {
+        status: 206,
+        headers: { 'Content-Length': String(media.length - start), 'Content-Range': `bytes ${start}-${media.length - 1}/${media.length}`, ETag: '"reset-test"' }
+      })
+    }
+    const result = await transferAccelerated({
+      url: 'https://vdownload.hembed.com/reset-recover.mp4',
+      destination: path.join(root, 'reset-recover.mp4'),
+      referer: 'https://hanime1.me/watch?v=408317',
+      signal: new AbortController().signal,
+      fetch: fetcher,
+      recoverNetwork: async () => { recoveries++ }
+    })
+    assert.deepEqual(await fs.readFile(result.destination), media)
+    assert.ok(recoveries >= 2, 'both initial reset and mid-stream reset must refresh DNS/network')
+    assert.ok(!safeDownloadError(new Error('net::ERR_CONNECTION_RESET')).includes('ERR_CONNECTION_RESET'))
   })
   assert.ok(!(await fs.readdir(root)).some(name => name.endsWith('.baoyi-part') || name.endsWith('.baoyi-part.mp4')))
 } finally { assert.equal(path.dirname(root), path.resolve(os.tmpdir())); await fs.rm(root,{recursive:true,force:true}) }

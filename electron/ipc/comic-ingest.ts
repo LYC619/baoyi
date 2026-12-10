@@ -6,7 +6,9 @@ import {rememberDownloadRoot,validateDownloadRoot} from '../kinds/image/download
 import fs from 'node:fs/promises'
 import {pathToFileURL} from 'node:url'
 import { getDb } from '../services/storage/database.ts'
-import { getSettings } from '../services/storage/settings-store.ts'
+import { getSettings, patchSettings } from '../services/storage/settings-store.ts'
+import { mergeJmApiHosts, refreshJmDomainPool } from '../services/network/builtin-pool-updater.ts'
+import { ComicSourceError } from '../kinds/image/comic-runtime.ts'
 import {libraryRestoreInProgress} from './library-backup.ts'
 import {ComicRuntime} from '../kinds/image/comic-runtime.ts'
 import {ComicCoverCache} from '../kinds/image/comic-cover-cache.ts'
@@ -30,13 +32,14 @@ export function registerComicIngestIpc(getWindow:()=>BrowserWindow|null,ipc:Pick
   const jobsChanged=()=>{if(!jobNotice)jobNotice=setTimeout(()=>{jobNotice=undefined;send('image:jobs-changed')},250)}
   let proxySequence=Promise.resolve<Record<string,string>>({})
   const defaultsFile=path.join(app.getPath('userData'),'comic-preferences.json')
-  let defaults:{proxy:ComicProxy;root:string}={proxy:{mode:'system'},root:''}
-  const loaded=fs.readFile(defaultsFile,'utf8').then(text=>{const value=JSON.parse(text);defaults={proxy:comicProxy(value.proxy),root:typeof value.root==='string'?value.root:''}}).catch(()=>{ /* 偏好文件不存在或无效时使用系统代理与默认目录。 */ })
+  let defaults:{proxy:ComicProxy;root:string}={proxy:{mode:'builtin'},root:''}
+  const loaded=fs.readFile(defaultsFile,'utf8').then(text=>{const value=JSON.parse(text);defaults={proxy:comicProxy(value.proxy),root:typeof value.root==='string'?value.root:''}}).catch(()=>{ /* 偏好文件不存在或无效时默认沿用图片设置中的代理配置。 */ })
   const remember=async(patch:Partial<typeof defaults>)=>{await loaded;defaults={...defaults,...patch};await writeComicJson(defaultsFile,defaults)}
   const runtime=(proxy:ComicProxy)=>new ComicRuntime({python:path.join(app.isPackaged?process.resourcesPath:app.getAppPath(),app.isPackaged?'hermes-runtime':'output/hermes-runtime','python/python.exe'),
       runtime:path.join(app.isPackaged?process.resourcesPath:app.getAppPath(),app.isPackaged?'comic-runtime':'output/comic-runtime'),
       bridge:path.join(app.isPackaged?process.resourcesPath:app.getAppPath(),app.isPackaged?'comic/bridge.py':'resources/comic/bridge.py'),
-      proxies:()=>{proxySequence=proxySequence.catch(()=>({})).then(()=>comicProxyMap(proxy,getSettings(getDb()).proxy,session.fromPartition('comic-ingest-network')));return proxySequence}
+      proxies:()=>{const s=getSettings(getDb());proxySequence=proxySequence.catch(()=>({})).then(()=>comicProxyMap(proxy,s.image_proxy??'',session.fromPartition('comic-ingest-network'),s.jm_api_hosts??[]));return proxySequence},
+      apiHosts:()=>mergeJmApiHosts(getSettings(getDb()).jm_api_hosts??[])
     })
   const makeQueue=()=>new ComicIngestService({db:getDb(),authorizationDirectory:path.join(app.getPath('userData'),'comic-authorizations'),
     allowed:()=>!getSettings(getDb()).hide_hentai,assertIdle:()=>{if(libraryRestoreInProgress())throw new Error('资料库正在恢复，请等待重启')},
@@ -48,17 +51,27 @@ export function registerComicIngestIpc(getWindow:()=>BrowserWindow|null,ipc:Pick
   let queue=current=makeQueue()
   function handle(name:string,action:(...args:any[])=>unknown){ipc.handle('comic:'+name,(event,...args)=>{const win=getWindow();if(!win||win.isDestroyed()||event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame)throw new Error('只允许主窗口操作漫画下载');if(libraryRestoreInProgress())throw new Error('资料库正在恢复，请等待重启');return action(...args)})}
   handle('defaults',async()=>{await loaded;return {proxy:defaults.proxy}})
+  handle('save-defaults',async(proxy)=>{const next=comicProxy(reqRecord(proxy,'proxy') as any);await remember({proxy:next});return {proxy:next}})
   let browseController:AbortController|undefined
   const covers=new Set<AbortController>()
   const makeCoverCache=()=>new ComicCoverCache(path.join(app.getPath('userData'),'cache','comic-covers','jmcomic-2.7.11-v1'))
   let coverCache=makeCoverCache()
   const cancelBrowse=()=>{browseController?.abort();for(const controller of covers)controller.abort();covers.clear()}
-  handle('browse',async(query,proxy)=>{if(getSettings(getDb()).hide_hentai)throw new Error('请先开启隐私内容访问');browseController?.abort();const controller=browseController=new AbortController();return runtime(comicProxy(proxy)).browse(randomUUID(),reqRecord(query,'query') as any,controller.signal)})
+  const withAutoJmRefresh=async<T>(task:()=>Promise<T>):Promise<T>=>{
+    try{return await task()}catch(err){
+      if(!(err instanceof ComicSourceError)||err.code!=='network')throw err
+      const refreshed=await refreshJmDomainPool().catch(()=>null)
+      if(!refreshed?.apiHosts.length)throw err
+      patchSettings(getDb(),{jm_api_hosts:refreshed.apiHosts,builtin_pool_updated_at:refreshed.updatedAt})
+      return await task()
+    }
+  }
+  handle('browse',async(query,proxy)=>{if(getSettings(getDb()).hide_hentai)throw new Error('请先开启隐私内容访问');browseController?.abort();const controller=browseController=new AbortController();return withAutoJmRefresh(()=>runtime(comicProxy(proxy)).browse(randomUUID(),reqRecord(query,'query') as any,controller.signal))})
   handle('cover',async(id,proxy)=>{if(getSettings(getDb()).hide_hentai)throw new Error('请先开启隐私内容访问');const safeId=reqId(id);const connection=comicProxy(proxy);if(covers.size>=3)return '';const controller=new AbortController();covers.add(controller);try{return await coverCache.get(safeId,controller.signal,()=>runtime(connection).cover(randomUUID(),safeId,controller.signal))}finally{covers.delete(controller)}})
   cancelDiscovery=cancelBrowse
   handle('cancel-browse',cancelBrowse)
   handle('logs',id=>queue.logs(reqId(id)))
-  handle('preview',async(input,proxy)=>{const result=await queue.preview(reqString(input,'input',{max:4096}),proxy);await remember({proxy:comicProxy(proxy)});return result});handle('cancel-preview',()=>queue.cancelPreview());handle('jobs',()=>queue.list())
+  handle('preview',async(input,proxy)=>{const result=await withAutoJmRefresh(()=>queue.preview(reqString(input,'input',{max:4096}),proxy));await remember({proxy:comicProxy(proxy)});return result});handle('cancel-preview',()=>queue.cancelPreview());handle('jobs',()=>queue.list())
   handle('start',async(token:string,chapters:string[],directory:string,groupId:string|null,root?:string)=>{
     token=reqString(token,'token',{max:256});chapters=reqStringArray(chapters,'chapters',{min:1,max:5000});directory=reqString(directory,'directory',{allowEmpty:true,max:512});groupId=optId(groupId,'groupId')??null;root=optString(root,'root',{max:4096})
     if(getSettings(getDb()).hide_hentai)throw new Error('请先开启隐私内容访问')
@@ -88,7 +101,7 @@ export function registerComicIngestIpc(getWindow:()=>BrowserWindow|null,ipc:Pick
   })
   return async(all:boolean)=>{
     await loaded
-    if(all)defaults={proxy:{mode:'system'},root:''}
+    if(all)defaults={proxy:{mode:'builtin'},root:''}
     coverCache=makeCoverCache();queue=current=makeQueue();jobsChanged()
   }
 }

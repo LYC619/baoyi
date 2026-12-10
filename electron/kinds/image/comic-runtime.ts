@@ -10,13 +10,14 @@ export class ComicSourceError extends Error {
   code:string;retryAt:number
   constructor(code:string,message:string,retryAt=0){super(message);this.code=code;this.retryAt=retryAt}
 }
-interface Options {python:string;runtime:string;bridge:string;proxies:()=>Promise<Record<string,string>>}
+interface Options {python:string;runtime:string;bridge:string;proxies:()=>Promise<Record<string,string>>;apiHosts?:()=>string[]}
 export class ComicRuntime {
   private options:Options
   constructor(options:Options){this.options=options}
   private async run(request:Record<string,unknown>,signal:AbortSignal,onEvent:(event:any)=>void){
     signal.throwIfAborted();const proxies=await this.options.proxies();signal.throwIfAborted()
-    const payload=JSON.stringify({protocolVersion:1,...request,proxies})+'\n'
+    const apiHosts=this.options.apiHosts?.()
+    const payload=JSON.stringify({protocolVersion:1,...request,proxies,...(apiHosts?.length?{apiHosts}:{})})+'\n'
     if(Buffer.byteLength(payload)>8*1024**2)throw new Error('漫画任务内容过大')
     return new Promise<void>((resolve,reject)=>{
       const environment:NodeJS.ProcessEnv={PYTHONNOUSERSITE:'1',PYTHONDONTWRITEBYTECODE:'1'}

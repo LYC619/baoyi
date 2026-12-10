@@ -1076,7 +1076,7 @@ async function removeItem(): Promise<void> {
                 :model-value="item.description"
                 multiline
                 :placeholder="$t('讲的是什么、玩法是什么样的')"
-                @commit="save({ description: $event })"
+                :save="async value => (await save({ description: value }))?.description ?? null"
               />
             </section>
 

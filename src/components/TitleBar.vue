@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { Copy, Minus, Square, X, Settings, MessageSquare, Search } from 'lucide-vue-next'
 import { useGlobalSearch } from '@/composables/useGlobalSearch'
@@ -9,6 +9,7 @@ import TaskCenter from '@/components/tasks/TaskCenter.vue'
 import {
   MODULE_TABS,
   activeModule,
+  lastNonSettingsPath,
   moduleTarget,
   type ModuleKey
 } from '@/composables/useModules'
@@ -33,26 +34,34 @@ const documents = useDocumentsStore()
 const maximized = ref(false)
 let unsubscribe: (() => void) | null = null
 
-onMounted(async () => {
-  maximized.value = await window.baoyi.win.isMaximized()
-  unsubscribe = window.baoyi.win.onMaximizeChange((v) => (maximized.value = v))
-  // 顶栏一直在，游戏页和影视页却未必进过 —— 数字得自己去取一次，不能等那一页来喂
+let countsLoaded = false
+function loadModuleCounts(): void {
+  if (countsLoaded || route.name === 'onboarding') return
+  countsLoaded = true
   void software.refreshCounts()
   void game.refreshCounts()
   void video.refreshCounts()
   void images.refresh()
   void projects.refresh()
   void documents.refresh()
+}
+
+onMounted(async () => {
+  maximized.value = await window.baoyi.win.isMaximized()
+  unsubscribe = window.baoyi.win.onMaximizeChange((v) => (maximized.value = v))
+  loadModuleCounts()
 })
+
+/** 引导页还没进主界面，这时候摆两个模块 Tab 只会让人分神 */
+const showTabs = computed(() => route.name !== 'onboarding')
+const inSettings = computed(() => route.name === 'settings')
+watch(showTabs, (visible) => { if (visible) loadModuleCounts() })
 
 onUnmounted(() => unsubscribe?.())
 
 const minimize = () => window.baoyi.win.minimize()
 const toggleMaximize = () => window.baoyi.win.toggleMaximize()
 const close = () => window.baoyi.win.close()
-
-/** 引导页还没进主界面，这时候摆两个模块 Tab 只会让人分神 */
-const showTabs = computed(() => route.name !== 'onboarding')
 
 /**
  * total 为 null = 「还没有这回事」，显示成「—」。三个模块现在都有真数字了，
@@ -74,7 +83,15 @@ const stats = computed<Record<ModuleKey, { total: number | null; pending: number
 
 function go(key: ModuleKey): void {
   const tab = MODULE_TABS.find(tab => tab.key === key)!
-  void router.push(key === activeModule.value ? { name: tab.home } : moduleTarget(key))
+  void router.push(inSettings.value ? moduleTarget(key) : (key === activeModule.value ? { name: tab.home } : moduleTarget(key)))
+}
+
+function toggleSettings(): void {
+  if (inSettings.value) {
+    void router.push(lastNonSettingsPath.value || moduleTarget(activeModule.value))
+  } else {
+    void router.push({ name: 'settings', query: { module: activeModule.value, scope: 'module' } })
+  }
 }
 </script>
 
@@ -90,25 +107,25 @@ function go(key: ModuleKey): void {
         v-for="tab in MODULE_TABS"
         :key="tab.key"
         class="tab"
-        :class="{ 'tab--on': activeModule === tab.key }"
-        :title="activeModule === tab.key ? $t('返回{p0}首页', {p0: tab.label}) : $t('切换到{p0}', {p0: tab.label})"
+        :class="{ 'tab--on': !inSettings && activeModule === tab.key }"
+        :title="!inSettings && activeModule === tab.key ? $t('返回{p0}首页', {p0: tab.label}) : $t('切换到{p0}', {p0: tab.label})"
         @click="go(tab.key)"
       >
         <span>{{ tab.label }}</span>
         <span v-if="tab.key!=='personal'" class="tab__n">{{ stats[tab.key].total ?? '—' }}</span>
         <!-- 待办角标只挂在没亮的那个 Tab 上：亮着的模块，页面里已经有一条更详细的提示了 -->
         <span
-          v-if="activeModule !== tab.key && stats[tab.key].pending > 0"
+          v-if="(inSettings || activeModule !== tab.key) && stats[tab.key].pending > 0"
           class="tab__dot"
           :title="$t('{p0} 个待确认', {p0: stats[tab.key].pending})"
         />
       </button>
     </nav>
 
-    <TaskCenter />
+    <TaskCenter v-if="showTabs" />
     <button v-if="showTabs" class="ctl titlebar-settings" :title="$t('全局搜索 · Ctrl K')" :aria-label="$t('全局搜索')" @click="globalSearch.openGlobalSearch()"><Search :size="16"/></button>
     <button v-if="showTabs" class="ctl titlebar-settings" :class="{'assistant-active':archiveAssistant.busy.value}" :title="$t('归档助理 · Ctrl J')" :aria-label="$t('归档助理')" @click="archiveAssistant.open.value?archiveAssistant.open.value=false:archiveAssistant.show()"><MessageSquare :size="17"/></button>
-    <button v-if="showTabs" class="ctl titlebar-settings" :title="$t('设置')" :aria-label="$t('设置')" @click="router.push({ name: 'settings', query: { module: activeModule, scope: 'module' } })"><Settings :size="16"/></button>
+    <button v-if="showTabs" class="ctl titlebar-settings" :class="{'assistant-active':inSettings}" :aria-pressed="inSettings" :title="$t('设置')" :aria-label="$t('设置')" @click="toggleSettings"><Settings :size="16"/></button>
 
     <div class="titlebar__controls">
       <button class="ctl" :title="$t('最小化')" @click="minimize">

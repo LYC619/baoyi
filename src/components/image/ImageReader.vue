@@ -22,10 +22,17 @@ let windowDrag: {x:number;y:number;left:number;top:number} | undefined
 let pointerDownAt: { x: number; y: number; target: EventTarget | null } | undefined
 const root = ref<HTMLElement>(), viewport = ref<HTMLElement>(), canvas = ref<HTMLElement>()
 const dockStyle = useFloatingDock('reader', root, () => minimized.value, 1)
+watch(() => reader.session.value?.openSeq, () => {
+  if (minimized.value) {
+    minimized.value = false
+    void nextTick(() => root.value?.focus())
+  }
+})
 const index = ref(Math.max(0, props.pages.findIndex(p => p.id === (props.startId || props.item.progress?.pageId))))
 const jumpPage = ref<number|string>(index.value + 1)
 const prefs = ref({ ...DEFAULT_IMAGE_PREFERENCES }), customized = ref(false), rotation = ref(0), error = ref(''), idle = ref(false)
 const panel = ref<'settings' | 'bookmarks' | ''>(''), bookmarks = ref<ImageBookmark[]>([]), read = ref(props.item.read), busy = ref(false)
+const retryVersions = ref<Record<string, number>>({})
 const view = ref({ width: 800, height: 650 }), dimensions = ref<Record<string, { width: number; height: number }>>({}), failed = ref(new Set<string>())
 let resize: ResizeObserver | undefined, pan: PanzoomObject | undefined, hideTimer: ReturnType<typeof setTimeout> | undefined
 let saveTimer: ReturnType<typeof setTimeout> | undefined, prefsTimer: ReturnType<typeof setTimeout> | undefined, frame = 0, restoring = true, disposed = false
@@ -193,9 +200,20 @@ function dragEnd(event: PointerEvent) {
   else if (ratio >= 0.75) void step(prefs.value.direction === 'rtl' ? -1 : 1)
 }
 function dragMove(event: PointerEvent) { if (drag && viewport.value) { viewport.value.scrollTop = drag.top + drag.y - event.clientY; viewport.value.scrollLeft = drag.left + drag.x - event.clientX } }
+function imageSource(id: string) {
+  const retry = retryVersions.value[id]
+  return `baoyi://image/${id}${retry ? `?retry=${retry}` : ''}`
+}
+function retryPage(id: string) {
+  retryVersions.value[id] = (retryVersions.value[id] || 0) + 1
+  failed.value.delete(id)
+  wake()
+  void nextTick(() => root.value?.focus({ preventScroll: true }))
+}
 async function loaded(event: Event, id: string) {
   const img = event.target as HTMLImageElement
   if (!img.naturalWidth) return
+  failed.value.delete(id)
   const previousOffset = offset(), at = index.value
   dimensions.value = { ...dimensions.value, [id]: { width: img.naturalWidth, height: img.naturalHeight } }
   if (prefs.value.mode === 'scroll') { await nextTick(); if (viewport.value) viewport.value.scrollTop = starts.value[at] + sizes.value[at] * previousOffset }
@@ -310,11 +328,11 @@ onBeforeUnmount(() => { disposed = true; window.removeEventListener('keydown', k
       <div ref="viewport" class="reader-viewport" :class="['reader-'+prefs.mode,'reader-fit-'+prefs.fit]" @scroll.passive="scroll" @wheel="wheel" @pointerdown="dragStart" @pointermove="dragMove" @pointerup="dragEnd" @pointercancel="drag=undefined;pointerDownAt=undefined" @lostpointercapture="drag=undefined" @dblclick="toggleDoubleClickZoom">
         <div v-if="prefs.mode==='scroll'" class="reader-strip" :style="{width:stripWidth+'px'}">
           <div :style="{height:starts[first]+'px'}" />
-          <div v-for="(p,i) in strip" :key="p.id" class="reader-strip-page" :style="{height:sizes[first+i]+'px',width:stripWidths[first+i]+'px'}"><img v-if="!failed.has(p.id)" :src="`baoyi://image/${p.id}`" :alt="$t('第 {p0} 页', {p0: p.ordinal+1})" draggable="false" @load="loaded($event,p.id)" @error="failed.add(p.id)" /><div v-else class="reader-missing">{{ $t("第 {p0} 页无法读取", {p0: (p.ordinal+1)}) }}</div></div>
+          <div v-for="(p,i) in strip" :key="p.id" class="reader-strip-page" :style="{height:sizes[first+i]+'px',width:stripWidths[first+i]+'px'}"><img v-if="!failed.has(p.id)" :src="imageSource(p.id)" :alt="$t('第 {p0} 页', {p0: p.ordinal+1})" draggable="false" @load="loaded($event,p.id)" @error="failed.add(p.id)" /><div v-else class="reader-missing"><span>{{ $t("第 {p0} 页无法读取", {p0: (p.ordinal+1)}) }}</span><button type="button" @pointerdown.stop @click.stop="retryPage(p.id)">{{ $t("重试") }}</button></div></div>
           <div :style="{height:(starts[pages.length]-starts[last])+'px'}" />
         </div>
         <div v-else ref="canvas" class="reader-spread" :class="{rtl:prefs.direction==='rtl'}" :style="{width:layout.width+'px',height:layout.height+'px',marginLeft:-layout.width/2+'px',marginTop:-layout.height/2+'px'}" @panzoomchange="panChanged">
-          <div v-for="(p,i) in spread" :key="p.id" class="reader-sheet" :style="{width:layout.sheets[i].width+'px',height:layout.sheets[i].height+'px'}"><img v-if="!failed.has(p.id)" :src="`baoyi://image/${p.id}`" :alt="$t('第 {p0} 页', {p0: p.ordinal+1})" draggable="false" :style="{width:layout.sheets[i].imageWidth+'px',height:layout.sheets[i].imageHeight+'px',transform:`rotate(${rotation}deg)`}" @load="loaded($event,p.id)" @error="failed.add(p.id)" /><div v-else class="reader-missing">{{ $t("这一页无法读取") }}</div></div>
+          <div v-for="(p,i) in spread" :key="p.id" class="reader-sheet" :style="{width:layout.sheets[i].width+'px',height:layout.sheets[i].height+'px'}"><img v-if="!failed.has(p.id)" :src="imageSource(p.id)" :alt="$t('第 {p0} 页', {p0: p.ordinal+1})" draggable="false" :style="{width:layout.sheets[i].imageWidth+'px',height:layout.sheets[i].imageHeight+'px',transform:`rotate(${rotation}deg)`}" @load="loaded($event,p.id)" @error="failed.add(p.id)" /><div v-else class="reader-missing"><span>{{ $t("这一页无法读取") }}</span><button type="button" @pointerdown.stop @click.stop="retryPage(p.id)">{{ $t("重试") }}</button></div></div>
         </div>
         <button v-if="prefs.mode!=='scroll'" type="button" class="reader-edge reader-edge-left" :disabled="prefs.direction==='rtl' ? !canStepNext : !canStepPrev" :title="prefs.direction==='rtl'?$t('下一页'):$t('上一页')" @click.stop="step(prefs.direction==='rtl' ? 1 : -1)"><ChevronLeft :size="22"/></button>
         <button v-if="prefs.mode!=='scroll'" type="button" class="reader-edge reader-edge-right" :disabled="prefs.direction==='rtl' ? !canStepPrev : !canStepNext" :title="prefs.direction==='rtl'?$t('上一页'):$t('下一页')" @click.stop="step(prefs.direction==='rtl' ? -1 : 1)"><ChevronRight :size="22"/></button>
@@ -393,7 +411,8 @@ onBeforeUnmount(() => { disposed = true; window.removeEventListener('keydown', k
 .reader-strip{margin:0 auto}
 .reader-strip-page{margin:0 auto 12px;position:relative}
 .reader-strip-page img{width:100%;height:100%;object-fit:contain;display:block;user-select:none}
-.reader-missing{display:flex;align-items:center;justify-content:center;text-align:center;color:#bbb;height:100%;width:100%;padding:24px;line-height:1.8}
+.reader-missing button{width:auto;padding:6px 16px;border:1px solid currentColor;border-radius:var(--radius-btn)}
+.reader-missing{display:flex;flex-direction:column;gap:12px;align-items:center;justify-content:center;text-align:center;color:#bbb;height:100%;width:100%;padding:24px;line-height:1.8}
 .reader-viewport .reader-edge{position:absolute;top:50%;transform:translateY(-50%);width:40px;height:76px;z-index:2;background:#222225d9;border:1px solid #505059;color:#fff;opacity:0;transition:opacity .15s;touch-action:manipulation}
 .reader-edge-left{left:12px}
 .reader-edge-right{right:12px}

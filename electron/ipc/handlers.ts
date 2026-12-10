@@ -46,7 +46,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null, activ
   registerVideoImportIpc(getWindow, ipcMain)
   registerVideoAgentOrganizeIpc(getWindow, ipcMain)
   const stopDownloads = registerVideoDownloadIpc(getWindow, ipcMain)
-  registerVideoCoreIpc(getWindow, ipcMain, send)
+  const lanWatch = registerVideoCoreIpc(getWindow, ipcMain, send)
 
   registerLibraryBackupIpc(getWindow, ipcMain)
   registerLibrarySnapshotIpc(getWindow, ipcMain)
@@ -71,7 +71,8 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null, activ
     send,
     resetVideoHistory: () => videoWorkflow.resetHistory(),
     imageSource,
-    resetComic
+    resetComic,
+    refreshLanPrivacy: lanWatch.refreshPrivacy
   })
 
   const stopBackground = () =>
@@ -85,6 +86,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null, activ
       closeVideoPreview,
       closeArchiveAssistant,
       stopDownloads,
+      lanWatch.stop,
       cancelAi,
       cancelScan,
       cancelGameScan,

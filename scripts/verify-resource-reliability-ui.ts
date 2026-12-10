@@ -2,6 +2,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import fsp from 'node:fs/promises'
 import path from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { expect } from 'playwright/test'
 import { createRequire } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import { initSchema, SCHEMA_KEY, SCHEMA_VERSION } from '../electron/services/storage/schema.ts'
@@ -18,6 +20,10 @@ const packed = process.argv[2], output = path.resolve(process.argv[3] || 'output
 fs.mkdirSync(output, { recursive: true })
 const profile = fs.mkdtempSync(path.join(output, 'profile-')), database = path.join(profile, 'baoyi.db')
 const db = new DatabaseSync(database); initSchema(db, KINDS)
+const softwareId = randomUUID(), softwareExe = path.join(profile, 'launch-fixture.exe')
+fs.writeFileSync(softwareExe, 'Isolated launch boundary fixture; never execute.')
+db.prepare('INSERT INTO resource(id,kind,created_at,updated_at,path,file_name,name_zh,ai_status,source_dir) VALUES(?,?,?,?,?,?,?,?,?)').run(softwareId,'software',Date.now(),Date.now(),softwareExe,'launch-fixture.exe','软件保存与启动验收','done',profile)
+db.prepare('INSERT INTO software_meta(resource_id,launchers) VALUES(?,?)').run(softwareId,JSON.stringify([{path:softwareExe,label:'默认',kind:'main',is_default:true}]))
 for (const [key, value] of Object.entries({ onboarded: true, theme: 'light', hanime_builtin_hosts: false, [APP_VERSION_KEY]: '0.17.8' })) db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key, JSON.stringify(value))
 const docs = new DocumentLibrary(db), files = new DocumentFiles(db), images = new ImageLibrary(db)
 const source = path.join(profile, 'source.txt'), destination = path.join(profile, 'moved.txt')
@@ -119,6 +125,160 @@ try {
     assert.equal((await page.evaluate((id: string) => (window as any).baoyi.image.get(id), photo.id)).progress.pageId, pages[1].id)
     const recovery = new DatabaseSync(result.backupPath, { readOnly: true })
     try { assert.equal(recovery.prepare('SELECT name_zh FROM resource WHERE id=?').get(doc.id)!.name_zh, '恢复前临时修改') } finally { recovery.close() }
+  })
+  await check('save responses retain newer drafts and serialize overlapping blur saves', async () => {
+    await page.evaluate((id: string) => { location.hash = '/detail/' + id }, softwareId)
+    await page.getByRole('tab', { name: '使用心得', exact: true }).click()
+    const input = page.getByPlaceholder('快捷键、配置位置、踩过的坑…', { exact: true })
+    for (const { blurBeforeResponse, restoreOld } of [
+      { blurBeforeResponse: false, restoreOld: false },
+      { blurBeforeResponse: true, restoreOld: false },
+      { blurBeforeResponse: false, restoreOld: true },
+      { blurBeforeResponse: true, restoreOld: true },
+    ]) {
+      const first = blurBeforeResponse ? '第二轮先保存' : '第一轮先保存'
+      const next = restoreOld ? await input.inputValue() : first + '，继续输入的新内容'
+      await app.evaluate(({ ipcMain }: any, { id, first }: any) => {
+        const original = ipcMain._invokeHandlers.get('software:update')
+        const state: any = (globalThis as any).__saveRace = { original, release: null, held: false }
+        ipcMain.removeHandler('software:update')
+        ipcMain.handle('software:update', async (event: any, ...args: any[]) => {
+          const result = await original(event, ...args)
+          if (args[0] === id && args[1]?.notes === first && !state.held) {
+            state.held = true
+            await new Promise(resolve => { state.release = resolve })
+          }
+          return result
+        })
+      }, { id: softwareId, first })
+      try {
+        await input.fill(first); await input.press('Tab')
+        await expect.poll(() => app.evaluate(() => !!(globalThis as any).__saveRace.release)).toBe(true)
+        await input.fill(next)
+        if (blurBeforeResponse) await input.press('Tab')
+        await app.evaluate(() => (globalThis as any).__saveRace.release())
+        if (!blurBeforeResponse) {
+          await page.waitForTimeout(250)
+          await expect(input).toHaveValue(next)
+          await input.press('Tab')
+        }
+        await expect.poll(async () => (await page.evaluate((id: string) => window.baoyi.software.get(id), softwareId)).notes).toBe(next)
+        await expect(input).toHaveValue(next)
+      } finally {
+        await app.evaluate(({ ipcMain }: any) => {
+          const state = (globalThis as any).__saveRace; state.release?.()
+          ipcMain.removeHandler('software:update'); ipcMain.handle('software:update', state.original)
+        })
+      }
+    }
+    await page.evaluate(() => { location.hash = '/' }); await expect(input).toHaveCount(0)
+    await page.evaluate((id: string) => { location.hash = '/detail/' + id }, softwareId)
+    await page.getByRole('tab', { name: '使用心得', exact: true }).click()
+    await expect(input).toHaveValue('第二轮先保存，继续输入的新内容')
+    await page.screenshot({ path: path.join(output, 'notes-retain-new-draft.png') })
+  })
+  await check('tag save acknowledges normalized text even when the normalized value is unchanged', async () => {
+    await page.getByRole('tab', { name: '简介', exact: true }).click()
+    const input = page.getByPlaceholder('用顿号或逗号分隔', { exact: true })
+    await app.evaluate(({ ipcMain }: any, id: string) => {
+      const original = ipcMain._invokeHandlers.get('software:update')
+      const state: any = (globalThis as any).__tagSaves = { original, count: 0 }
+      ipcMain.removeHandler('software:update')
+      ipcMain.handle('software:update', async (event: any, ...args: any[]) => {
+        if (args[0] === id && args[1]?.tags) state.count++
+        return original(event, ...args)
+      })
+    }, softwareId)
+    try {
+      for (const [raw, expected] of [
+        [' 甲 , 乙 ', '甲、乙'],
+        ['甲， 乙', '甲、乙'], // Same persisted value: no modelValue watcher notification.
+        ['甲，乙，丙', '甲、乙、丙'],
+      ]) {
+        await input.fill(raw); await input.press('Tab')
+        await expect(input).toHaveValue(expected)
+        await expect.poll(async () => (await page.evaluate((id: string) => window.baoyi.software.get(id), softwareId)).tags.join('、')).toBe(expected)
+      }
+      const saves = await app.evaluate(() => (globalThis as any).__tagSaves.count)
+      assert.equal(saves, 3)
+      await input.focus(); await input.press('Tab')
+      await page.waitForTimeout(150)
+      assert.equal(await app.evaluate(() => (globalThis as any).__tagSaves.count), saves, 'acknowledged normalized text is clean and must not save again')
+    } finally {
+      await app.evaluate(({ ipcMain }: any) => {
+        ipcMain.removeHandler('software:update')
+        ipcMain.handle('software:update', (globalThis as any).__tagSaves.original)
+      })
+    }
+  })
+  await check('launch records only confirmed spawn or fallback success and reports double failure', async () => {
+    await page.getByRole('tab', { name: '简介', exact: true }).click()
+    await app.evaluate(({ shell }: any, target: string) => {
+      const cp: any = process.getBuiltinModule('node:child_process'), { EventEmitter } = process.getBuiltinModule('node:events')
+      const state: any = (globalThis as any).__launchProbe = { spawn: cp.spawn, openPath: shell.openPath, mode: 'failure', release: null, fallbackCalls: 0 }
+      cp.spawn = (file: string, ...args: any[]) => {
+        if (file !== target) return state.spawn(file, ...args)
+        const child: any = new EventEmitter(); child.unref = () => child
+        state.release = () => state.mode === 'spawn' ? child.emit('spawn') : child.emit('error', Object.assign(new Error('fixture EACCES'), { code: 'EACCES' }))
+        return child
+      }
+      shell.openPath = async (file: string) => {
+        if (file !== target) return state.openPath(file)
+        state.fallbackCalls++
+        return state.mode === 'fallback' ? '' : 'fixture permission denied'
+      }
+      process.getBuiltinModule('node:module').syncBuiltinESMExports()
+    }, softwareExe)
+    try {
+      const read = () => page.evaluate((id: string) => window.baoyi.software.get(id), softwareId)
+      for (const mode of ['failure', 'fallback', 'spawn']) {
+        const before = await read()
+        await app.evaluate((_electron: unknown, mode: string) => { const s = (globalThis as any).__launchProbe; s.mode = mode; s.release = null }, mode)
+        await page.getByRole('button', { name: '启动', exact: true }).click()
+        await expect.poll(() => app.evaluate(() => !!(globalThis as any).__launchProbe.release)).toBe(true)
+        assert.equal((await read()).use_count, before.use_count, 'pending spawn must not count as use')
+        await app.evaluate(() => (globalThis as any).__launchProbe.release())
+        if (mode === 'failure') {
+          await expect(page.locator('.toast--error')).toContainText('请检查运行权限')
+          assert.equal((await read()).use_count, before.use_count)
+          assert.equal((await read()).last_used_at, before.last_used_at)
+          await page.screenshot({ path: path.join(output, 'launch-failure-visible.png') })
+        } else {
+          await expect.poll(async () => (await read()).use_count).toBe(before.use_count + 1)
+        }
+      }
+      assert.equal(await app.evaluate(() => (globalThis as any).__launchProbe.fallbackCalls), 2)
+      await check('software card, double-click and context menu report launch errors without recording use', async () => {
+        await page.evaluate(() => { location.hash = '/' })
+        const card = page.locator('article.card').filter({ hasText: '软件保存与启动验收' })
+        await expect(card).toHaveCount(1)
+        for (const entry of ['card', 'double-click', 'context']) {
+          for (const close of await page.locator('.toast--error .toast__close').all()) await close.click()
+          await expect(page.locator('.toast--error')).toHaveCount(0)
+          const before = await read()
+          await app.evaluate(() => { const s = (globalThis as any).__launchProbe; s.mode = 'failure'; s.release = null })
+          if (entry === 'card') await card.getByRole('button', { name: '启动 软件保存与启动验收', exact: true }).click()
+          else if (entry === 'double-click') await card.dblclick()
+          else {
+            await card.click({ button: 'right' })
+            await page.locator('.ctx-menu[aria-label="软件卡片操作"]').getByRole('button', { name: '启动', exact: true }).click()
+          }
+          await expect.poll(() => app.evaluate(() => !!(globalThis as any).__launchProbe.release)).toBe(true)
+          await app.evaluate(() => (globalThis as any).__launchProbe.release())
+          await expect(page.locator('.toast--error')).toContainText('启动失败：无法启动软件，请检查运行权限或尝试直接打开程序')
+          assert.equal((await read()).use_count, before.use_count)
+          assert.equal((await read()).last_used_at, before.last_used_at)
+          await expect(card).toBeVisible()
+          await page.screenshot({ path: path.join(output, 'launch-' + entry + '-failure-visible.png') })
+        }
+      })
+    } finally {
+      await app.evaluate(({ shell }: any) => {
+        const s = (globalThis as any).__launchProbe
+        process.getBuiltinModule('node:child_process').spawn = s.spawn; shell.openPath = s.openPath
+        process.getBuiltinModule('node:module').syncBuiltinESMExports()
+      })
+    }
   })
   assert.deepEqual(errors, [])
   fs.writeFileSync(path.join(output, 'result.json'), JSON.stringify({ status: 'passed', checks, errors, profile, executable: packed || 'development', processRestartControlledByTest: true }, null, 2))

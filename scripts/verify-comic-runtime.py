@@ -14,13 +14,14 @@ bridge.own_windows_job()
 from PIL import Image
 assert all('hermes-runtime/python/Lib/site-packages' not in p.replace('\\', '/') for p in sys.path)
 assert jm.__version__ == '2.7.11'
-for url in ['http://www.cdnhjk.net/album?id=123','https://127.0.0.1/album','https://www.cdnhjk.net.evil/album','https://user@www.cdnhjk.net/album','file:///tmp/x']:
+primary_host = bridge.API_HOSTS[0]
+for url in [f'http://{primary_host}/album?id=123','https://127.0.0.1/album',f'https://{primary_host}.evil/album',f'https://user@{primary_host}/album','file:///tmp/x']:
     try:
         bridge.allowed_url(url, resolve=False)
         raise AssertionError(url)
     except bridge.AdapterError:
         pass
-bridge.allowed_url('https://www.cdnhjk.net/album?id=123', resolve=False)
+bridge.allowed_url(f'https://{primary_host}/album?id=123', resolve=False)
 bridge.allowed_url('https://cdn-msp.jmapiproxy1.cc/media/photos/230000/00001.jpg', image=True, resolve=False)
 with tempfile.TemporaryDirectory(prefix='decoder-',dir=root/'output/p1-p2-comic-2026-11-06') as temporary:
     folder = Path(temporary)

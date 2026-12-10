@@ -9,6 +9,7 @@ import { ImageLibrary } from '../electron/kinds/image/library.ts'
 import { scanImageImport } from '../electron/kinds/image/scanner.ts'
 import { pngImage } from './helpers/test-images.ts'
 import { loadPlaywright } from './helpers/playwright.ts'
+import { expect } from 'playwright/test'
 const { _electron } = loadPlaywright() as any
 const packedExecutable = process.argv[2]
 const executable = path.resolve(packedExecutable || 'node_modules/electron/dist/electron.exe')
@@ -17,7 +18,7 @@ const profile = fs.mkdtempSync(path.join(output, 'profile-'))
 const db = new DatabaseSync(path.join(profile, 'baoyi.db')); db.exec('PRAGMA foreign_keys=ON'); initSchema(db, KINDS)
 for (const [key, value] of Object.entries({ onboarded: true, theme: 'dark', hanime_builtin_hosts: false })) db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key, JSON.stringify(value))
 const library = new ImageLibrary(db), ids: string[] = []
-for (const name of ['reader-one', 'reader-two']) {
+for (const name of ['reader-one', 'reader-two', 'reader-retry']) {
   const root = path.join(profile, name)
   for (let c = 1; c <= 2; c++) {
     const directory = path.join(root, 'chapter-' + c); fs.mkdirSync(directory, { recursive: true })
@@ -33,7 +34,52 @@ const errors: string[] = [], checks: string[] = []
 try {
   const page = await app.firstWindow(); page.setDefaultTimeout(8000); page.on('pageerror', (e: Error) => errors.push(e.message))
   await page.waitForFunction(() => !!window.baoyi?.image)
+  assert.equal(path.resolve(await app.evaluate(({ app }: any) => app.getPath('userData'))), profile)
   await app.evaluate(({ BrowserWindow }: any) => BrowserWindow.getAllWindows()[0].setSize(1440, 900))
+  // Audit outage fixture: only rename generated pages inside this disposable profile.
+  await page.evaluate((id: string) => { location.hash = '/image/' + id }, ids[2])
+  await page.getByRole('button', { name: '开始阅读', exact: true }).waitFor()
+  const unavailablePages = [2, 3, 4].map(n => path.join(profile, 'reader-retry', 'chapter-1', n + '.png'))
+  for (const file of unavailablePages) {
+    assert.ok(file.startsWith(profile + path.sep))
+    fs.renameSync(file, file + '.offline')
+  }
+  try {
+    await page.getByRole('button', { name: '开始阅读', exact: true }).click()
+    const reader = page.locator('.image-reader')
+    const decoded = async (n: number) => expect.poll(() => reader.locator(`img[alt="第 ${n} 页"]`).evaluateAll((images: HTMLImageElement[]) => images.some(img => img.naturalWidth > 0))).toBe(true)
+    await reader.getByLabel('单页阅读', { exact: true }).click()
+    await decoded(1)
+    await reader.getByLabel('后一页', { exact: true }).click()
+    await expect(reader.locator('.reader-missing')).toBeVisible()
+    await reader.locator('.reader-missing').getByRole('button', { name: '重试', exact: true }).click()
+    await expect(reader.locator('.reader-missing')).toBeVisible()
+    fs.renameSync(unavailablePages[0] + '.offline', unavailablePages[0])
+    await reader.locator('.reader-missing').getByRole('button', { name: '重试', exact: true }).click()
+    await decoded(2)
+    await expect(reader.locator('.reader-missing')).toHaveCount(0)
+    await expect(reader.locator('.reader-bottom span').first()).toContainText('2 / 9')
+    await reader.getByLabel('双页阅读', { exact: true }).click()
+    await expect(reader.locator('.reader-missing')).toHaveCount(1)
+    fs.renameSync(unavailablePages[1] + '.offline', unavailablePages[1])
+    await reader.locator('.reader-missing').getByRole('button', { name: '重试', exact: true }).click()
+    await decoded(2); await decoded(3)
+    await expect(reader.locator('.reader-missing')).toHaveCount(0)
+    await reader.getByLabel('连续阅读', { exact: true }).click()
+    const missing = reader.locator('.reader-missing').filter({ hasText: '第 4 页无法读取' })
+    await expect(missing).toHaveCount(1)
+    await missing.getByRole('button', { name: '重试', exact: true }).scrollIntoViewIfNeeded()
+    const scrollBefore = await reader.locator('.reader-viewport').evaluate((el: HTMLElement) => el.scrollTop)
+    fs.renameSync(unavailablePages[2] + '.offline', unavailablePages[2])
+    await missing.getByRole('button', { name: '重试', exact: true }).click()
+    await decoded(4)
+    await expect(reader.locator('.reader-missing')).toHaveCount(0)
+    assert.ok(Math.abs(await reader.locator('.reader-viewport').evaluate((el: HTMLElement) => el.scrollTop) - scrollBefore) < 2, 'retry keeps the continuous reading position')
+    await reader.getByLabel('关闭阅读器', { exact: true }).click()
+    checks.push('single-double-scroll-failed-pages-retry-in-place-after-file-restored')
+  } finally {
+    for (const file of unavailablePages) if (fs.existsSync(file + '.offline')) fs.renameSync(file + '.offline', file)
+  }
   await page.evaluate((id: string) => { location.hash = '/image/' + id }, ids[0])
   await page.getByRole('button', { name: '开始阅读', exact: true }).click()
   await page.getByLabel('放大图片', { exact: true }).waitFor()

@@ -131,7 +131,7 @@ function parseList(raw: string): string[] {
     .filter(Boolean)
 }
 
-const { save, commitTags, toggleArchive, reveal, copyPath } = useResourceDetail({
+const { save, toggleArchive, reveal, copyPath } = useResourceDetail({
   item,
   reveal: (id) => window.baoyi.software.revealInFolder(id),
   parseTags: parseList,
@@ -164,9 +164,9 @@ const { save, commitTags, toggleArchive, reveal, copyPath } = useResourceDetail(
   },
 })
 
-function commitList(field: 'tags' | 'alternatives', raw: string): void {
-  if (field === 'tags') commitTags(raw)
-  else void save({ alternatives: parseList(raw) })
+async function commitList(field: 'tags' | 'alternatives', raw: string): Promise<string | null> {
+  const saved = await save({ [field]: parseList(raw) })
+  return saved ? saved[field].join('、') : null
 }
 
 async function launchWith(launcherPath: string): Promise<void> {
@@ -554,7 +554,7 @@ async function dropLink(): Promise<void> {
               :model-value="item.description"
               multiline
               :placeholder="$t('这个软件是做什么的（50-100 字）')"
-              @commit="save({ description: $event })"
+              :save="async value => (await save({ description: value }))?.description ?? null"
             />
           </section>
           <section class="panel">
@@ -565,7 +565,7 @@ async function dropLink(): Promise<void> {
             <EditableField
               :model-value="item.tags.join('、')"
               :placeholder="$t('用顿号或逗号分隔')"
-              @commit="commitList('tags', $event)"
+              :save="value => commitList('tags', value)"
             />
           </section>
           <section class="panel">
@@ -603,8 +603,8 @@ async function dropLink(): Promise<void> {
         <SoftwareNotesTab
           v-show="activeTab === 'notes'"
           :item="item"
-          @save="save"
-          @commit-alternatives="(raw) => commitList('alternatives', raw)"
+          :save="save"
+          :save-alternatives="raw => commitList('alternatives', raw)"
         />
 
         <ResourceBacklinksPanel

@@ -77,6 +77,7 @@ function fixture() {
     ,'./archive.ts': { archiveAssistantBusy: () => false, closeArchiveAssistant: async () => {} }
     ,'./music.ts': { musicBusy: () => false }
     ,'./video-preview.ts': { closeVideoPreview: () => {} }
+    ,'../kinds/game/service.ts': { gameActivityBusy: () => false }
   }, { Buffer, JSON, Object, Array })
   load('electron/ipc/library-backup.ts').registerLibraryBackupIpc(() => win, {
     handle: (name: string, handler: (...args: any[]) => any) => handlers.set(name, handler)

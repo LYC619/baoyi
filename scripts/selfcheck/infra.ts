@@ -272,6 +272,28 @@ export async function agentSection(): Promise<void> {
     assert.equal(isInside('C:\\Tools\\', 'c:\\TOOLS\\sub\\a.exe'), true)
   })
 
+  await check('不存在的目标经 junction（含悬空链接）指向白名单外时拒绝（P1-3）', async () => {
+    const fsx = await import('node:fs')
+    const os = await import('node:os')
+    const outside = fsx.mkdtempSync(path.join(os.tmpdir(), 'baoyi-p13-out-'))
+    const link = path.join(root, 'p13-link')
+    const dangling = path.join(root, 'p13-dangling')
+    fsx.mkdirSync(root, { recursive: true })
+    fsx.rmSync(link, { force: true, recursive: false })
+    fsx.rmSync(dangling, { force: true, recursive: false })
+    try {
+      fsx.symlinkSync(outside, link, 'junction')
+      fsx.symlinkSync(path.join(outside, 'missing-dir'), dangling, 'junction')
+      assert.throws(() => resolveInside([root], path.join(link, 'new', 'x.exe')), /路径越界/)
+      assert.throws(() => resolveInside([root], path.join(dangling, 'new', 'x.exe')), /路径越界/)
+      assert.equal(resolveInside([root], path.join(root, 'not-yet', 'x.exe')), path.join(root, 'not-yet', 'x.exe'))
+    } finally {
+      fsx.rmSync(link, { force: true, recursive: false })
+      fsx.rmSync(dangling, { force: true, recursive: false })
+      fsx.rmSync(outside, { recursive: true, force: true })
+    }
+  })
+
   await check('空路径和非字符串一律拒绝', () => {
     assert.throws(() => resolveInside([root], ''), /不能为空/)
     assert.throws(() => resolveInside([root], null), /不能为空/)
@@ -1440,7 +1462,7 @@ export async function proxySection(): Promise<void> {
   })
 
   await check('地址池按 Han1meViewer HDns 的五个 IPv4，顺序即尝试顺序', () => {
-    assert.deepEqual([...HANIME_CLOUDFLARE_IPS], ['172.64.229.154', '104.25.254.167', '172.67.75.184', '104.21.7.20', '172.67.187.141'])
+    assert.deepEqual([...HANIME_CLOUDFLARE_IPS], ['172.64.229.154', '172.67.75.184', '104.21.7.20', '172.67.187.141', '104.19.0.1'])
     assert.equal(new Set(HANIME_CLOUDFLARE_IPS).size, HANIME_CLOUDFLARE_IPS.length)
   })
 

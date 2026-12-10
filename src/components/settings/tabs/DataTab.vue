@@ -4,7 +4,7 @@ import { tr } from '../../../i18n/index.ts'
 import { confirmDialog } from '@/composables/useDialog'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Download, Eraser, FolderOpen, Loader2, RotateCcw } from 'lucide-vue-next'
+import { Download, Eraser, FolderOpen, Image as ImageIcon, Loader2, RotateCcw } from 'lucide-vue-next'
 import LibrarySafetyPanel from '@/components/settings/LibrarySafetyPanel.vue'
 import StorageUsagePanel from '@/components/settings/StorageUsagePanel.vue'
 import { useToast } from '@/composables/useToast'
@@ -205,7 +205,7 @@ onMounted(async () => { dataDir.value = await window.baoyi.data.dir(); await loa
   <div class="row">
     <button class="btn btn--ghost" :disabled="busy || refreshingIcons" @click="refreshIcons">
       <Loader2 v-if="refreshingIcons" :size="14" class="spin" />
-      <Image v-else :size="14" />
+      <ImageIcon v-else :size="14" />
       {{ refreshingIcons ? $t('正在重提') : $t('重新提取') }}
     </button>
     <span class="hint">{{ $t("Windows 有时会对明明带图标的程序回一张通用的空白图，这个按钮绕开它") }}</span>
@@ -214,12 +214,12 @@ onMounted(async () => { dataDir.value = await window.baoyi.data.dir(); await loa
 
 <section class="panel panel--danger">
   <h2 class="sec-head">{{ $t("重置") }}</h2>
-  <p class="sec-desc">{{ $t("两个操作都") }}<b>{{ $t("只清抱一自己的记录，不会删除磁盘上的任何实际软件文件") }}</b>{{ $t("。 反复调识别效果时用第一个，它保留 API Key、扫描目录和识别日志， 省得每次重填，也方便和改之前那一轮对照。") }}</p>
+  <p class="sec-desc">{{ $t("两个操作都") }}<b>{{ $t("只清空抱一内的库记录，不会删除磁盘上的任何本地原文件") }}</b>{{ $t("。第一个操作会保留 API 配置、扫描目录与存档备份。") }}</p>
 
   <div class="row">
     <button class="btn btn--ghost" :disabled="busy || resetting" @click="reset('library')">
-      <Eraser :size="14" />{{ $t("清空识别数据") }}</button>
-    <span class="hint">{{ $t("软件条目 + 待识别目录 + 图标缓存") }}</span>
+      <Eraser :size="14" />{{ $t("清空全库记录") }}</button>
+    <span class="hint">{{ $t("清空全部模块的条目、项目与任务记录（保留本地原文件与设置）") }}</span>
   </div>
 
   <div class="row row--gap">

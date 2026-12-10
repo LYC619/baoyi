@@ -1,7 +1,9 @@
 import { tr } from '../services/system/language.ts'
 import { dialog, shell, type BrowserWindow } from 'electron'
 import type { mainWindowIpc } from './main-window.ts'
-import { optBool, optRecord, optStringArray, reqArray, reqBool, reqEnum, reqId, reqRecord, reqString, reqStringArray } from './validate.ts'
+import { optBool, optRecord, optString, optStringArray, reqArray, reqBool, reqEnum, reqId, reqRecord, reqString, reqStringArray } from './validate.ts'
+import { getSettings } from '../services/storage/settings-store.ts'
+import { LanMediaServer, type LanWatchConfigureInput } from '../services/network/lan-media-server.ts'
 import type { Episode, VideoItem, VideoQuery } from '../../src/types'
 import type { VideoTaxonomyEdit } from '../../src/types/video-taxonomy'
 import { getDb } from '../services/storage/database'
@@ -43,7 +45,25 @@ export function registerVideoCoreIpc(
   getWindow: () => BrowserWindow | null,
   ipcMain: MainIpc,
   send: (channel: string, payload: unknown) => void
-): void {
+): { stop: () => Promise<unknown>; refreshPrivacy: () => void } {
+  const lanServer = new LanMediaServer({
+    getDb,
+    getSettings,
+    notifyLibraryChanged: (id) => send('video:library-changed', id)
+  })
+  const parseLanInput = (raw: unknown): LanWatchConfigureInput => {
+    const rec = optRecord(raw, 'options') ?? {}
+    return {
+      selectedIp: optString(rec.selectedIp, 'selectedIp', { allowEmpty: true, max: 64, trim: true }),
+      allowHentai: optBool(rec.allowHentai, 'allowHentai'),
+      pin: optString(rec.pin, 'pin', { allowEmpty: true, max: 16, trim: true }),
+      rotateToken: optBool(rec.rotateToken, 'rotateToken')
+    }
+  }
+  ipcMain.handle('video:lan-watch:status', () => lanServer.status())
+  ipcMain.handle('video:lan-watch:start', (_e, options?: unknown) => lanServer.start(parseLanInput(options)))
+  ipcMain.handle('video:lan-watch:configure', (_e, options: unknown) => lanServer.configure(parseLanInput(reqRecord(options, 'options'))))
+  ipcMain.handle('video:lan-watch:stop', () => lanServer.stop())
   ipcMain.handle('video:taxonomy', (_event, hentai: boolean) => videoTaxonomy(getDb(), reqBool(hentai, 'hentai')))
   ipcMain.handle('video:edit-taxonomy', (_event, edit: VideoTaxonomyEdit) => {
     const count = editVideoTaxonomy(getDb(), reqRecord(edit, 'edit') as any)
@@ -200,4 +220,5 @@ export function registerVideoCoreIpc(
   })
 
   ipcMain.handle('video:clear-poster', (_e, id: string) => clearVideoPoster(reqId(id)))
+  return { stop: () => lanServer.stop(), refreshPrivacy: () => lanServer.refreshPrivacy() }
 }

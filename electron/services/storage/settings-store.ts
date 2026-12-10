@@ -51,9 +51,15 @@ export const DEFAULT_SETTINGS: AppSettings = {
   // 空串 = 直连。只有走 Chromium 网络栈的请求受它管，见 AppSettings.proxy 的注释
   proxy: '',
   video_online_proxy: 'system://',
+  image_proxy: '',
+  image_builtin_hosts: true,
   // Hanime 内置 Hosts 默认开：国内系统 DNS 对这几个域名常被污染，不开就基本连不上
   hanime_builtin_hosts: true,
   hanime_hosts_active_ip: '',
+  builtin_cloudflare_ips: [],
+  builtin_custom_ips: '',
+  jm_api_hosts: [],
+  builtin_pool_updated_at: 0,
   // 默认不藏。默认藏的话，装完看不见自己刮进来的东西，会当成刮削坏了
   hide_hentai: false,
   theme: 'dark',
@@ -85,6 +91,12 @@ export function getSettings(d: SqlDb): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
+    image_proxy: typeof stored.image_proxy === 'string' ? stored.image_proxy : (typeof stored.proxy === 'string' ? stored.proxy : ''),
+    image_builtin_hosts: stored.image_builtin_hosts !== false,
+    builtin_cloudflare_ips: Array.isArray(stored.builtin_cloudflare_ips) ? stored.builtin_cloudflare_ips.filter((v: unknown) => typeof v === 'string') : [],
+    builtin_custom_ips: typeof stored.builtin_custom_ips === 'string' ? stored.builtin_custom_ips : '',
+    jm_api_hosts: Array.isArray(stored.jm_api_hosts) ? stored.jm_api_hosts.filter((v: unknown) => typeof v === 'string') : [],
+    builtin_pool_updated_at: Number.isSafeInteger(stored.builtin_pool_updated_at) && stored.builtin_pool_updated_at > 0 ? stored.builtin_pool_updated_at : 0,
     ai: { ...DEFAULT_SETTINGS.ai, ...(stored.ai ?? {}) },
     search: { ...DEFAULT_SETTINGS.search, ...(stored.search ?? {}) },
     // 逐个嵌套对象都要单独铺一层默认值：老库里存的 tmdb 只有三个键时，

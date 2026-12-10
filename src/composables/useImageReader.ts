@@ -9,9 +9,11 @@ export interface ImageReaderSession {
   pages: ImagePage[]
   startId: string
   siblings: ImageItem[]
+  openSeq: number
 }
 
 const session = shallowRef<ImageReaderSession | null>(null)
+let openSeq = 0
 let trigger: HTMLElement | null = null
 let activeSwitch: Promise<unknown> | null = null
 
@@ -30,7 +32,7 @@ export function useImageReader() {
       void loadSibling(null)
       activeSwitch = null
       if (!session.value) trigger = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null
-      session.value = { item, pages, startId, siblings }
+      session.value = { item, pages, startId, siblings, openSeq: ++openSeq }
     },
     async switchSibling(delta: -1 | 1): Promise<boolean> {
       const cur = session.value
@@ -45,7 +47,7 @@ export function useImageReader() {
         if (result === STALE || !result || session.value !== cur) return false
         if (!result.nextPages.length) return false
         const targetStart = delta < 0 ? result.nextPages.at(-1)!.id : result.nextPages[0].id
-        session.value = { item: result.fresh, pages: result.nextPages, startId: targetStart, siblings: cur.siblings }
+        session.value = { item: result.fresh, pages: result.nextPages, startId: targetStart, siblings: cur.siblings, openSeq: ++openSeq }
         return true
       } catch (cause) {
         if (session.value === cur) useToast().error(errorMessage(cause))

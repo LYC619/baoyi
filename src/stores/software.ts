@@ -130,7 +130,7 @@ export const useSoftwareStore = defineStore('software', () => {
     const ok = await window.baoyi.software.launch(id, launcherPath)
     if (ok) {
       const item = items.value.find((x) => x.id === id)
-      if (item && !isMobilePackage(item.exe_path)) {
+      if (item && !isMobilePackage(launcherPath ?? item.exe_path)) {
         item.last_used_at = Date.now()
         item.use_count += 1
       }

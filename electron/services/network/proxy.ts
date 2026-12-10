@@ -21,7 +21,7 @@ import { onNativeLanguageChange, tr } from '../system/language.ts'
  * TMDB / 豆瓣以及默认 session 的其他请求不受这条代理管。代理只服务 Hanime，
  * 避免用户为刮削配置的线路意外改变其他来源的访问行为。
  */
-import { app, BrowserWindow, session, type Session } from 'electron'
+import { app, BrowserWindow, net, session, type Session } from 'electron'
 import {
   looksLikeChallenge,
   setHanimeChallengeHandler,
@@ -36,14 +36,24 @@ import {
 } from './proxy-rules.ts'
 import {
   getHanimeHostsStatus,
+  HANIME_BACKUP_MEDIA_CDN_HOST,
+  HANIME_BROWSER_UA,
+  HANIME_CLOUDFLARE_IPS,
   isConnectionFailure,
   isHanimeHost,
+  isHanimeMediaCdnHost,
+  isPicaHost,
   isUnreachableLoadError,
   orderedHanimeIps,
-  HANIME_BROWSER_UA,
-  HANIME_CLOUDFLARE_IPS
+  toHanimeMediaCdnUrl
 } from '../hanime/hanime-network-rules.ts'
-import { fetchViaAddress } from '../hanime/hanime-direct.ts'
+import {
+  fetchViaAddress,
+  getPreferredDirectMediaRoute,
+  resetDirectMediaRoute,
+  streamHanimeMediaDirect
+} from '../hanime/hanime-direct.ts'
+import { createChromiumDownloadFetch } from './chromium-download-fetch.ts'
 import { createBudgetedFetch, createDownloadLimiter } from '../../kinds/video/download/limiter.ts'
 
 export { normalizeProxyRules }
@@ -66,6 +76,7 @@ export { normalizeProxyRules }
 
 /** 记住上一次铺下去的规则，避免每次设置保存都白跑一趟 setProxy */
 let applied: string | null = null
+let imageApplied: string | null = null
 let hanimeSession: Session | null = null
 let imageSourceSession: Session | null = null
 
@@ -75,10 +86,35 @@ let imageSourceSession: Session | null = null
  * 启动前写进 Chromium 的那条规则改不了，所以开关对 Chromium 那层要重启才生效，
  * 对这里的取页回退即时生效。
  */
-const hosts = { enabled: true, activeIp: '', startupIp: HANIME_CLOUDFLARE_IPS[0] as string }
+const hosts = {
+  enabled: true,
+  activeIp: '',
+  startupIp: HANIME_CLOUDFLARE_IPS[0] as string,
+  pool: [...HANIME_CLOUDFLARE_IPS] as string[]
+}
 let proxyDirect = true
+let imageProxyDirect = true
+let imageHostsEnabled = true
 /** 回退换到新地址时把它记下来（main.ts 接到设置里），下次启动的 Chromium 规则直接用它 */
 let rememberActiveIp: (ip: string) => void = () => {}
+let refreshPoolOnExhaustion: (() => Promise<string[]>) | null = null
+
+export function setImageHostsEnabled(enabled: boolean): void {
+  imageHostsEnabled = enabled !== false
+}
+
+export function setBuiltinCloudflarePool(
+  pool: readonly string[],
+  options: { activeIp?: string; onExhausted?: () => Promise<string[]> } = {}
+): void {
+  hosts.pool = pool.length ? [...pool] : [...HANIME_CLOUDFLARE_IPS]
+  if (options.activeIp && hosts.pool.includes(options.activeIp)) {
+    hosts.activeIp = options.activeIp
+  }
+  if (options.onExhausted) {
+    refreshPoolOnExhaustion = options.onExhausted
+  }
+}
 
 /**
  * `startupIp` / `remember` 只在 main.ts 启动时给一次；设置页开关走这里时只改 enabled，
@@ -86,12 +122,17 @@ let rememberActiveIp: (ip: string) => void = () => {}
  */
 export function setHanimeHostsEnabled(
   enabled: boolean,
-  options: { startupIp?: string; remember?: (ip: string) => void } = {}
+  options: { startupIp?: string; pool?: readonly string[]; remember?: (ip: string) => void; onExhausted?: () => Promise<string[]> } = {}
 ): void {
   hosts.enabled = enabled !== false
+  if (options.pool?.length) hosts.pool = [...options.pool]
   if (options.startupIp) hosts.startupIp = options.startupIp
   if (options.remember) rememberActiveIp = options.remember
-  if (!hosts.enabled) hosts.activeIp = ''
+  if (options.onExhausted) refreshPoolOnExhaustion = options.onExhausted
+  if (!hosts.enabled) {
+    hosts.activeIp = ''
+    resetDirectMediaRoute()
+  }
 }
 let challenge: { window: BrowserWindow; url: string; result: Promise<string | null> } | null = null
 export function getHanimeSession(): Session {
@@ -119,14 +160,26 @@ export async function applyProxy(raw: string): Promise<string> {
   if (rules === applied) return rules
 
   const proxyCfg = toElectronProxyConfig(input)
-  await Promise.all([getHanimeSession().setProxy(proxyCfg), getImageSourceSession().setProxy(proxyCfg)])
+  await getHanimeSession().setProxy(proxyCfg)
   applied = rules
   proxyDirect = input.mode === 'direct'
+  resetDirectMediaRoute()
 
   // Hanime 无论直连还是代理都走 Chromium 网络栈：只有它能吃到内置 Hosts
   // 规则；代理模式另外决定 session 的路由。
   setHanimeFetch(usesChromiumFetch(input) ? hanimeFetch : null)
   setHanimeChallengeHandler(openHanimeChallenge)
+  return rules
+}
+
+export async function applyImageProxy(raw: string): Promise<string> {
+  const input = parseProxyInput(raw)
+  const rules = serializeProxyInput(input)
+  if (rules === imageApplied) return rules
+
+  await getImageSourceSession().setProxy(toElectronProxyConfig(input))
+  imageApplied = rules
+  imageProxyDirect = input.mode === 'direct'
   return rules
 }
 
@@ -136,21 +189,43 @@ export async function applyProxy(raw: string): Promise<string> {
  * Hanime 的 Cloudflare 验证结果保存在这个专用 session 里，所以必须让请求带上
  * session cookie；该 session 只服务 Hanime，不会把 cookie 扩散到其他站点。
  */
-const pageRequests=createDownloadLimiter(()=>16)
-let recovering:Promise<void>|null=null
-export async function waitForHanimeNetworkRecovery():Promise<void>{if(recovering)await recovering}
-/** Do not close session sockets while a page, verification or site window owns them. */
-export async function recoverHanimeConnections():Promise<boolean>{
-  if(recovering){await recovering;return true}
-  if(pageRequests.active || challenge || BrowserWindow.getAllWindows().some(win=>!win.isDestroyed() && win.webContents.session===getHanimeSession()))return false
-  recovering=(async()=>{await getHanimeSession().closeAllConnections();await getHanimeSession().clearHostResolverCache()})()
-  try{await recovering;return true}finally{recovering=null}
+const pageRequests = createDownloadLimiter(() => 16)
+let recovering: Promise<void> | null = null
+export async function waitForHanimeNetworkRecovery(): Promise<void> { if (recovering) await recovering }
+/** Do not close session sockets or clear DNS while a page, verification or site window owns them. */
+export async function recoverHanimeConnections(closeSockets = true): Promise<boolean> {
+  if (recovering) { await recovering; return true }
+  const busy = pageRequests.active > 0 || !!challenge || BrowserWindow.getAllWindows().some(win => !win.isDestroyed() && win.webContents.session === getHanimeSession())
+  if (busy) return false
+  recovering = (async () => {
+    if (closeSockets) await getHanimeSession().closeAllConnections()
+    await getHanimeSession().clearHostResolverCache()
+  })()
+  try { await recovering; return true } finally { recovering = null }
 }
-const trackedPageFetch=createBudgetedFetch((input,init)=>getHanimeSession().fetch(input as any,{...(init as any),credentials:'include'}) as any,pageRequests)
-const netFetch:typeof globalThis.fetch=async(input,init)=>{await waitForHanimeNetworkRecovery();return trackedPageFetch(input,init)}
+const trackedPageFetch = createBudgetedFetch((input, init) => getHanimeSession().fetch(input as any, { ...(init as any), credentials: 'include' }) as any, pageRequests)
+const netFetch: typeof globalThis.fetch = async (input, init) => { await waitForHanimeNetworkRecovery(); return trackedPageFetch(input, init) }
 
 function urlOf(input: Parameters<typeof globalThis.fetch>[0]): URL | null {
   try { return new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url) } catch { return null }
+}
+
+/** 仅限制建连与等待响应头阶段耗时；一旦拿到响应头立即撤除定时器，避免长流式正文传输被误中断。 */
+async function withHeaderTimeout<T>(
+  callerSignal: AbortSignal | null | undefined,
+  timeoutMs: number,
+  action: (signal: AbortSignal) => Promise<T>
+): Promise<T> {
+  const headerAbort = new AbortController()
+  const signal = callerSignal ? AbortSignal.any([callerSignal, headerAbort.signal]) : headerAbort.signal
+  const timer = setTimeout(() => {
+    headerAbort.abort(Object.assign(new Error('等待服务器响应超时'), { code: 'ETIMEDOUT' }))
+  }, timeoutMs)
+  try {
+    return await action(signal)
+  } finally {
+    clearTimeout(timer)
+  }
 }
 
 /** 把专用 session 里的 cookie（含 Cloudflare 验证结果）带到直连回退的请求上 */
@@ -161,24 +236,25 @@ async function sessionCookieHeader(url: URL): Promise<string> {
   } catch { return '' }
 }
 
-/**
- * 先走 Chromium（吃启动规则和代理）；线路不通且处于直连 + 内置 Hosts 开启时，
- * 按地址池顺序换 IP 直连重试。有回应（哪怕 403）就不算线路问题，不换。
- */
-const hanimeFetch: typeof globalThis.fetch = async (input, init) => {
-  try {
-    return await netFetch(input, init)
-  } catch (cause) {
-    const url = urlOf(input)
-    if (!hosts.enabled || !proxyDirect || !url || !isHanimeHost(url.hostname) || !isConnectionFailure(cause)) throw cause
+async function fallbackViaCloudflarePool(
+  url: URL,
+  init: Parameters<typeof globalThis.fetch>[1],
+  cause: unknown,
+  withHanimeCookie: boolean
+): Promise<Response> {
+  const headers = new Headers(init?.headers as HeadersInit | undefined)
+  if (withHanimeCookie) {
     const cookie = await sessionCookieHeader(url)
-    const headers = new Headers(init?.headers as HeadersInit | undefined)
     if (cookie && !headers.has('cookie')) headers.set('cookie', cookie)
-    let last: unknown = cause
-    for (const ip of orderedHanimeIps(hosts.activeIp, [hosts.startupIp])) {
+  }
+  let last: unknown = cause
+  const tried = new Set<string>([hosts.startupIp])
+  const tryIps = async (candidates: readonly string[]): Promise<Response | null> => {
+    for (const ip of candidates) {
+      tried.add(ip)
       try {
         const response = await fetchViaAddress(url, ip, { ...init, headers })
-        if (hosts.activeIp !== ip) {
+        if (hosts.activeIp !== ip && (!withHanimeCookie || response.status < 400)) {
           console.log(`[hanime] 内置 Hosts 启动地址 ${hosts.startupIp} 不通，已改用 ${ip}；重启后验证窗口和下载也会用它`)
           hosts.activeIp = ip
           try { rememberActiveIp(ip) } catch (error) { console.warn('[hanime] 可用地址没能写进设置：', (error as Error).message) }
@@ -189,7 +265,134 @@ const hanimeFetch: typeof globalThis.fetch = async (input, init) => {
         last = error
       }
     }
-    throw last
+    return null
+  }
+
+  const firstPass = await tryIps(orderedHanimeIps(hosts.activeIp, [hosts.startupIp], hosts.pool))
+  if (firstPass) return firstPass
+
+  if (refreshPoolOnExhaustion && !init?.signal?.aborted) {
+    try {
+      const refreshed = await refreshPoolOnExhaustion()
+      if (refreshed.length) {
+        hosts.pool = [...refreshed]
+        const freshIps = refreshed.filter((ip) => !tried.has(ip))
+        const secondPass = await tryIps(freshIps)
+        if (secondPass) return secondPass
+      }
+    } catch {
+      /* best-effort auto-refresh when pool is exhausted */
+    }
+  }
+  throw last
+}
+
+/**
+ * Hanime 媒体 CDN（视频直链与海报缩略图）请求入口：
+ * - 代理模式：严格走 hanimeSession 代理；若主域名失败或 5xx，在同一代理会话切备用媒体 CDN (1497203185.rsc.cdn77.org)。
+ * - 直连 + 内置开启：优先复用已验证健康的 CDN77 节点；首次请求先试探备用媒体 CDN（4.5s 首包头限时），
+ *   遇系统 DNS 抽中重置/黑洞节点时立即切换 HTTP/1.1 逐节点直连探测并锁定可用节点。
+ */
+export const hanimeMediaFetch: typeof globalThis.fetch = async (input, init) => {
+  await waitForHanimeNetworkRecovery()
+  const url = urlOf(input)
+  const ses = getHanimeSession()
+  const rawHref = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  const runChromium = (targetUrl: string, reqInit?: RequestInit) =>
+    reqInit?.redirect === 'manual'
+      ? createChromiumDownloadFetch(options => net.request(options), ses)(targetUrl, reqInit)
+      : netFetch(targetUrl, reqInit)
+
+  if (!url || !isHanimeMediaCdnHost(url.hostname)) {
+    return runChromium(rawHref, init)
+  }
+
+  const callerSignal = init?.signal
+  const isDirect = proxyDirect || (await ses.resolveProxy(url.href).catch(() => '')).trim() === 'DIRECT'
+  const backupUrl = toHanimeMediaCdnUrl(url, HANIME_BACKUP_MEDIA_CDN_HOST)
+
+  if (!isDirect || !hosts.enabled) {
+    try {
+      const res = await runChromium(url.href, init)
+      if (res.status >= 500 && url.href !== backupUrl) {
+        void res.body?.cancel().catch(() => { /* best-effort */ })
+        return await runChromium(backupUrl, init)
+      }
+      return res
+    } catch (cause) {
+      if (callerSignal?.aborted || !isConnectionFailure(cause) || url.href === backupUrl) throw cause
+      return await runChromium(backupUrl, init)
+    }
+  }
+
+  if (getPreferredDirectMediaRoute()) {
+    return streamHanimeMediaDirect(url, init)
+  }
+  try {
+    const res = await withHeaderTimeout(callerSignal, 4_500, (signal) => runChromium(backupUrl, { ...init, signal }))
+    if (res.status < 500) return res
+    void res.body?.cancel().catch(() => { /* best-effort */ })
+  } catch (cause) {
+    if (callerSignal?.aborted || !isConnectionFailure(cause)) throw cause
+  }
+  return streamHanimeMediaDirect(url, init)
+}
+
+/**
+ * 先走 Chromium（吃启动规则和代理）；线路不通且实际路由为直连 + 内置 Hosts 开启时，
+ * 按地址池顺序换 IP 直连重试。给 Chromium 首跳限定 8 秒响应头超时，防止已劣化的启动 IP
+ * 黑洞丢包拖爆调用方 15 秒总时限、导致来不及触发回退与更新记住的可用 IP。
+ */
+const hanimeFetch: typeof globalThis.fetch = async (input, init) => {
+  const url = urlOf(input)
+  if (url && isHanimeMediaCdnHost(url.hostname)) {
+    return hanimeMediaFetch(input, init)
+  }
+  const callerSignal = init?.signal
+  const canFallback = hosts.enabled && !!url && isHanimeHost(url.hostname)
+  let lastCause: unknown
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return canFallback
+        ? await withHeaderTimeout(callerSignal, 8_000, (signal) => netFetch(input, { ...init, signal }))
+        : await netFetch(input, init)
+    } catch (cause) {
+      lastCause = cause
+      if (callerSignal?.aborted || !isConnectionFailure(cause)) throw cause
+      if (canFallback) {
+        const isDirect = proxyDirect || (await getHanimeSession().resolveProxy(url.href).catch(() => '')).trim() === 'DIRECT'
+        if (isDirect) return fallbackViaCloudflarePool(url, init, cause, true)
+      }
+      if (attempt === 0) {
+        await getHanimeSession().clearHostResolverCache().catch(() => { /* best-effort */ })
+        continue
+      }
+    }
+  }
+  throw lastCause
+}
+
+export async function imageSourceFetch(url: string, init?: RequestInit): Promise<Response> {
+  const ses = getImageSourceSession()
+  const target = urlOf(url)
+  const callerSignal = init?.signal
+  const canFallback = imageHostsEnabled && !!target && isPicaHost(target.hostname)
+  const runPrimary = (reqInit?: RequestInit) => {
+    if (reqInit?.redirect === 'manual') {
+      const media = createChromiumDownloadFetch(options => net.request(options), ses)
+      return media(url, { ...reqInit, credentials: 'omit' })
+    }
+    return ses.fetch(url, reqInit)
+  }
+  try {
+    return canFallback
+      ? await withHeaderTimeout(callerSignal, 8_000, (signal) => runPrimary({ ...init, signal }))
+      : await runPrimary(init)
+  } catch (cause) {
+    if (!canFallback || callerSignal?.aborted || !isConnectionFailure(cause)) throw cause
+    const isDirect = imageProxyDirect || (await ses.resolveProxy(target.href).catch(() => '')).trim() === 'DIRECT'
+    if (!isDirect) throw cause
+    return fallbackViaCloudflarePool(target, init, cause, false)
   }
 }
 
@@ -363,22 +566,39 @@ export function getHanimeNetworkStatus(url = 'https://hanime1.me/') {
  * 这里要吞掉异常。代理规则是用户填的，填错了 `setProxy` 会 reject，而那
  * **不该拦住启动** —— 拦住的表现是「填错一个代理地址，应用再也打不开」。
  */
-export async function initProxy(read: () => string): Promise<void> {
+export async function initProxy(
+  read: () => string | { video: string; image: string; imageHosts?: boolean }
+): Promise<void> {
+  const raw = read()
+  const videoRaw = typeof raw === 'string' ? raw : raw.video
+  const imageRaw = typeof raw === 'string' ? raw : raw.image
+  if (typeof raw !== 'string' && raw.imageHosts !== undefined) {
+    setImageHostsEnabled(raw.imageHosts)
+  }
   try {
-    const rules = await applyProxy(read())
-    if (rules !== '') console.log(`[proxy] 已启用：${rules}`)
+    const rules = await applyProxy(videoRaw)
+    if (rules !== '') console.log(`[proxy:video] 已启用：${rules}`)
   } catch (err) {
     applied = null
-    // 首次启动就填了坏代理时，仍要让 Hanime 走 Chromium session，才能吃到
-    // 启动前注入的内置 Hosts 规则。回退失败才退到默认 fetch。
     try {
-      await Promise.all([getHanimeSession().setProxy({ mode: 'direct' }), getImageSourceSession().setProxy({ mode: 'direct' })])
+      await getHanimeSession().setProxy({ mode: 'direct' })
       proxyDirect = true
       setHanimeFetch(hanimeFetch)
     } catch {
       setHanimeFetch(null)
     }
-    console.error(`[proxy] 代理设置没能生效，这次按直连跑：${(err as Error).message}`)
+    console.error(`[proxy:video] 代理设置没能生效，这次按直连跑：${(err as Error).message}`)
+  }
+  try {
+    const rules = await applyImageProxy(imageRaw)
+    if (rules !== '') console.log(`[proxy:image] 已启用：${rules}`)
+  } catch (err) {
+    imageApplied = null
+    try {
+      await getImageSourceSession().setProxy({ mode: 'direct' })
+      imageProxyDirect = true
+    } catch { /* best-effort */ }
+    console.error(`[proxy:image] 图片代理设置没能生效，这次按直连跑：${(err as Error).message}`)
   }
 }
 
@@ -388,10 +608,18 @@ export async function reapplyProxy(raw: string): Promise<{ ok: boolean; message:
     const rules = await applyProxy(raw)
     return { ok: true, message: rules === '' ? '已切回直连' : `代理已生效：${rules}` }
   } catch (err) {
-    // 失败时把记录的状态清掉，否则下次填同样的值会被 `rules === applied` 短路掉，
-    // 看起来像「保存了但没反应」
     applied = null
     return { ok: false, message: `代理设置没生效：${(err as Error).message}` }
+  }
+}
+
+export async function reapplyImageProxy(raw: string): Promise<{ ok: boolean; message: string }> {
+  try {
+    const rules = await applyImageProxy(raw)
+    return { ok: true, message: rules === '' ? '已切回直连' : `代理已生效：${rules}` }
+  } catch (err) {
+    imageApplied = null
+    return { ok: false, message: `图片代理设置没生效：${(err as Error).message}` }
   }
 }
 
@@ -399,4 +627,13 @@ export async function reapplyProxy(raw: string): Promise<{ ok: boolean; message:
 export async function resolveProxyFor(url: string): Promise<string> {
   if (!app.isReady()) return '（正在准备网络环境…）'
   return getHanimeSession().resolveProxy(url)
+}
+
+export async function resolveImageProxyFor(url = 'https://picaapi.picacomic.com/'): Promise<string> {
+  if (!app.isReady()) return '（正在准备网络环境…）'
+  return getImageSourceSession().resolveProxy(url)
+}
+
+export function isImageHostsEnabled(): boolean {
+  return imageHostsEnabled
 }

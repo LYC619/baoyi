@@ -9,8 +9,10 @@ type Node = {
   focus: () => void; contains: (target: Node | null) => boolean
 }
 let activeElement: Node | null = null
+let dialogOpen = false
 const events = new Map<string, Set<(event: any) => void>>()
 const doc = {
+  querySelector: (selector: string) => selector === 'dialog[open]' && dialogOpen ? {} : null,
   get activeElement() { return activeElement },
   addEventListener: (type: string, cb: (e: any) => void) => { const list = events.get(type) ?? new Set(); list.add(cb); events.set(type, list) },
   removeEventListener: (type: string, cb: (e: any) => void) => events.get(type)?.delete(cb)
@@ -118,6 +120,14 @@ await click(classed('task-panel__close'))
 assert.equal(trigger.props['aria-expanded'], false)
 assert.equal(activeElement, trigger)
 await click(trigger)
+dialogOpen = true
+events.get('keydown')?.forEach(cb => cb({ key: 'Escape' }))
+await Vue.nextTick()
+assert.equal(trigger.props['aria-expanded'], true, 'an open native dialog consumes Escape before the task panel')
+dialogOpen = false
+events.get('keydown')?.forEach(cb => cb({ key: 'Escape', defaultPrevented: true }))
+await Vue.nextTick()
+assert.equal(trigger.props['aria-expanded'], true, 'already handled keyboard events must leave the panel open')
 events.get('keydown')?.forEach(cb => cb({ key: 'Escape', preventDefault: () => {}, stopPropagation: () => {} }))
 await Vue.nextTick()
 assert.equal(trigger.props['aria-expanded'], false)
@@ -130,6 +140,6 @@ assert.equal([...events.values()].reduce((sum, list) => sum + list.size, 0), 0)
 const source = fs.readFileSync('src/components/tasks/TaskCenter.vue', 'utf8')
 assert.match(source, /-webkit-app-region: no-drag/)
 assert.match(source, /prefers-reduced-motion/)
-assert.ok(fs.readFileSync('src/components/TitleBar.vue', 'utf8').includes('<TaskCenter />'))
+assert.match(fs.readFileSync('src/components/TitleBar.vue', 'utf8'), /<TaskCenter\b[^>]*\/>/)
 assert.match(source, /下载记录/); assert.match(source, /整理记录/); assert.match(source, /识别与调用/)
 console.log('Task center UI: render, live counts/progress, escaped logs, clear, keyboard, outside click and cleanup passed')

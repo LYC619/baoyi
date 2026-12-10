@@ -27,6 +27,47 @@ test('音频库删除当前作品会撤销播放；自然结束到队尾停止�
     await a.play(f.track('b'),[f.track('a'),f.track('b')]);a.playing.value=true;a.next();assert.equal(a.playing.value,false);assert.equal(a.current.value.id,'b')
   }finally{f.scope.stop()}
 })
+
+test('音频初次失败后同曲和底栏重新加载，成功清错且普通暂停继续不重载',async()=>{
+  const f=audioFixture(),a=f.audio;f.metadata.resolve(null)
+  let available=false,loads=0
+  const element={paused:true,error:null as {code:number}|null,currentTime:0,volume:1,muted:false,
+    pause(){this.paused=true},
+    load(){loads++;this.error=null;this.currentTime=0},
+    async play(){if(!available||this.error){this.error={code:4};throw new Error('media unavailable')}this.paused=false}
+  }
+  try{
+    a.attach(element)
+    await a.play(f.track('a'),[f.track('a'),f.track('b')])
+    await a.toggle()
+    assert.equal(element.error?.code,4);assert.ok(a.failure.value)
+    await a.play(f.track('a'))
+    assert.equal(loads,1);assert.ok(a.failure.value,'failed retry must retain a useful error')
+    available=true
+    await a.play(f.track('a'))
+    assert.equal(loads,2);assert.equal(element.paused,false);assert.equal(element.error,null)
+    assert.equal(a.failure.value,'');assert.equal(a.current.value.id,'a');assert.equal(a.queue.value.length,2)
+    element.currentTime=12
+    await a.toggle();await a.toggle()
+    assert.equal(loads,2);assert.equal(element.currentTime,12,'ordinary resume must not restart the track')
+    element.error={code:4};element.paused=true;a.failure.value='media failed'
+    await a.toggle()
+    assert.equal(loads,3);assert.equal(element.paused,false);assert.equal(a.failure.value,'')
+  }finally{f.scope.stop()}
+})
+
+test('迟到的音频重试成功不能清除新曲目的失败提示',async()=>{
+  const f=audioFixture(),a=f.audio,playing=deferred();f.metadata.resolve(null)
+  try{
+    a.attach({paused:true,pause(){},play:()=>playing.promise})
+    await a.play(f.track('a'))
+    const pending=a.toggle()
+    await a.play(f.track('b'))
+    a.failure.value='new track failed'
+    playing.resolve(undefined);await pending
+    assert.equal(a.failure.value,'new track failed')
+  }finally{f.scope.stop()}
+})
 function component(file:string,api:any,mocks:Record<string,unknown>,props:any){
   const scope=Vue.effectScope(),load=createRendererLoader({vue:{...Vue,onBeforeUnmount:()=>{},onMounted:()=>{}},'lucide-vue-next':{},...mocks},{window:{baoyi:api},IntersectionObserver:class{observe(){}unobserve(){}disconnect(){}}})
   return {state:scope.run(()=>load(file).default.setup(props,{expose(){},emit(){}})),scope}
@@ -75,4 +116,31 @@ test('图片阅读器关闭或打开新条目后，跨相册切换的迟到响�
   getB2.resolve(siblings[1])
   assert.equal(await pending2,false)
   assert.equal(reader2.session.value?.item.id,'c')
+})
+
+test('图片页原位重试只清除目标失败标记，并保留当前页和滚动位置',async()=>{
+  const scope=Vue.effectScope()
+  const load=createRendererLoader({
+    vue:{...Vue,onMounted(){},onBeforeUnmount(){}},
+    '@/composables/useFloatingDock':{useFloatingDock:()=>Vue.computed(()=>({}))},
+    '@/composables/useImageReader':{useImageReader:()=>({session:Vue.ref(null)})},
+    '@panzoom/panzoom':{},'lucide-vue-next':{},
+  },{Image:class{src=''},setTimeout:()=>0,clearTimeout(){}})
+  const state=scope.run(()=>load('src/components/image/ImageReader.vue').default.setup({
+    item:{id:'comic',type:'comic',chapters:[],read:false},
+    pages:[{id:'one',ordinal:0},{id:'two',ordinal:1}],startId:'two',siblings:[],
+  },{expose(){},emit(){}}))
+  try{
+    state.viewport.value={scrollTop:330}
+    state.failed.value.add('one');state.failed.value.add('two')
+    const source=state.imageSource('two')
+    state.retryPage('two');await tick()
+    assert.equal(state.failed.value.has('two'),false);assert.equal(state.failed.value.has('one'),true)
+    assert.notEqual(state.imageSource('two'),source)
+    assert.equal(state.index.value,1);assert.equal(state.viewport.value.scrollTop,330)
+    state.failed.value.add('two')
+    await state.loaded({target:{naturalWidth:800,naturalHeight:1200}},'two')
+    assert.equal(state.failed.value.has('two'),false);assert.equal(state.failed.value.has('one'),true)
+    assert.equal(state.dimensions.value.two.width,800)
+  }finally{scope.stop()}
 })

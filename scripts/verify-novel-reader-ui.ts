@@ -21,6 +21,17 @@ for (const [key, value] of Object.entries({ onboarded: true, theme: 'light', han
   db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key, JSON.stringify(value))
 const docs = new DocumentLibrary(db), item = await docs.register(file, 'novel')
 docs.savePosition(item.id, { page: 3, offset: 0.5 }, 4)
+// Reuse the isolated-file outage and encoding fixtures from the 2026-12-03 audit.
+const outageFile = path.join(profile, '三章试读.txt')
+await fs.writeFile(outageFile, ['第一章 开始', '第二章 途中', '第三章 终点'].map((title, index) =>
+  title + '\n' + Array.from({ length: 100 }, (_, n) => `你好世界，这是第${index + 1}章独有正文，段落${n}。`).join('\n'),
+).join('\n'))
+const outageDoc = await docs.register(outageFile, 'novel')
+const encodingFile = path.join(profile, '编码试读.txt')
+await fs.writeFile(encodingFile, ['1. One', '2. Two'].map(title =>
+  title + '\n' + Array.from({ length: 100 }, () => '你好世界').join('\n'),
+).join('\n'))
+const encodingDoc = await docs.register(encodingFile, 'novel')
 db.close()
 const env = Object.fromEntries(Object.entries(process.env).filter((e): e is [string, string] => e[1] !== undefined))
 delete env.ELECTRON_RUN_AS_NODE; delete env.VITE_DEV_SERVER_URL
@@ -56,8 +67,56 @@ try {
   await expect(page.locator('.novel-chapter-header')).toHaveText('第3章')
   await expect(page.locator('.annotation-highlight.active').first()).toBeVisible()
   await page.screenshot({ path: path.join(output, 'novel-reader.png') })
+
+  await page.evaluate(id => { location.hash = '/document/' + id }, outageDoc.id)
+  const prose = page.locator('.novel-prose'), viewport = page.locator('.reader-viewport')
+  const outageSaved = () => page.evaluate(id => window.baoyi.workspace.documents.get(id), outageDoc.id)
+  await expect(prose).toContainText('第1章独有正文')
+  await viewport.evaluate(el => { el.scrollTop = 500 })
+  await expect.poll(async () => (await outageSaved())?.position.offset || 0).toBeGreaterThan(0)
+  const beforeFailure = (await outageSaved())!.position
+  const scrollBeforeFailure = await viewport.evaluate(el => el.scrollTop)
+  assert.equal(path.dirname(outageFile), profile)
+  await fs.rename(outageFile, outageFile + '.offline')
+  try {
+    await page.locator('.reader-header').getByRole('button', { name: '下一章', exact: true }).click()
+    await expect(page.locator('.reader-document [role=alert]')).toBeVisible()
+    await expect(prose.locator('h2')).toHaveText('第一章 开始')
+    await expect(prose).toContainText('第1章独有正文')
+    assert.equal(await viewport.evaluate(el => el.scrollTop), scrollBeforeFailure)
+    assert.deepEqual((await outageSaved())!.position, beforeFailure, 'failed chapter must not change the saved location')
+    await viewport.evaluate(el => { el.scrollTop += 250 })
+    await expect.poll(async () => (await outageSaved())!.position.offset).toBeGreaterThan(beforeFailure.offset)
+    assert.equal((await outageSaved())!.position.page, 1, 'scrolling the retained text still saves chapter one')
+  } finally { await fs.rename(outageFile + '.offline', outageFile) }
+  await page.locator('.reader-header').getByRole('button', { name: '下一章', exact: true }).click()
+  await expect(prose).toContainText('第2章独有正文')
+  await expect(prose.locator('h2')).toHaveText('第二章 途中')
+  await expect(page.locator('.reader-document [role=alert]')).toHaveCount(0)
+  await expect.poll(async () => (await outageSaved())!.position.page).toBe(2)
+  await page.reload()
+  await expect(prose).toContainText('第2章独有正文')
+
+  await page.evaluate(id => { location.hash = '/document/' + id }, encodingDoc.id)
+  await expect(prose.locator('h2')).toHaveText('1. One')
+  await expect(prose).toContainText('你好世界')
+  await page.locator('.reader-header').getByRole('button', { name: '下一章', exact: true }).click()
+  await expect(prose.locator('h2')).toHaveText('2. Two')
+  await viewport.evaluate(el => { el.scrollTop = (el.scrollHeight - el.clientHeight) * 0.45 })
+  await expect.poll(async () => (await page.evaluate(id => window.baoyi.workspace.documents.get(id), encodingDoc.id))!.position.offset).toBeGreaterThan(0.4)
+  await page.getByTitle('阅读偏好（字号、配色、编码）', { exact: true }).click()
+  await page.locator('.encoding-select').selectOption('gb18030')
+  await expect(prose).not.toContainText('你好世界')
+  await expect(prose.locator('h2')).toHaveText('2. Two')
+  await page.locator('.encoding-select').selectOption('utf-8')
+  await expect(prose).toContainText('你好世界')
+  await expect(prose.locator('h2')).toHaveText('2. Two')
+  await expect.poll(() => viewport.evaluate(el => el.scrollTop / Math.max(1, el.scrollHeight - el.clientHeight))).toBeGreaterThan(0.4)
+  await page.reload()
+  await expect(prose).toContainText('你好世界')
+  await expect(prose.locator('h2')).toHaveText('2. Two')
   assert.deepEqual(errors, [])
-  console.log('PASS: novel chapter/scroll restart, chapter-scoped excerpt, cross-chapter return and highlight')
+  console.log('PASS: novel chapter/scroll restart, chapter-scoped excerpt, cross-chapter return and highlight, failed chapter retains location and retries without skipping, encoding refreshes the current chapter in place')
 } catch (error) {
   await page.screenshot({ path: path.join(output, 'novel-reader-failure.png') }).catch(() => {})
   throw error

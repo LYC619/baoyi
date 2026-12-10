@@ -165,14 +165,18 @@ async function reloadEncoding() {
     loading.value = true
     if (novelIndex.value && typeof workspace.documents.textIndex === 'function') {
       const index = await readIndex(enc)
-      if (index === STALE) return
+      if (index === STALE || disposed) return
+      const location = { ...position.value, page: Math.min(position.value.page, Math.max(1, index.chapters.length)) }
       novelIndex.value = index
-      pageCount.value = Math.max(1, novelIndex.value?.chapters.length || 1)
+      await nextTick()
+      if (disposed) return
+      await canvas.value?.jump(location)
     } else if (['txt', 'md', 'markdown'].includes(item.value.format)) {
       const nextContent = await readContent(enc)
       if (nextContent === STALE || disposed) return
       content.value = nextContent
     }
+    error.value = ''
   } catch (e) {
     error.value = errorMessage(e)
   }
@@ -470,9 +474,18 @@ const pageBookmarked = computed(() =>
 )
 async function togglePageBookmark() {
   if (!item.value) return
-  const existing = annotations.value.find(
-    (a) => a.kind === 'bookmark' && a.location?.page === position.value.page && !a.note
-  )
+  const existing =
+    annotations.value.find((a) => a.kind === 'bookmark' && a.location?.page === position.value.page && !a.note) ||
+    annotations.value.find((a) => a.kind === 'bookmark' && a.location?.page === position.value.page)
+  if (existing?.note) {
+    const ok = await confirmDialog({
+      title: tr('移除当前页书签？'),
+      message: tr('该书签附带备注内容，移除后备注也将一并删除。'),
+      confirmText: tr('移除书签'),
+      tone: 'danger'
+    })
+    if (!ok) return
+  }
   await run(async () => {
     if (existing) {
       await workspace.documents.removeAnnotation(props.id, existing.id)

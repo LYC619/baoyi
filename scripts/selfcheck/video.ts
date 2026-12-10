@@ -9,13 +9,13 @@ import { SCHEMA_VERSION, columnsOf, initSchema, objectType, schemaVersion } from
 import { KINDS } from '../../electron/kinds/index.ts'
 import { COVER_EXTS } from '../../electron/kinds/game/links.ts'
 import { extFromContentType } from '../../electron/kinds/game/covers.ts'
-import { clearSearchCache } from '../../electron/services/network/searchService.ts'
+import { clearSearchCache, search, searchCached, testSearch } from '../../electron/services/network/searchService.ts'
 import { deleteVideo, deriveSeriesStatus, getVideo, insertVideo, listEpisodes, listVideos, nextEpisode, parseUserEdited, resumeEpisode, PROTECTED_FIELDS, PROTECTED_META_FIELDS, PROTECTED_RESOURCE_FIELDS, restoreScrapedFields, USER_EDITED_FIELDS, syncSeriesStatus, updateEpisode, updateVideo, videoCounts, VIDEO_META_COLUMNS, VIDEO_RESOURCE_COLUMNS, type VideoPayload } from '../../electron/kinds/video/db.ts'
 import { cnNumber, detectExtra, parseAnimeEpisode, parseCnSeasonEpisode, parseLatinSeasonEpisode, parsePart, parseVideoName, parseYear, splitTitle, titleRegion } from '../../electron/kinds/video/filename.ts'
 import { isExtraDir, parseSeasonFolder, scanVideoRoot, stackParts } from '../../electron/kinds/video/scanner.ts'
 import { dateToEpochSec, parseNfo, parseNfoEpisodes, type NfoData } from '../../electron/kinds/video/nfo.ts'
 import { mapMediaInfo, mediaInfoWasmPath, normLanguage, readContainerInfo, resolutionLabel } from '../../electron/kinds/video/mediainfo.ts'
-import { imageUrl, mapCandidate, mapDetail, mapSeasonEpisodes, normDomain, normTitle, scoreCandidate, tmdbAvailable, yearOf } from '../../electron/kinds/video/tmdb.ts'
+import { clearTmdbCache, imageUrl, mapCandidate, mapDetail, mapSeasonEpisodes, normDomain, normTitle, scoreCandidate, testTmdb, tmdbAvailable, tmdbDetail, yearOf } from '../../electron/kinds/video/tmdb.ts'
 import { buildFacts, emptyFacts, guessSubtitleLanguage, mergeFacts, nfoWatchState, pickMainNfo } from '../../electron/kinds/video/facts.ts'
 import { cleanDoubanTitle, doubanAvailable, doubanQuery, doubanSubjectId, doubanUrl, mapDoubanHit, parseDoubanRating, parseDoubanYear, rankDoubanHits, scoreDoubanCandidate } from '../../electron/kinds/video/douban.ts'
 import { fillVideoSystem, videoCandidatePrompt } from '../../electron/kinds/video/prompts.ts'
@@ -1614,6 +1614,40 @@ export async function videoContainerSection(): Promise<void> {
     assert.equal(info!.audio_tracks[0].label, '单声道')
   })
 
+  await check('并发重叠解析多个文件互不破坏，失败后队列锁正常释放', async () => {
+    const makeWav = (seconds: number, rate: number) => {
+      const dataBytes = seconds * rate * 2
+      const wav = Buffer.alloc(44 + dataBytes)
+      wav.write('RIFF', 0); wav.writeUInt32LE(36 + dataBytes, 4); wav.write('WAVE', 8)
+      wav.write('fmt ', 12); wav.writeUInt32LE(16, 16); wav.writeUInt16LE(1, 20)
+      wav.writeUInt16LE(1, 22); wav.writeUInt32LE(rate, 24)
+      wav.writeUInt32LE(rate * 2, 28); wav.writeUInt16LE(2, 32); wav.writeUInt16LE(16, 34)
+      wav.write('data', 36); wav.writeUInt32LE(dataBytes, 40)
+      return wav
+    }
+    const oneSec = path.join(dir, 'one-second-8khz.wav')
+    const twoSec = path.join(dir, 'two-seconds-16khz.wav')
+    const missing = path.join(dir, 'missing-concurrent.wav')
+    await fsp.writeFile(oneSec, makeWav(1, 8000))
+    await fsp.writeFile(twoSec, makeWav(2, 16000))
+
+    const serialFirst = await readContainerInfo(oneSec)
+    const serialSecond = await readContainerInfo(twoSec)
+    assert.equal(serialFirst?.duration_sec, 1)
+    assert.equal(serialSecond?.duration_sec, 2)
+
+    const [c1, cMissing, c2, c1Again] = await Promise.all([
+      readContainerInfo(oneSec),
+      readContainerInfo(missing),
+      readContainerInfo(twoSec),
+      readContainerInfo(oneSec)
+    ])
+    assert.deepEqual(c1, serialFirst)
+    assert.equal(cMissing, null)
+    assert.deepEqual(c2, serialSecond)
+    assert.deepEqual(c1Again, serialFirst)
+  })
+
   await check('读不了的文件返回 null，不抛 —— 一个坏文件不该停下整次扫描', async () => {
     assert.equal(await readContainerInfo(path.join(dir, '不存在.mkv')), null)
     const empty = path.join(dir, 'empty.mkv')
@@ -1880,6 +1914,84 @@ export async function videoTmdbSection(): Promise<void> {
     assert.equal(yearOf(''), 0)
     assert.equal(yearOf(null), 0)
     assert.equal(yearOf('不是日期'), 0)
+  })
+
+  await check('搜索连接测试绕过缓存，常规搜索缓存按端点与凭据隔离', async () => {
+    const originalFetch = globalThis.fetch
+    const requests: string[] = []
+    clearSearchCache()
+    try {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        requests.push(url)
+        if (url.startsWith('https://bad.example.invalid/')) {
+          return new Response('invalid endpoint', { status: 503 })
+        }
+        return new Response(
+          JSON.stringify({ results: [{ title: 'Fixture Hit', url: 'https://example.invalid/hit', content: 'ok' }] }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        )
+      }) as typeof fetch
+
+      const goodCfg = { enabled: true, provider: 'searxng' as const, api_key: '', endpoint: 'https://good.example.invalid' }
+      const badCfg = { enabled: true, provider: 'searxng' as const, api_key: '', endpoint: 'https://bad.example.invalid' }
+      const first = await testSearch(goodCfg)
+      assert.equal(first.ok, true)
+      const afterBad = await testSearch(badCfg)
+      assert.equal(afterBad.ok, false)
+      const secondGood = await testSearch(goodCfg)
+      assert.equal(secondGood.ok, true)
+      assert.equal(requests.length, 3, '每次连接测试都必须直连底层请求，不复用缓存')
+
+      const hits = await search('测试条目', goodCfg)
+      assert.equal(hits.length, 1)
+      assert.equal(searchCached('测试条目', goodCfg), true)
+      assert.equal(searchCached('测试条目', badCfg), false, '不同端点不能串缓存')
+      assert.equal(searchCached('测试条目', { ...goodCfg, api_key: 'other-key' }), false, '不同凭据不能串缓存')
+      await search('测试条目', goodCfg)
+      assert.equal(requests.length, 4, '相同配置的常规搜索仍命中缓存')
+    } finally {
+      globalThis.fetch = originalFetch
+      clearSearchCache()
+    }
+  })
+
+  await check('TMDB 连接测试绕过缓存，常规详情缓存按域名与凭据隔离', async () => {
+    const originalFetch = globalThis.fetch
+    const requests: string[] = []
+    clearTmdbCache()
+    try {
+      globalThis.fetch = (async (input: string | URL | Request) => {
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+        requests.push(url)
+        if (url.includes('bad.example.invalid') || url.includes('api_key=bad-key')) {
+          return new Response('invalid key', { status: 401 })
+        }
+        return new Response(JSON.stringify({ id: 278, title: 'Fixture', release_date: '1994-01-01' }), { status: 200 })
+      }) as typeof fetch
+
+      const goodCfg = { enabled: true, api_key: 'good-key', api_domain: 'good.example.invalid', image_domain: '' }
+      const badCfg = { enabled: true, api_key: 'bad-key', api_domain: 'bad.example.invalid', image_domain: '' }
+      const first = await testTmdb(goodCfg)
+      assert.equal(first.ok, true)
+      const afterBad = await testTmdb(badCfg)
+      assert.equal(afterBad.ok, false)
+      const secondGood = await testTmdb(goodCfg)
+      assert.equal(secondGood.ok, true)
+      assert.equal(requests.length, 3, 'TMDB 连接测试每次都必须绕过缓存直连请求')
+
+      const d1 = await tmdbDetail(goodCfg, 'movie', 278)
+      assert.equal(d1?.id, 278)
+      await tmdbDetail(goodCfg, 'movie', 278)
+      assert.equal(requests.length, 4, '相同配置常规详情查询命中缓存')
+      await assert.rejects(() => tmdbDetail(badCfg, 'movie', 278), /401/)
+      assert.equal(requests.length, 5, '修改域名与凭据后不命中旧缓存')
+      await assert.rejects(() => tmdbDetail({ ...goodCfg, api_key: 'bad-key' }, 'movie', 278), /401/)
+      assert.equal(requests.length, 6, '仅修改凭据也不命中旧缓存')
+    } finally {
+      globalThis.fetch = originalFetch
+      clearTmdbCache()
+    }
   })
 }
 

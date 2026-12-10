@@ -5,6 +5,7 @@
  * 通过这里查一下再下结论。各家返回结构不同，统一归一成 title / url / snippet。
  */
 
+import { createHash } from 'node:crypto'
 import type { SearchConfig, SearchProvider } from '../../../src/types'
 
 export interface SearchHit {
@@ -27,9 +28,16 @@ export function clearSearchCache(): void {
   cache.clear()
 }
 
-/** 缓存键。`search` 和 `searchCached` 共用，免得两边的归一规则各自漂 */
+function credentialDigest(secret: string): string {
+  const trimmed = String(secret ?? '').trim()
+  return trimmed ? createHash('sha256').update(trimmed).digest('hex') : ''
+}
+
+/** 缓存键。`search` 和 `searchCached` 共用，纳入端点与凭据摘要，避免配置变更后命中旧缓存 */
 function cacheKey(query: string, cfg: SearchConfig): string {
-  return `${cfg.provider}::${query.trim().toLowerCase()}`
+  const endpoint = String(cfg.endpoint ?? '').trim().replace(/\/+$/, '')
+  const keyHash = credentialDigest(cfg.api_key ?? '')
+  return `${cfg.provider}::${endpoint}::${keyHash}::${query.trim().toLowerCase()}`
 }
 
 /**
@@ -203,7 +211,9 @@ export async function testSearch(cfg: SearchConfig): Promise<{ ok: boolean; mess
     }
   }
   try {
-    const hits = await search('7-Zip 是什么软件', { ...cfg, enabled: true })
+    const adapter = ADAPTERS[cfg.provider as Exclude<SearchProvider, 'model_builtin'>]
+    // 连接测试显式绕过进程缓存，直连底层适配器验证当前端点与凭据
+    const hits = await adapter('7-Zip 是什么软件', { ...cfg, enabled: true })
     if (hits.length === 0) return { ok: false, message: '接口通了，但没有返回任何结果，请检查配置。' }
     return { ok: true, message: `搜索可用，返回 ${hits.length} 条结果，首条：${hits[0].title}` }
   } catch (err) {

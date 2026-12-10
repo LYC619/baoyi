@@ -122,6 +122,10 @@ export interface AppSettings {
   proxy: string
   /** 找视频独立代理；旧配置缺省时沿用系统代理。 */
   video_online_proxy?: string
+  /** 图片模块（在线漫画 JM / 哔咔）独立出站代理；空串为直连。 */
+  image_proxy?: string
+  /** 图片模块在线漫画内置免污染连接开关；默认开启。 */
+  image_builtin_hosts?: boolean
   /**
    * Hanime 内置 Hosts：把几个镜像域名固定到 Cloudflare 地址池，绕开被污染的系统 DNS。
    * 关掉后走系统 DNS。Chromium 那层的规则在启动前注入，改动要重启才生效；
@@ -133,6 +137,14 @@ export interface AppSettings {
    * 由主进程在回退成功时写入，下次启动的 Chromium 解析规则直接用它；不在地址池里就忽略。
    */
   hanime_hosts_active_ip: string
+  /** 自动测速筛选出的 Cloudflare 优选节点池 */
+  builtin_cloudflare_ips?: string[]
+  /** 用户补充的自定义优选 Cloudflare IP（逗号或换行分隔） */
+  builtin_custom_ips?: string
+  /** 自动解密更新的禁漫 API 域名池 */
+  jm_api_hosts?: string[]
+  /** 内置连接池上次自动或手动测速更新时间（毫秒时间戳） */
+  builtin_pool_updated_at?: number
   /**
    * 隐藏里番：侧栏不出现那一格，海报墙不铺那些条目。
    *
@@ -522,6 +534,12 @@ export interface BaoyiApi {
     renumberEpisodes(id: string, changes: Array<{ episodeId: string; season: number; number: number }>): Promise<{ ok: boolean; message: string; item: VideoItem | null }>
     previewRemoval(request: import('./video-management').VideoRemovalRequest): Promise<import('./video-management').VideoRemovalPreview>
     applyRemoval(preview: import('./video-management').VideoRemovalPreview): Promise<{ detachedId: string; warnings: string[] }>
+    lanWatch: {
+      status(): Promise<import('../../electron/services/network/lan-media-server').LanWatchStatus>
+      start(options?: import('../../electron/services/network/lan-media-server').LanWatchConfigureInput): Promise<import('../../electron/services/network/lan-media-server').LanWatchStatus>
+      configure(options: import('../../electron/services/network/lan-media-server').LanWatchConfigureInput): Promise<import('../../electron/services/network/lan-media-server').LanWatchStatus>
+      stop(): Promise<import('../../electron/services/network/lan-media-server').LanWatchStatus>
+    }
     taxonomy(hentai: boolean): Promise<import('./video-taxonomy').VideoTaxonomy>
     editTaxonomy(edit: import('./video-taxonomy').VideoTaxonomyEdit): Promise<number>
     bulkUpdate(ids: string[], patch: import('./video-management').VideoBulkPatch): Promise<number>
@@ -646,7 +664,26 @@ export interface BaoyiApi {
       proxyRules: string
       url: string
     }>
+    imageProxyStatus(url?: string): Promise<{
+      rules: string
+      resolved: string
+      builtinHosts: boolean
+      ips: readonly string[]
+      jmApiHosts: string[]
+      updatedAt: number
+      url: string
+    }>
     hanimeVerify(url?: string): Promise<boolean>
+    refreshBuiltinPool(scope?: 'all' | 'cloudflare' | 'jm'): Promise<{
+      cloudflareOk: boolean
+      jmOk: boolean
+      cloudflareIps: string[]
+      fastestIp: string
+      fastestLatencyMs: number
+      jmApiHosts: string[]
+      updatedAt: number
+      settings: AppSettings
+    }>
   }
   scan: {
     pickDirectory(): Promise<string | null>

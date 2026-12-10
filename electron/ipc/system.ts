@@ -4,7 +4,8 @@ import { validateLanguageSetting } from './validate.ts'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import type { IpcActivity, mainWindowIpc } from './main-window.ts'
-import { optNumber, optRecord, optString, optStringArray, reqArray, reqEnum, reqId, reqNumber, reqRecord, reqString, reqStringArray } from './validate.ts'
+import { optBool, optEnum, optNumber, optRecord, optString, optStringArray, reqArray, reqEnum, reqId, reqNumber, reqRecord, reqString, reqStringArray } from './validate.ts'
+import { mergeCloudflarePool, mergeJmApiHosts, parseCustomIps, refreshBuiltinNetworkPool } from '../services/network/builtin-pool-updater.ts'
 import { ArchiveLibrary } from '../archive/library.ts'
 import type { AIConfig, AppSettings, Category, IdentifyLogQuery, SearchConfig, TaskRecord, TmdbConfig } from '../../src/types'
 import { assertProjectRunsStopped } from '../kinds/project/activity.ts'
@@ -29,16 +30,21 @@ import { dataStats, getDb, resetData, resolveSaveBackupRoot } from '../services/
 import { getSettings, patchSettings } from '../services/storage/settings-store.ts'
 import { clearTaskRecords, listTaskRecords, saveTaskRecord } from '../services/storage/task-records.ts'
 import { isPortable } from '../services/storage/portable'
-import { testTmdb } from '../kinds/video/tmdb'
-import { testSearch } from '../services/network/searchService'
+import { clearTmdbCache, testTmdb } from '../kinds/video/tmdb'
+import { clearSearchCache, testSearch } from '../services/network/searchService'
 import {
   getHanimeNetworkStatus,
   getHanimeSession,
+  isImageHostsEnabled,
   normalizeProxyRules,
   openHanimeVerification,
+  reapplyImageProxy,
   reapplyProxy,
+  resolveImageProxyFor,
   resolveProxyFor,
-  setHanimeHostsEnabled
+  setBuiltinCloudflarePool,
+  setHanimeHostsEnabled,
+  setImageHostsEnabled
 } from '../services/network/proxy'
 import { createHanimeBrowser } from '../services/hanime/hanime-browser.ts'
 import { ensureOnlineNetwork } from '../services/network/online-network.ts'
@@ -55,6 +61,7 @@ export interface SystemIpcDeps {
   resetVideoHistory: () => void
   imageSource: { stop: () => Promise<void> | void; reset: (all: boolean) => void }
   resetComic: (all: boolean) => Promise<void>
+  refreshLanPrivacy: () => void
 }
 
 export function registerSystemIpc(
@@ -191,10 +198,22 @@ export function registerSystemIpc(
     if ('language' in patch) patch.language = validateLanguageSetting(patch.language)
     if ('proxy' in patch) parseProxyInput(patch.proxy ?? '')
     if ('video_online_proxy' in patch) parseProxyInput(patch.video_online_proxy ?? 'system://')
+    if ('image_proxy' in patch) parseProxyInput(optString(patch.image_proxy, 'image_proxy', { allowEmpty: true, max: 2048 }) ?? '')
+    if ('image_builtin_hosts' in patch) patch.image_builtin_hosts = optBool(patch.image_builtin_hosts, 'image_builtin_hosts')
+    if ('builtin_custom_ips' in patch) {
+      const rawCustom = optString(patch.builtin_custom_ips, 'builtin_custom_ips', { allowEmpty: true, max: 2048 }) ?? ''
+      parseCustomIps(rawCustom)
+      patch.builtin_custom_ips = rawCustom.trim()
+    }
+    if ('builtin_cloudflare_ips' in patch) patch.builtin_cloudflare_ips = optStringArray(patch.builtin_cloudflare_ips, 'builtin_cloudflare_ips', { max: 32, itemMax: 64 })
+    if ('jm_api_hosts' in patch) patch.jm_api_hosts = optStringArray(patch.jm_api_hosts, 'jm_api_hosts', { max: 32, itemMax: 128 })
     const previousPrivacy = getSettings(getDb()).hide_hentai
     const next = patchSettings(getDb(), patch)
+    if ('search' in patch) clearSearchCache()
+    if ('tmdb' in patch) clearTmdbCache()
     if ('language' in patch) setNativeLanguage(next.language, app.getPreferredSystemLanguages())
     if (previousPrivacy !== next.hide_hentai) {
+      deps.refreshLanPrivacy()
       await Promise.all([closeVideoPreview(), closeArchiveAssistant(), stopComicIngest()])
       if (!next.hide_hentai) reopenComicIngest()
     }
@@ -203,8 +222,16 @@ export function registerSystemIpc(
       const applied = await reapplyProxy(next.proxy)
       if (!applied.ok) throw new Error(applied.message)
     }
+    if ('image_proxy' in patch) {
+      const applied = await reapplyImageProxy(next.image_proxy ?? '')
+      if (!applied.ok) throw new Error(applied.message)
+    }
     if ('video_online_proxy' in patch) await ensureOnlineNetwork()
     if ('hanime_builtin_hosts' in patch) setHanimeHostsEnabled(next.hanime_builtin_hosts !== false)
+    if ('image_builtin_hosts' in patch) setImageHostsEnabled(next.image_builtin_hosts !== false)
+    if ('builtin_custom_ips' in patch || 'builtin_cloudflare_ips' in patch) {
+      setBuiltinCloudflarePool(mergeCloudflarePool(next.builtin_custom_ips, next.builtin_cloudflare_ips))
+    }
     return next
   })
 
@@ -216,6 +243,18 @@ export function registerSystemIpc(
       resolved: await resolveProxyFor(targetUrl)
     }
   })
+  ipcMain.handle('settings:image-proxy-status', async (_e, url?: string) => {
+    const targetUrl = optString(url, 'url', { max: 2048, trim: true }) || 'https://picaapi.picacomic.com/'
+    return {
+      rules: normalizeProxyRules(getSettings(getDb()).image_proxy ?? ''),
+      resolved: await resolveImageProxyFor(targetUrl),
+      builtinHosts: isImageHostsEnabled(),
+      ips: getHanimeNetworkStatus(targetUrl).ips,
+      jmApiHosts: mergeJmApiHosts(getSettings(getDb()).jm_api_hosts ?? []),
+      updatedAt: getSettings(getDb()).builtin_pool_updated_at ?? 0,
+      url: targetUrl
+    }
+  })
   ipcMain.handle('settings:hanime-verify', async (_e, url?: string) =>
     openHanimeVerification(optString(url, 'url', { max: 2048, trim: true }) || 'https://hanime1.me/')
   )
@@ -223,6 +262,26 @@ export function registerSystemIpc(
   ipcMain.handle('ai:complete', async (_e, ids?: string[]) =>
     completeWithAi(optStringArray(ids, 'ids', { max: 5000 }), (p) => send('ai:progress', p))
   )
+  ipcMain.handle('settings:refresh-builtin-pool', async (_e, scope?: 'all' | 'cloudflare' | 'jm') => {
+    const safeScope = optEnum(scope, ['all', 'cloudflare', 'jm'] as const, 'scope') ?? 'all'
+    const cur = getSettings(getDb())
+    const res = await refreshBuiltinNetworkPool({
+      scope: safeScope,
+      customRaw: cur.builtin_custom_ips,
+      cachedCloudflareIps: cur.builtin_cloudflare_ips,
+      cachedJmHosts: cur.jm_api_hosts
+    })
+    const settings = patchSettings(getDb(), {
+      ...(res.cloudflareOk ? { builtin_cloudflare_ips: res.cloudflareIps, hanime_hosts_active_ip: res.fastestIp || cur.hanime_hosts_active_ip } : {}),
+      ...(res.jmOk ? { jm_api_hosts: res.jmApiHosts } : {}),
+      builtin_pool_updated_at: res.updatedAt
+    })
+    if (res.cloudflareOk) {
+      setBuiltinCloudflarePool(mergeCloudflarePool(settings.builtin_custom_ips, settings.builtin_cloudflare_ips), { activeIp: res.fastestIp })
+    }
+    return { ...res, settings }
+  })
+
   ipcMain.on('ai:cancel', () => cancelAi())
   ipcMain.handle('ai:test', (_e, config: AIConfig) => testConnection(reqRecord(config, 'config') as unknown as AIConfig))
   ipcMain.handle('ai:models', (_e, config: AIConfig) => listModels(reqRecord(config, 'config') as unknown as AIConfig))
@@ -301,6 +360,8 @@ export function registerSystemIpc(
         const settings = getSettings(getDb())
         setNativeLanguage(settings.language, app.getPreferredSystemLanguages())
         resetVideoHistory()
+        clearSearchCache()
+        clearTmdbCache()
         imageSource.reset(all)
         await resetComic(all)
         return { summary, settings }

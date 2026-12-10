@@ -24,7 +24,7 @@ import {DocumentRecycle,type RecycleRecord} from '../workspace/document-recycle.
 import {ModulePreferences} from '../workspace/preferences.ts'
 import {actualDirectory} from '../workspace/document-files.ts'
 import type {DocumentImportChoice} from '../../src/types/workspace.ts'
-import { optBool, optId, optNumber, optRecord, optString, optStringArray, reqBytes, reqId, reqNumber, reqRecord, reqString, reqStringArray } from './validate.ts'
+import { optBool, optId, optNumber, optRecord, optString, optStringArray, reqBytes, reqId, reqNumber, reqRecord, reqString, reqStringArray, validateDocumentGroup } from './validate.ts'
 
 export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null, ipc: Pick<IpcMain, 'handle'>, projects?:{organize:(id:string)=>ProjectSession;cancelProject:(id:string)=>void}) {
   const docs = () => new DocumentLibrary(getDb(), path.join(app.getPath('userData'), 'cache/novel-index/v1')), links = () => new WorkspaceLinks(getDb(), getSettings(getDb()).hide_hentai)
@@ -153,7 +153,8 @@ export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null, ipc:
   handle('documents:categories',(submodule?: any)=>docs().categories(submodule))
   write('documents:save-category',input=>docs().saveCategory(reqRecord(input,'input') as any));write('documents:remove-category',(id,target)=>docs().removeCategory(reqId(id),optId(target,'target')))
   handle('documents:custom-groups',(submodule?: any, categoryId?: any)=>docs().customGroups(submodule, categoryId))
-  write('documents:save-custom-group',input=>docs().saveCustomGroup(reqRecord(input,'input') as any))
+  write('documents:save-custom-group',input=>docs().saveCustomGroup(validateDocumentGroup(input)))
+  write('documents:add-group-members',(id,items)=>docs().addGroupMembers(reqId(id),reqStringArray(items,'itemIds',{itemMax:256})))
   write('documents:remove-custom-group',id=>docs().removeCustomGroup(reqId(id)))
   write('documents:move-to-submodule',(id: string, targetSubmodule: any, targetCategoryId?: string)=>docs().moveToSubmodule(reqId(id), targetSubmodule, optId(targetCategoryId,'targetCategoryId')))
   write('documents:update', (id, patch) => docs().update(reqId(id), reqRecord(patch,'patch') as any))

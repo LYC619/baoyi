@@ -79,7 +79,7 @@ for (const primary of [true, false]) {
     './services/storage/settings-store.ts': { getSettings: () => { events.push('read'); throw new Error('protection failed') } },
     './services/storage/task-records.ts': { interruptRunningTasks: () => { events.push('interrupt') } },
     './services/media/poster-protocol': {}, './services/storage/portable': { initPortable: () => {} }, './services/network/proxy': { initProxy: () => {}, setHanimeHostsEnabled: () => {} },
-    './services/hanime/hanime-network-rules': { pickStartupIp: () => '127.0.0.1', buildHanimeHostResolverRules: () => '', HANIME_HOSTS: [] },
+    './services/hanime/hanime-network-rules': { pickStartupIp: () => '127.0.0.1', buildBuiltinHostResolverRules: () => '', HANIME_HOSTS: [] },
     './services/system/timing.ts': { startHeartbeat: () => {} }, './kinds/image/protocol.ts': {}
     ,'./ipc/music.ts': {}, './ipc/video-preview.ts': {}, './kinds/image/folder-sync.ts': {}
     ,'./kinds/image/thumbnails.ts': { closeImageThumbnails: async () => {} }

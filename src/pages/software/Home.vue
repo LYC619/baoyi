@@ -172,7 +172,8 @@ const busyText = computed(() => {
   if (scan.running.value) return scan.phaseLabel.value
   if (ai.running.value) {
     const p = ai.progress.value
-    return p ? tr("AI 正在识别 {p0}/{p1}", {p0: (p.processed), p1: (p.total)}) : tr("AI 正在识别")
+    const base = p ? tr("AI 正在识别 {p0}/{p1}", {p0: (p.processed), p1: (p.total)}) : tr("AI 正在识别")
+    return ai.activity.value ? `${base} · ${ai.activity.value}` : base
   }
   return ''
 })
@@ -236,8 +237,12 @@ function open(id: string): void {
 }
 
 async function launch(id: string): Promise<void> {
-  const ok = await store.launch(id)
-  if (!ok) error(tr("启动失败，文件可能已被移动或删除"))
+  try {
+    const ok = await store.launch(id)
+    if (!ok) error(tr("启动失败，文件可能已被移动或删除"))
+  } catch (err) {
+    error(tr("启动失败：{p0}", { p0: errorMessage(err) }))
+  }
 }
 
 /**
@@ -489,6 +494,7 @@ const emptyHint = computed(() => {  if (store.keyword.trim()) return { title: tr
         <div v-if="scan.running.value || ai.running.value" class="progress">
           <div class="progress__bar"><i :style="{ width: `${busyPercent}%` }" /></div>
           <span class="progress__text truncate">{{ busyText }}</span>
+          <button type="button" class="btn btn--subtle" @click="scan.running.value ? scan.cancel() : ai.cancel()">{{ $t("停止") }}</button>
         </div>
       </Transition>
 

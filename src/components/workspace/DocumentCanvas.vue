@@ -98,25 +98,27 @@ const novelParagraphs = computed(() => {
 
 async function loadChapter(index: number, initialOffset = 0) {
   if (!props.novelIndex?.chapters.length || !props.documentId) return
+  const indexSnapshot = props.novelIndex
   const safeIdx = Math.max(0, Math.min(index, props.novelIndex.chapters.length - 1))
-  activeChapter.value = safeIdx
   const ch = props.novelIndex.chapters[safeIdx]
   chapterScope.abort()
   chapterScope = new AbortController()
   const { signal } = chapterScope
   chapterLoading.value = true
-  highlights.value = []
   try {
-    const res = await readChapter(props.documentId, ch.byteOffset, ch.byteLength, props.novelIndex.encoding)
+    const res = await readChapter(props.documentId, ch.byteOffset, ch.byteLength, indexSnapshot.encoding)
     if (res === STALE || signal.aborted || disposed) return
+    error.value = ''
+    highlights.value = []
+    activeChapter.value = safeIdx
     currentChapterText.value = res.text
     page.value = safeIdx + 1
-    count.value = props.novelIndex.chapters.length
+    count.value = indexSnapshot.chapters.length
     emit('chapterChange', safeIdx)
     await nextTick()
     if (signal.aborted || disposed) return
     if (viewport.value) {
-      viewport.value.scrollTop = initialOffset * Math.max(1, viewport.value.scrollHeight - viewport.value.clientHeight)
+      viewport.value.scrollTop = Math.max(0, Math.min(1, initialOffset)) * Math.max(1, viewport.value.scrollHeight - viewport.value.clientHeight)
     }
     emit('position', position(), count.value)
     refreshHighlights()

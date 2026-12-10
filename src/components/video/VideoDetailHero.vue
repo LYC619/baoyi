@@ -29,12 +29,12 @@ const props = defineProps<{
   posterBusy: boolean
   episodeArtworkAvailable: boolean
   presentCount: number
+  saveTags: (raw: string) => Promise<string | null>
 }>()
 
 const emit = defineEmits<{
   (e: 'update:editing', val: boolean): void
   (e: 'save', patch: Partial<VideoItem>): void
-  (e: 'commit-tags', raw: string): void
   (e: 'change-type', val: string): void
   (e: 'filter-tag', tag: string): void
   (e: 'copy-path', path: string): void
@@ -347,7 +347,7 @@ onBeforeUnmount(() => tagsObserver?.disconnect())
         v-if="editing"
         :model-value="item.tags.join('、')"
         :placeholder="$t('用顿号隔开，最多 8 个')"
-        @commit="emit('commit-tags', $event)"
+        :save="saveTags"
       />
       <p v-if="library?.contents.length" class="hero__progress">{{ $t("已看 {p0} / {p1} 集", {p0: (library.contents.filter((episode) => episode.watch_status === 'watched').length), p1: (library.contents.length)}) }}</p>
     </aside>

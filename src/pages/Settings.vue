@@ -15,7 +15,6 @@ import VideoTaxonomySettings from '@/components/settings/VideoTaxonomySettings.v
 import ScanTab from '@/components/settings/tabs/ScanTab.vue'
 import OrganizeTab from '@/components/settings/tabs/OrganizeTab.vue'
 import AiTab from '@/components/settings/tabs/AiTab.vue'
-import ProxyTab from '@/components/settings/tabs/ProxyTab.vue'
 import SearchTab from '@/components/settings/tabs/SearchTab.vue'
 import MetadataTab from '@/components/settings/tabs/MetadataTab.vue'
 import DownloadsTab from '@/components/settings/tabs/DownloadsTab.vue'
@@ -27,9 +26,11 @@ import LogsTab from '@/components/settings/tabs/LogsTab.vue'
 import SavesTab from '@/components/settings/tabs/SavesTab.vue'
 import DataTab from '@/components/settings/tabs/DataTab.vue'
 import AboutTab from '@/components/settings/tabs/AboutTab.vue'
+import { useSettingsStore } from '@/stores/settings'
 
 const route = useRoute()
 const router = useRouter()
+const settings = useSettingsStore()
 
 const MODULE_LABELS: Record<ModuleKey, string> = {
   get software() { return tr('软件') },
@@ -41,7 +42,7 @@ const MODULE_LABELS: Record<ModuleKey, string> = {
   get personal() { return tr('个人') }
 }
 
-const GLOBAL_TABS = ['appearance', 'ai', 'proxy', 'search', 'data', 'about']
+const GLOBAL_TABS = ['appearance', 'ai', 'search', 'data', 'about']
 
 const globalScope = computed(
   () => route.query.scope === 'global' || (!route.query.scope && GLOBAL_TABS.includes(String(route.query.tab)))
@@ -58,22 +59,26 @@ const ALL_TABS = [
   { id: 'saves', get label() { return tr("存档与备份") }, icon: Database, modules: ['game'] },
   { id: 'reader', get label() { return tr("阅读偏好") }, icon: Eye, modules: ['image', 'document'] },
   { id: 'metadata', get label() { return tr("影视刮削") }, icon: Telescope, modules: ['video'] },
-  { id: 'logs', get label() { return tr("识别日志") }, icon: ScrollText, modules: ['software', 'game', 'video'] },
-  { id: 'hentai', get label() { return tr("里番区基础设置") }, icon: Eye, modules: ['video'] },
-  { id: 'network', get label() { return tr("网络与出站代理") }, icon: Globe, modules: ['video'] },
+  { id: 'network', get label() { return tr("网络与代理") }, icon: Globe, modules: ['video', 'image'] },
   { id: 'downloads', get label() { return tr("下载与缓存") }, icon: Download, modules: ['video'] },
+  { id: 'logs', get label() { return tr("识别日志") }, icon: ScrollText, modules: ['software', 'game', 'video'] },
+  { id: 'hentai', get label() { return settings.settings.hide_hentai ? tr("内容显示与隐私") : tr("里番区基础设置") }, icon: Eye, modules: ['video'] },
   { id: 'hentai-groups', get label() { return tr("里番分组") }, icon: FolderTree, modules: ['video'] },
   { id: 'hentai-tags', get label() { return tr("里番标签") }, icon: Tags, modules: ['video'] },
   { id: 'appearance', get label() { return tr("外观") }, icon: Palette, modules: [] },
   { id: 'ai', get label() { return tr("AI 配置") }, icon: Bot, modules: [] },
-  { id: 'proxy', get label() { return tr("网络代理") }, icon: Globe, modules: [] },
   { id: 'search', get label() { return tr("联网搜索") }, icon: Globe, modules: [] },
   { id: 'data', get label() { return tr("数据管理") }, icon: Database, modules: [] },
   { id: 'about', get label() { return tr("关于") }, icon: Info, modules: [] }
 ] as const
 
 const moduleTabs = computed(() =>
-  ALL_TABS.filter((t) => !GLOBAL_TABS.includes(t.id) && (t.modules as readonly string[]).includes(activeModule.value))
+  ALL_TABS.filter(
+    (t) =>
+      !GLOBAL_TABS.includes(t.id) &&
+      (t.modules as readonly string[]).includes(activeModule.value) &&
+      (!settings.settings.hide_hentai || !['hentai-groups', 'hentai-tags'].includes(t.id))
+  )
 )
 const globalTabs = computed(() => ALL_TABS.filter((t) => GLOBAL_TABS.includes(t.id)))
 const TABS = computed(() =>
@@ -85,7 +90,7 @@ type TabId = (typeof ALL_TABS)[number]['id']
 function tabFromRoute(value: unknown): TabId {
   const raw = String(Array.isArray(value) ? value[0] : (value ?? ''))
   const id = (
-    ({ online: 'network', taxonomy: 'categories', image: 'reader', document: 'scan' } as Record<string, string>)[raw] ||
+    ({ online: 'network', proxy: 'network', taxonomy: 'categories', image: 'reader', document: 'scan' } as Record<string, string>)[raw] ||
     raw
   ) as TabId
   const availableTabs = TABS.value
@@ -132,7 +137,22 @@ const returnTarget = computed(
 
 watch(
   () => [route.query.tab, activeModule.value, route.query.scope],
-  ([v]) => (tab.value = tabFromRoute(v))
+  ([v]) => {
+    if (v === 'proxy' && !['video', 'image'].includes(activeModule.value)) {
+      void router.replace({
+        name: 'settings',
+        query: {
+          ...(route.query.from ? { from: route.query.from } : {}),
+          scope: 'module',
+          module: 'video',
+          tab: 'network'
+        }
+      })
+      return
+    }
+    tab.value = tabFromRoute(v)
+  },
+  { immediate: true }
 )
 
 const tabComponent = computed(() =>
@@ -143,7 +163,6 @@ const tabComponent = computed(() =>
           scan: ScanTab,
           organize: OrganizeTab,
           ai: AiTab,
-          proxy: ProxyTab,
           search: SearchTab,
           metadata: MetadataTab,
           downloads: DownloadsTab,
@@ -191,7 +210,7 @@ const tabProps = computed(() => (tab.value === 'categories' || tab.value === 'ta
       <nav class="nav no-select">
         <div class="nav__group-title">{{ $t("{p0}设置", {p0: (MODULE_LABELS[activeModule])}) }}</div>
         <template v-for="t in moduleTabs" :key="t.id">
-          <div v-if="t.id === 'hentai'" class="nav__divider"><span>{{ $t("里番区") }}</span></div>
+          <div v-if="t.id === 'hentai'" class="nav__divider"><span>{{ settings.settings.hide_hentai ? $t("内容显示") : $t("里番区") }}</span></div>
           <button class="nav__item" :class="{ on: tab === t.id }" @click="go(t.id)">
             <component :is="t.icon" :size="15" />
             {{ t.label }}

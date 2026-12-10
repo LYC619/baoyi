@@ -34,6 +34,7 @@
  * 对剧集的区别、以及「去标点 + 全大写 + 精确比」这条匹配惯例。
  */
 
+import { createHash } from 'node:crypto'
 import type { TmdbConfig } from '../../../src/types'
 
 /* ============================== 输出形状 ============================== */
@@ -409,7 +410,12 @@ export function clearTmdbCache(): void {
  * 复制到的那串就是 v3 key，让他们分辨「API Key」和「API Read Access Token」
  * 是多余的负担，而填错了只会得到一个 401。
  */
-async function get(cfg: TmdbConfig, endpoint: string, params: Record<string, string> = {}): Promise<unknown> {
+async function get(
+  cfg: TmdbConfig,
+  endpoint: string,
+  params: Record<string, string> = {},
+  opts: { bypassCache?: boolean } = {}
+): Promise<unknown> {
   const key = cfg.api_key.trim()
   if (!key) throw new Error('TMDB API Key 还没填')
 
@@ -417,10 +423,13 @@ async function get(cfg: TmdbConfig, endpoint: string, params: Record<string, str
   const query = new URLSearchParams({ api_key: key, language: 'zh-CN', ...params })
   const url = `https://${domain}/3${endpoint}?${query.toString()}`
 
-  // 缓存键不含 api_key，免得把它留在内存里第二份
-  const cacheKey = `${endpoint}?${new URLSearchParams({ language: 'zh-CN', ...params }).toString()}`
-  const hit = cache.get(cacheKey)
-  if (hit !== undefined) return hit
+  // 缓存键纳入域名与 api_key 摘要：不把明文 key 留在内存里，也避免切换配置后误命中旧缓存
+  const keyHash = createHash('sha256').update(key).digest('hex')
+  const cacheKey = `${domain}::${keyHash}::${endpoint}?${new URLSearchParams({ language: 'zh-CN', ...params }).toString()}`
+  if (!opts.bypassCache) {
+    const hit = cache.get(cacheKey)
+    if (hit !== undefined) return hit
+  }
 
   const res = await fetch(url, {
     headers: { Accept: 'application/json' },
@@ -435,7 +444,7 @@ async function get(cfg: TmdbConfig, endpoint: string, params: Record<string, str
     throw new Error(`TMDB HTTP ${res.status}${detail ? ` — ${detail.slice(0, 200)}` : ''}`)
   }
   const json = await res.json()
-  cache.set(cacheKey, json)
+  if (!opts.bypassCache) cache.set(cacheKey, json)
   return json
 }
 
@@ -557,8 +566,14 @@ export async function testTmdb(cfg: TmdbConfig): Promise<{ ok: boolean; message:
   if (!cfg.api_key.trim()) return { ok: false, message: '请先填写 TMDB API Key' }
   try {
     // 用一个一定存在的条目（《肖申克的救赎》，id 278）而不是搜索：
-    // 搜索没结果时分不清是 key 不对还是关键词没命中
-    const detail = await tmdbDetail({ ...cfg, enabled: true }, 'movie', 278)
+    // 搜索没结果时分不清是 key 不对还是关键词没命中；连接测试显式绕过缓存
+    const json = await get(
+      { ...cfg, enabled: true },
+      '/movie/278',
+      { append_to_response: 'credits,external_ids' },
+      { bypassCache: true }
+    )
+    const detail = mapDetail(json, 'movie')
     if (!detail) return { ok: false, message: '接口通了，但返回的内容认不出来，可能是反代改写了响应。' }
     const domain = normDomain(cfg.api_domain, DEFAULT_API_DOMAIN)
     return {

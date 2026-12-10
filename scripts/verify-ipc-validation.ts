@@ -31,6 +31,7 @@ import { initSchema } from '../electron/services/storage/schema.ts'
 import { KINDS } from '../electron/kinds/index.ts'
 import { createRendererLoader } from './helpers/renderer-harness.ts'
 import { applyLanguage, systemMessage } from '../src/i18n/index.ts'
+import { rawErrorMessage } from '../src/utils/index.ts'
 
 test('primitive and collection validators accept valid inputs and reject invalid payloads with structured IpcError', () => {
   assert.equal(reqString(' hello ', 'name', { trim: true }), 'hello')
@@ -223,4 +224,9 @@ test('English validation messages translate reasons and limits without changing 
       'Connection failed (ERR_CONNECTION_TIMED_OUT). Check your route in Settings → Network proxy, or open the source webpage to complete verification and try again. Cached items are kept.'
     )
   } finally { applyLanguage('zh-CN') }
+  assert.equal(
+    rawErrorMessage(new Error("Error invoking remote method 'video:episode-scrape': IpcError: 参数 source 无效：不能为空")),
+    '参数 source 无效：不能为空'
+  )
+  assert.equal(rawErrorMessage(new Error('IpcError: 参数 source 无效：不能为空')), '参数 source 无效：不能为空')
 })

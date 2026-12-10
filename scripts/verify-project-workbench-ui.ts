@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { expect } from 'playwright/test'
 import {createRequire} from 'node:module'
 import {DatabaseSync} from 'node:sqlite'
 import {initSchema} from '../electron/services/storage/schema.ts'
@@ -107,7 +108,54 @@ try{
  })
  await check('existing manual timeline and assistant draft survive workbench navigation',async()=>{
   await route('/project/'+a.id+'?tab=timeline');await page.locator('.timeline>.ws-header').getByRole('button',{name:'记一笔',exact:true}).click();await page.getByLabel('一句话记录',{exact:true}).fill('工作台优化验收记录');await page.getByLabel('经过与结果',{exact:true}).fill('隔离资料，验证既有日志仍可保存。');await page.getByRole('button',{name:'保存记录',exact:true}).click();await page.getByRole('dialog').waitFor({state:'hidden'});await page.locator('.timeline-event h3').filter({hasText:'工作台优化验收记录'}).waitFor()
-  await page.getByRole('tab',{name:'归档助理',exact:true}).click();await page.getByRole('button',{name:'打开归档助理',exact:true}).click();await page.getByLabel('给归档助理发消息').fill('尚未发送的本地草稿');await page.getByRole('button',{name:'收起归档助理',exact:true}).click();await page.getByRole('tab',{name:'工作区概览',exact:true}).click();await page.getByRole('tab',{name:'归档助理',exact:true}).click();await page.getByRole('button',{name:'打开归档助理',exact:true}).click();assert.equal(await page.getByLabel('给归档助理发消息').inputValue(),'尚未发送的本地草稿');await page.getByRole('button',{name:'收起归档助理',exact:true}).click()
+  await page.getByRole('button',{name:'打开归档助理',exact:true}).click();await page.getByLabel('给归档助理发消息').fill('尚未发送的本地草稿');await page.getByRole('button',{name:'收起归档助理',exact:true}).click();await page.getByRole('tab',{name:'工作区概览',exact:true}).click();await page.getByRole('button',{name:'打开归档助理',exact:true}).click();assert.equal(await page.getByLabel('给归档助理发消息').inputValue(),'尚未发送的本地草稿');await page.getByRole('button',{name:'收起归档助理',exact:true}).click()
+ })
+ await check('quick notes merge untouched fields and preserve drafts on same-field conflicts',async()=>{
+  await route('/project/'+a.id+'?tab=overview')
+  const read=()=>page.evaluate((id:string)=>window.baoyi.workspace.timeline.context(id),a.id)
+  await page.getByRole('tab',{name:'项目便签',exact:true}).click()
+  await page.getByLabel('下一步',{exact:true}).fill('A 原下一步');await page.getByLabel('下一步',{exact:true}).press('Tab')
+  await expect.poll(async()=>(await read()).next).toBe('A 原下一步')
+  await page.getByRole('tab',{name:'工作区概览',exact:true}).click()
+  await page.getByRole('button',{name:'随手记一句',exact:true}).click()
+  await page.getByLabel('快捷当前进展',{exact:true}).fill('快捷新进展')
+  await page.getByRole('tab',{name:'项目便签',exact:true}).click()
+  await page.getByLabel('下一步',{exact:true}).fill('B 完整便签新计划');await page.getByLabel('下一步',{exact:true}).press('Tab')
+  await expect.poll(async()=>(await read()).next).toBe('B 完整便签新计划')
+  await page.getByRole('tab',{name:'工作区概览',exact:true}).click()
+  await page.getByRole('button',{name:'保存便签',exact:true}).click()
+  await expect(page.getByLabel('快捷当前进展',{exact:true})).toHaveCount(0)
+  assert.equal((await read()).current,'快捷新进展');assert.equal((await read()).next,'B 完整便签新计划')
+  await page.getByRole('button',{name:'随手记一句',exact:true}).click()
+  await page.getByLabel('快捷下一步',{exact:true}).fill('快捷草稿的新计划')
+  await page.getByRole('tab',{name:'项目便签',exact:true}).click()
+  await page.getByLabel('下一步',{exact:true}).fill('C 另一入口再次更新');await page.getByLabel('下一步',{exact:true}).press('Tab')
+  await expect.poll(async()=>(await read()).next).toBe('C 另一入口再次更新')
+  await page.getByRole('tab',{name:'工作区概览',exact:true}).click()
+  await page.getByRole('button',{name:'保存便签',exact:true}).click()
+  await expect(page.locator('.toast--error')).toContainText('这项便签已在其他入口修改')
+  await expect(page.getByLabel('快捷下一步',{exact:true})).toHaveValue('快捷草稿的新计划')
+  assert.equal((await read()).next,'C 另一入口再次更新')
+  await page.screenshot({path:path.join(output,'quick-note-conflict-retains-draft.png')})
+  await page.getByRole('button',{name:'取消',exact:true}).click()
+ })
+ await check('unchanged quick notes close without writing and refresh changes from another entry',async()=>{
+  const read=()=>page.evaluate((id:string)=>window.baoyi.workspace.timeline.context(id),a.id)
+  for(const concurrent of [false,true]){
+   await page.getByRole('button',{name:'随手记一句',exact:true}).click()
+   if(concurrent)await page.evaluate(async(id:string)=>{
+    const latest=await window.baoyi.workspace.timeline.context(id)
+    await window.baoyi.workspace.timeline.updateContext(id,{...latest,next:'其他入口保存的新计划'})
+   },a.id)
+   const before=await read()
+   await page.getByRole('button',{name:'保存便签',exact:true}).click()
+   await expect(page.getByLabel('快捷当前进展',{exact:true})).toHaveCount(0)
+   assert.deepEqual(await read(),before,'unchanged save must preserve revision, timestamp and all fields')
+   await page.getByRole('button',{name:'随手记一句',exact:true}).click()
+   await expect(page.getByLabel('快捷当前进展',{exact:true})).toHaveValue(before.current)
+   await expect(page.getByLabel('快捷下一步',{exact:true})).toHaveValue(before.next)
+   await page.getByRole('button',{name:'取消',exact:true}).click()
+  }
  })
  await check('project metadata backup restore uses real handler and keeps source files unchanged',async()=>{
   const backup=path.join(profile,'project-export.json'),before=fs.readFileSync(path.join(alpha,'README.md'))

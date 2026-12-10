@@ -10,7 +10,7 @@ import { videoDateLabel, videoEpisodeLabel } from '@/utils/video-content'
 import type { Episode, VideoItem } from '@/types'
 import type { VideoWorkContent, VideoWorkLibrary } from '@/types/video-workflow'
 
-defineProps<{
+const props = defineProps<{
   mode: 'description' | 'notes'
   item: VideoItem
   title: string
@@ -21,6 +21,8 @@ defineProps<{
   playing: boolean
   playHint: string
   busyEpisode: string
+  saveWork: (patch: Partial<VideoItem>) => Promise<VideoItem | null>
+  saveEpisode: (id: string, patch: Partial<Episode>) => Promise<Episode | null>
 }>()
 
 const emit = defineEmits<{
@@ -31,7 +33,6 @@ const emit = defineEmits<{
   (e: 'pick-episode-image', role: 'poster' | 'thumbnail'): void
   (e: 'remove-episode', id: string): void
   (e: 'save-episode', patch: Partial<Episode>): void
-  (e: 'save-work', patch: Partial<VideoItem>): void
   (e: 'filter-tag', tag: string): void
   (e: 'open-url', url: string): void
 }>()
@@ -39,6 +40,19 @@ const emit = defineEmits<{
 const episodeEditing = ref(false)
 const hasVideo = (content: VideoWorkContent) =>
   content.assets.some((asset) => asset.role === 'video' && asset.state === 'present')
+
+function episodeTextSaver(id: string, field: 'description' | 'notes') {
+  return async (value: string) => (await props.saveEpisode(id, { [field]: value }))?.[field] ?? null
+}
+function episodeTagsSaver(id: string) {
+  return async (value: string) => {
+    const tags = value.split(/[、,，]/).map(tag => tag.trim()).filter(Boolean)
+    return (await props.saveEpisode(id, { tags }))?.tags?.join('、') ?? null
+  }
+}
+function workTextSaver(field: 'description' | 'notes') {
+  return async (value: string) => (await props.saveWork({ [field]: value }))?.[field] ?? null
+}
 </script>
 
 <template>
@@ -145,7 +159,7 @@ const hasVideo = (content: VideoWorkContent) =>
             :model-value="selectedEpisode.description || ''"
             multiline
             :placeholder="$t('补充单集剧情简介')"
-            @commit="emit('save-episode', { description: $event })"
+            :save="episodeTextSaver(selectedEpisode.id, 'description')"
           />
           <p v-else class="read-text">{{ selectedEpisode.description || $t('本集暂无简介，可在编辑资料中补充。') }}</p>
           <details
@@ -179,23 +193,16 @@ const hasVideo = (content: VideoWorkContent) =>
         :key="'tags-' + selectedEpisode.id"
         :model-value="(selectedEpisode.tags || []).join('、')"
         :placeholder="$t('单集标签，用顿号分隔')"
-        @commit="
-          emit('save-episode', {
-            tags: $event
-              .split(/[、,，]/)
-              .map((t) => t.trim())
-              .filter(Boolean),
-          })
-        "
+        :save="episodeTagsSaver(selectedEpisode.id)"
       />
     </template>
 
     <template v-else>
       <div
         class="episode-summary"
-        :class="{ 'episode-summary--text-only': !item.poster_path && !item.thumbnail_path }"
+        :class="{ 'episode-summary--text-only': !item.poster_path && !(item.thumbnail_path || library?.contents.find((ep) => ep.thumbnail_path)?.thumbnail_path) }"
       >
-        <VideoArtwork :poster="item.poster_path" :thumbnail="item.thumbnail_path" />
+        <VideoArtwork :poster="item.poster_path" :thumbnail="item.thumbnail_path || library?.contents.find((ep) => ep.thumbnail_path)?.thumbnail_path" />
         <div class="episode-copy">
           <div class="episode-reading__title">
             <h3>{{ title }}</h3>
@@ -206,7 +213,7 @@ const hasVideo = (content: VideoWorkContent) =>
             :model-value="item.description"
             multiline
             :placeholder="$t('整部作品讲的是什么')"
-            @commit="emit('save-work', { description: $event })"
+            :save="workTextSaver('description')"
           />
           <p v-else class="read-text">
             {{
@@ -253,7 +260,7 @@ const hasVideo = (content: VideoWorkContent) =>
       :model-value="selectedEpisode ? selectedEpisode.notes || '' : item.notes"
       multiline
       :placeholder="$t('看到哪里、哪个版本、想记下的话…')"
-      @commit="selectedEpisode ? emit('save-episode', { notes: $event }) : emit('save-work', { notes: $event })"
+      :save="selectedEpisode ? episodeTextSaver(selectedEpisode.id, 'notes') : workTextSaver('notes')"
     />
     <p v-else class="read-text">{{ (selectedEpisode ? selectedEpisode.notes : item.notes) || $t('暂无笔记') }}</p>
   </section>

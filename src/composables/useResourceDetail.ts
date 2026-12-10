@@ -41,7 +41,13 @@ export function useResourceDetail<T extends Resource>(options: {
   const { item } = options
   const { success, error } = useToast()
   const paths = useResourcePaths({ reveal: options.reveal })
-  async function save(patch: Partial<T>): Promise<T | null> {
+  let pendingSave: Promise<T | null> = Promise.resolve(null)
+  function save(patch: Partial<T>): Promise<T | null> {
+    // 连续失焦保存按输入顺序写入，避免旧请求最后完成而回退内容。
+    pendingSave = pendingSave.then(() => persist(patch))
+    return pendingSave
+  }
+  async function persist(patch: Partial<T>): Promise<T | null> {
     if (!item.value) return null
     try {
       const updated = await options.update(item.value, patch)

@@ -127,10 +127,13 @@ function select(track: AudioTrack) {
 }
 
 function play(track = selected.value) {
-  if (track) {
-    select(track)
-    void audio.play(track, tracks.value)
+  if (!track) return
+  select(track)
+  if (audio.current?.id === track.id) {
+    audio.toggle()
+    return
   }
+  void audio.play(track, tracks.value)
 }
 
 function enqueueAll() {

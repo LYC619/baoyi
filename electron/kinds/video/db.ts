@@ -10,6 +10,7 @@ import { parseJsonArray } from '../../services/system/json.ts'
  */
 
 import { randomUUID } from 'node:crypto'
+import fs from 'node:fs'
 import path from 'node:path'
 import { zhSearchKey } from '../../../src/utils/zh.ts'
 import type {
@@ -782,9 +783,62 @@ export function listVideos(
   })
 }
 
+const BAOYI_ARTWORK_RE = /[\\/]\.baoyi[\\/]artwork[\\/]([^\\/]+)$/i
+
+function resolveWorkDirForArtwork(d: SqlDb, resourceId: string, fallbackPath = ''): string {
+  try {
+    const row = d.prepare('SELECT directory_path FROM video_directories WHERE resource_id = ?').get(resourceId) as { directory_path?: string } | undefined
+    if (row?.directory_path) return row.directory_path
+  } catch { /* video_directories may not exist in minimal unit-test schemas */ }
+  const target = fallbackPath || String((d.prepare('SELECT path FROM resource WHERE id = ?').get(resourceId) as { path?: string } | undefined)?.path ?? '')
+  if (!target) return ''
+  return /\.[a-z0-9]{2,5}$/i.test(target) ? path.dirname(target) : target
+}
+
+function healArtworkField(
+  d: SqlDb,
+  rawPath: string,
+  getWorkDir: () => string,
+  fastDirHint: string,
+  table: 'video_meta' | 'episode',
+  pkCol: 'resource_id' | 'id',
+  pkVal: string,
+  field: 'poster_path' | 'thumbnail_path' | 'fanart_path'
+): string {
+  if (!rawPath) return ''
+  const match = BAOYI_ARTWORK_RE.exec(rawPath)
+  if (!match) return rawPath
+  const oldDir = rawPath.slice(0, match.index)
+  if (fastDirHint && oldDir.toLowerCase() === fastDirHint.toLowerCase()) return rawPath
+  const workDir = getWorkDir()
+  if (!workDir || path.resolve(oldDir).toLowerCase() === path.resolve(workDir).toLowerCase()) return rawPath
+  const candidate = path.join(workDir, '.baoyi', 'artwork', match[1])
+  if (fs.existsSync(rawPath) || !fs.existsSync(candidate)) return rawPath
+  try {
+    d.prepare(`UPDATE ${table} SET ${field} = ? WHERE ${pkCol} = ?`).run(candidate, pkVal)
+  } catch { /* best-effort: read-only inspection handles still get healed in-memory path */ }
+  return candidate
+}
+
+function healVideoArtwork(d: SqlDb, item: VideoItem): VideoItem {
+  let cachedDir: string | null = null
+  const getDir = () => (cachedDir ??= resolveWorkDirForArtwork(d, item.id, item.path))
+  const hint = /\.[a-z0-9]{2,5}$/i.test(item.path) ? '' : item.path
+  item.poster_path = healArtworkField(d, item.poster_path ?? '', getDir, hint, 'video_meta', 'resource_id', item.id, 'poster_path')
+  item.thumbnail_path = healArtworkField(d, item.thumbnail_path ?? '', getDir, hint, 'video_meta', 'resource_id', item.id, 'thumbnail_path')
+  item.fanart_path = healArtworkField(d, item.fanart_path ?? '', getDir, hint, 'video_meta', 'resource_id', item.id, 'fanart_path')
+  return item
+}
+
+function healEpisodeArtwork(d: SqlDb, ep: Episode, getDir: () => string, hint = ''): Episode {
+  ep.poster_path = healArtworkField(d, ep.poster_path ?? '', getDir, hint, 'episode', 'id', ep.id, 'poster_path')
+  ep.thumbnail_path = healArtworkField(d, ep.thumbnail_path ?? '', getDir, hint, 'episode', 'id', ep.id, 'thumbnail_path')
+  return ep
+}
+
 export function getVideo(d: SqlDb, id: string): VideoItem | null {
   const row = d.prepare(`${videoWithPublicationSql} WHERE id = ?`).get(id) as Row | undefined
-  return row ? rowToVideo(row) : null
+  return row ? healVideoArtwork(d, rowToVideo(row)) : null
 }
 
 /** 一部剧的全部集，按季集号排。电影返回空数组 */
@@ -792,12 +846,18 @@ export function listEpisodes(d: SqlDb, resourceId: string): Episode[] {
   const rows = d
     .prepare('SELECT * FROM episode WHERE resource_id = ? ORDER BY season, episode')
     .all(resourceId) as Row[]
-  return rows.map(rowToEpisode)
+  let cachedDir: string | null = null
+  const getDir = () => (cachedDir ??= resolveWorkDirForArtwork(d, resourceId))
+  return rows.map(row => healEpisodeArtwork(d, rowToEpisode(row), getDir))
 }
 
 export function getEpisode(d: SqlDb, episodeId: string): Episode | null {
   const row = d.prepare('SELECT * FROM episode WHERE id = ?').get(episodeId) as Row | undefined
-  return row ? rowToEpisode(row) : null
+  if (!row) return null
+  const ep = rowToEpisode(row)
+  let cachedDir: string | null = null
+  const getDir = () => (cachedDir ??= resolveWorkDirForArtwork(d, ep.resource_id))
+  return healEpisodeArtwork(d, ep, getDir)
 }
 
 /**

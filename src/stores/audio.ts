@@ -2,7 +2,7 @@
 import { tr } from "../i18n/index.ts"
 import { errorMessage } from '@/utils'
 import { useToast } from '@/composables/useToast'
-import { computed, onScopeDispose, ref, shallowRef } from 'vue'
+import { computed, nextTick, onScopeDispose, ref, shallowRef } from 'vue'
 import { defineStore } from 'pinia'
 import type { AudioMetadata, AudioTrack } from '@/utils/audio'
 import type { MusicPreview } from '@/types/music'
@@ -42,6 +42,7 @@ export const useAudioStore = defineStore('audio', () => {
   const duration = ref(0)
   const failure = ref('')
   const music = shallowRef<AudioMetadata | null>(null)
+  const retryVersion = ref(0)
 
   const savedMode = readLocal('baoyi.audio.mode')
   const mode = ref<AudioPlayMode>(
@@ -53,7 +54,7 @@ export const useAudioStore = defineStore('audio', () => {
   const muted = ref(readLocal('baoyi.audio.muted') === '1')
 
   const source = computed(() =>
-    online.value?.url || (current.value ? `baoyi://audio/${current.value.resource.id}/${current.value.episode}` : '')
+    online.value?.url || (current.value ? `baoyi://audio/${current.value.resource.id}/${current.value.episode}${retryVersion.value ? `?retry=${retryVersion.value}` : ''}` : '')
   )
   const index = computed(() => queue.value.findIndex(track => track.id === current.value?.id))
   const canWrap = computed(() => (mode.value === 'loop' || mode.value === 'shuffle') && queue.value.length > 1)
@@ -93,9 +94,22 @@ export const useAudioStore = defineStore('audio', () => {
 
   async function resume() {
     const own = generation
+    const element = player.value
+    if (!element) return
     syncAudioSettings()
     try {
-      await player.value?.play()
+      if (element.error) {
+        // Chromium may retain a failed media request even after load(); refresh
+        // the local URL so a restored file is requested again.
+        if (current.value && !online.value) {
+          retryVersion.value++
+          await nextTick()
+          if (own !== generation || player.value !== element) return
+        }
+        element.load()
+      }
+      await element.play()
+      if (own === generation && player.value === element) failure.value = ''
     } catch {
       if (own === generation && (current.value || online.value)) {
         failure.value = online.value
@@ -156,7 +170,7 @@ export const useAudioStore = defineStore('audio', () => {
 
   async function toggle() {
     if (!current.value && !online.value) return
-    if (player.value?.paused) await resume()
+    if (player.value?.error || player.value?.paused) await resume()
     else player.value?.pause()
   }
 

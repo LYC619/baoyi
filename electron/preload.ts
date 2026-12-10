@@ -65,6 +65,7 @@ const api: BaoyiApi = {
       categories:(submodule?: any)=>ipcRenderer.invoke('workspace:documents:categories',submodule),saveCategory:input=>ipcRenderer.invoke('workspace:documents:save-category',plain(input)),removeCategory:(id,target)=>ipcRenderer.invoke('workspace:documents:remove-category',id,target),
       analyzeImport:(token,path)=>ipcRenderer.invoke('workspace:documents:analyze-import',token,path),
       customGroups:(submodule?: any, categoryId?: any)=>ipcRenderer.invoke('workspace:documents:custom-groups',submodule, categoryId),saveCustomGroup:input=>ipcRenderer.invoke('workspace:documents:save-custom-group',plain(input)),removeCustomGroup:id=>ipcRenderer.invoke('workspace:documents:remove-custom-group',id),
+      addGroupMembers:(id,items)=>ipcRenderer.invoke('workspace:documents:add-group-members',id,plain(items)),
       moveToSubmodule:(id: string, targetSubmodule: any, targetCategoryId?: string)=>ipcRenderer.invoke('workspace:documents:move-to-submodule',id,targetSubmodule,targetCategoryId),
       list:(options?: any)=>ipcRenderer.invoke('workspace:documents:list',plain(options)),get:id=>ipcRenderer.invoke('workspace:documents:get',id),
       update:(id,patch)=>ipcRenderer.invoke('workspace:documents:update',id,plain(patch)),remove:id=>ipcRenderer.invoke('workspace:documents:remove',id),
@@ -127,7 +128,7 @@ const api: BaoyiApi = {
     onChanged:callback=>subscribe('project:changed',callback)
   },
   comic: {
-    defaults:()=>ipcRenderer.invoke('comic:defaults'),browse:(query,proxy)=>ipcRenderer.invoke('comic:browse',plain(query),plain(proxy)),cover:(id,proxy)=>ipcRenderer.invoke('comic:cover',id,plain(proxy)),cancelBrowse:()=>ipcRenderer.invoke('comic:cancel-browse'),
+    defaults:()=>ipcRenderer.invoke('comic:defaults'),saveDefaults:proxy=>ipcRenderer.invoke('comic:save-defaults',plain(proxy)),browse:(query,proxy)=>ipcRenderer.invoke('comic:browse',plain(query),plain(proxy)),cover:(id,proxy)=>ipcRenderer.invoke('comic:cover',id,plain(proxy)),cancelBrowse:()=>ipcRenderer.invoke('comic:cancel-browse'),
     logs:id=>ipcRenderer.invoke('comic:logs',id),
     preview:(input,proxy)=>ipcRenderer.invoke('comic:preview',input,plain(proxy)),
     cancelPreview:()=>ipcRenderer.invoke('comic:cancel-preview'),
@@ -299,6 +300,12 @@ const api: BaoyiApi = {
   music: {search:(source,query,page)=>ipcRenderer.invoke('music:search',source,query,page),preview:key=>ipcRenderer.invoke('music:preview',key),directory:()=>ipcRenderer.invoke('music:directory'),pickDirectory:()=>ipcRenderer.invoke('music:pick-directory'),download:key=>ipcRenderer.invoke('music:download',key),jobs:()=>ipcRenderer.invoke('music:jobs'),cancel:id=>ipcRenderer.invoke('music:cancel',id),retry:id=>ipcRenderer.invoke('music:retry',id),onChanged:cb=>subscribe('music:changed',cb)},
   video: {
     preview:{frames:(token,retry)=>ipcRenderer.invoke('video-preview:frames',token,retry),releaseFrames:id=>ipcRenderer.invoke('video-preview:release-frames',id),onFrames:callback=>subscribe('video-preview:frames',callback),frameCache:()=>ipcRenderer.invoke('video-preview:frame-cache'),clearFrames:()=>ipcRenderer.invoke('video-preview:clear-frames'),onClosed:callback=>subscribe('video-preview:closed',callback),choices:(id,episodeId)=>ipcRenderer.invoke('video-preview:choices',id,episodeId),open:(id,key)=>ipcRenderer.invoke('video-preview:open',id,key),release:token=>ipcRenderer.invoke('video-preview:release',token),external:(token,custom)=>ipcRenderer.invoke('video-preview:external',token,custom),pickPlayer:()=>ipcRenderer.invoke('video-preview:pick-player'),copyPath:token=>ipcRenderer.invoke('video-preview:copy',token),reveal:token=>ipcRenderer.invoke('video-preview:reveal',token)},
+    lanWatch: {
+      status: () => ipcRenderer.invoke('video:lan-watch:status'),
+      start: (options) => ipcRenderer.invoke('video:lan-watch:start', options && plain(options)),
+      configure: (options) => ipcRenderer.invoke('video:lan-watch:configure', plain(options)),
+      stop: () => ipcRenderer.invoke('video:lan-watch:stop')
+    },
     taxonomy: hentai => ipcRenderer.invoke('video:taxonomy', hentai),
     editTaxonomy: edit => ipcRenderer.invoke('video:edit-taxonomy', plain(edit)),
     list: (query: VideoQuery = {}) => ipcRenderer.invoke('video:list', plain(query)),
@@ -446,7 +453,9 @@ const api: BaoyiApi = {
     getAll: () => ipcRenderer.invoke('settings:get'),
     patch: (patch: Partial<AppSettings>) => ipcRenderer.invoke('settings:patch', plain(patch)),
     proxyStatus: (url?: string) => ipcRenderer.invoke('settings:proxy-status', url),
-    hanimeVerify: (url?: string) => ipcRenderer.invoke('settings:hanime-verify', url)
+    imageProxyStatus: (url?: string) => ipcRenderer.invoke('settings:image-proxy-status', url),
+    hanimeVerify: (url?: string) => ipcRenderer.invoke('settings:hanime-verify', url),
+    refreshBuiltinPool: (scope?: 'all' | 'cloudflare' | 'jm') => ipcRenderer.invoke('settings:refresh-builtin-pool', scope)
   },
   scan: {
     pickDirectory: () => ipcRenderer.invoke('scan:pick-dir'),

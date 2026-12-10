@@ -59,6 +59,8 @@ const runSearch = latestOnly((q: string, kind: string) =>
 
 async function refreshResults(): Promise<void> {
   loading.value = true
+  results.value = []
+  activeIndex.value = 0
   searchError.value = ''
   try {
     const items = await runSearch(query.value.trim(), kindFilter.value)
@@ -67,15 +69,15 @@ async function refreshResults(): Promise<void> {
     activeIndex.value = 0
   } catch (err) {
     searchError.value = errorMessage(err)
-  } finally {
-    loading.value = false
   }
+  // 过期查询已在上方返回，不能提前结束后一次查询的等待状态。
+  loading.value = false
 }
 
 watch([query, kindFilter], () => {
   if (!open.value) return
   void refreshResults()
-})
+}, { flush: 'sync' })
 
 watch(open, async (isOpen) => {
   const el = dialogEl.value
@@ -132,7 +134,7 @@ function targetRoute(item: ArchiveSource) {
 }
 
 async function selectItem(item: ArchiveSource | undefined): Promise<void> {
-  if (!item) return
+  if (!item || loading.value) return
   closeGlobalSearch()
   await router.push(targetRoute(item))
 }
@@ -240,7 +242,8 @@ onMounted(() => {
 
     <p v-if="searchError" class="gs-error" role="alert">{{ searchError }}</p>
 
-    <div class="gs-list" role="listbox" :aria-label="query.trim() ? $t('搜索结果') : $t('最近更新')">
+    <p v-if="loading" class="gs-empty" role="status">{{ $t('正在搜索…') }}</p>
+    <div class="gs-list" role="listbox" :aria-busy="loading" :aria-label="query.trim() ? $t('搜索结果') : $t('最近更新')">
       <div v-if="!query.trim() && results.length" class="gs-section-label">{{ $t("最近更新与浏览") }}</div>
       <button
         v-for="(item, idx) in results"
@@ -264,7 +267,7 @@ onMounted(() => {
         <CornerDownLeft v-if="idx === activeIndex" :size="14" class="gs-enter" />
         <ArrowUpRight v-else :size="14" class="gs-enter gs-enter--dim" />
       </button>
-      <p v-if="!loading && !results.length" class="gs-empty">{{ emptyText }}</p>
+      <p v-if="!loading && !searchError && !results.length" class="gs-empty">{{ emptyText }}</p>
     </div>
   </dialog>
 </template>

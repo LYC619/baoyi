@@ -11,7 +11,7 @@ import { transferHanimeMedia } from '../services/hanime/hanime-download.ts'
 import { videoTransferOptions } from '../kinds/video/download/options.ts'
 import { transferVideo } from '../kinds/video/download/transfer.ts'
 import { fetchHanimeResource } from '../kinds/video/hentai/hanime.ts'
-import { isHanimeHost } from '../services/hanime/hanime-network-rules.ts'
+import { HANIME_BROWSER_UA, isHanimeHost, isHanimeMediaCdnHost } from '../services/hanime/hanime-network-rules.ts'
 import { atomicWrite } from '../kinds/video/bundle.ts'
 import { getVideoWorkLibrary, relocateVideoAsset, setDefaultVideoAsset } from '../kinds/video/library.ts'
 import { syncVideoWorkFiles } from '../kinds/video/local-sync.ts'
@@ -32,7 +32,7 @@ import {libraryRestoreInProgress} from './library-backup.ts'
 import { optBool, optRecord, optStringArray, reqId, reqRecord, reqString } from './validate.ts'
 
 /** 装成一个普通 Chrome。图床常带 Cloudflare 防盗链：缺 UA / Referer 直接 403。 */
-const POSTER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+const POSTER_UA = HANIME_BROWSER_UA
 /** JAVDB 的图床只认 javdb 系 Referer；其他图床按调用方给的来源页 origin 兜。 */
 function posterRequestHeaders(target: URL, referer?: string): Record<string, string> {
   const headers: Record<string, string> = { 'User-Agent': POSTER_UA }
@@ -76,7 +76,10 @@ export function registerVideoWorkflowIpc(getWindow: () => BrowserWindow | null, 
       if (!['http:', 'https:'].includes(target.protocol) || target.username || target.password) throw new Error('封面地址无效')
       const timeout = AbortSignal.timeout(20000)
       const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout
-      const response = isHanimeHost(target.hostname) ? await fetchHanimeResource(url, { signal: requestSignal }) : await onlineFetch(url, { signal: requestSignal, headers: posterRequestHeaders(target, referer) })
+      const headers = posterRequestHeaders(target, referer || (isHanimeMediaCdnHost(target.hostname) ? 'https://hanime1.me/' : undefined))
+      const response = (isHanimeHost(target.hostname) || isHanimeMediaCdnHost(target.hostname))
+        ? await fetchHanimeResource(url, { signal: requestSignal, headers })
+        : await onlineFetch(url, { signal: requestSignal, headers })
       if (!response.ok || !response.body) throw new Error('封面请求失败：HTTP ' + response.status)
       const chunks: Uint8Array[] = []; let size = 0
       const reader = response.body.getReader()

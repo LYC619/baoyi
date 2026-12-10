@@ -153,21 +153,31 @@ export class DocumentLibrary {
     }))
   }
 
-  saveCustomGroup(input: { id?: string; submodule: DocumentSubmodule; categoryId?: string; name: string; sortOrder?: number }): DocumentCustomGroup {
+  saveCustomGroup(input: { id?: string; submodule: DocumentSubmodule; categoryId?: string; name: string; sortOrder?: number; itemIds?: string[] }): DocumentCustomGroup {
     const id = input.id || randomUUID(),
       submodule = input.submodule,
-      categoryId = input.categoryId || (submodule === 'archive' ? 'archive_other' : 'novel'),
+      categoryId = input.categoryId || undefined,
       name = v.name(input.name),
       order = input.sortOrder !== undefined ? v.number(input.sortOrder, '分组排序', 0, 10000) : 0,
       now = Date.now()
     if (!['archive', 'reading'].includes(submodule)) throw new Error('分组子模块无效')
-    if (this.customGroups(submodule, categoryId).some(g => g.id !== id && g.name === name)) {
+    if (categoryId && this.category(categoryId).submodule !== submodule) throw new Error('所选分类不属于目标子模块')
+    if (this.customGroups(submodule, categoryId).some(g => g.categoryId === categoryId && g.id !== id && g.name === name)) {
       throw new Error(`该分类下已存在“${name}”分组`)
     }
-    this.db.prepare(
+    return v.transaction(this.db, () => {
+      this.db.prepare(
       'INSERT INTO document_custom_groups(id,submodule,category_id,name,sort_order,created_at,updated_at) VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET submodule=excluded.submodule,category_id=excluded.category_id,name=excluded.name,sort_order=excluded.sort_order,updated_at=excluded.updated_at',
-    ).run(id, submodule, categoryId, name, order, now, now)
-    return this.customGroups().find(g => g.id === id)!
+      ).run(id, submodule, categoryId ?? null, name, order, now, now)
+      if (input.itemIds?.length) this.addGroupMembers(id, input.itemIds)
+      return this.customGroups().find(g => g.id === id)!
+    })
+  }
+
+  addGroupMembers(groupId: string, itemIds: string[]): void {
+    v.transaction(this.db, () => {
+      for (const id of new Set(itemIds)) this.update(id, { customGroupId: groupId })
+    })
   }
 
   removeCustomGroup(id: string): void {
@@ -281,6 +291,19 @@ export class DocumentLibrary {
   async register(file: string, categoryId?: string, allowOther = false, submodule?: DocumentSubmodule | null, customGroupId?: string): Promise<DocumentItem> {
     file = path.resolve(file)
     const { format, size } = await this.inspect(file, allowOther)
+    let catId = categoryId
+    if (!catId || catId === 'other') {
+      catId = submodule === 'archive' ? 'archive_other' : 'reading_other'
+    }
+    const cat = this.category(catId)
+    const finalSubmodule: DocumentSubmodule = submodule || cat.submodule
+    if (cat.submodule !== finalSubmodule) throw new Error('所选分类不属于目标子模块')
+    if (customGroupId) {
+      const g = this.customGroups().find(x => x.id === customGroupId)
+      if (!g || g.submodule !== finalSubmodule || (g.categoryId && g.categoryId !== cat.id)) {
+        throw new Error('自定义分组不存在或不属于该分类')
+      }
+    }
     const releaseInactivePath = (resourceId: string) => {
       const rec = this.db.prepare("SELECT state, payload FROM document_recycle WHERE resource_id=? AND state!='restored' LIMIT 1").get(resourceId) as { state: string; payload: string } | undefined
       if (!rec) return false
@@ -303,21 +326,6 @@ export class DocumentLibrary {
     if (old) {
       if (old.kind !== 'document') throw new Error('文件已在其他资源库登记，请直接关联已有资源')
       if (!releaseInactivePath(old.id)) return this.require(old.id)
-    }
-    let catId = categoryId
-    if (!catId) {
-      catId = submodule === 'archive' ? 'archive_other' : 'reading_other'
-    } else if (catId === 'other') {
-      catId = submodule === 'archive' ? 'archive_other' : 'reading_other'
-    }
-    const cat = this.category(catId)
-    const finalSubmodule: DocumentSubmodule = submodule || cat.submodule
-    if (finalSubmodule && cat.submodule !== finalSubmodule) throw new Error('所选分类不属于目标子模块')
-    if (customGroupId) {
-      const g = this.customGroups().find(x => x.id === customGroupId)
-      if (!g || g.submodule !== finalSubmodule) {
-        customGroupId = undefined
-      }
     }
     const id = randomUUID(), now = Date.now(), title = path.basename(file, path.extname(file))
     return v.transaction(this.db, () => {

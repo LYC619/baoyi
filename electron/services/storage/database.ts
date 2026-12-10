@@ -86,13 +86,13 @@ export function saveBackupRoot(): string {
 }
 
 // Chromium needs these two non-secret options before the OS key vault is ready.
-export function readStartupNetworkSettings(): { hanime_builtin_hosts?: boolean; hanime_hosts_active_ip?: string } {
+export function readStartupNetworkSettings(): { hanime_builtin_hosts?: boolean; image_builtin_hosts?: boolean; hanime_hosts_active_ip?: string; builtin_cloudflare_ips?: string[]; builtin_custom_ips?: string } {
   const file = path.join(app.getPath('userData'), 'baoyi.db')
   if (!fs.existsSync(file)) return {}
   const probe = new Database(file, { readonly: true, fileMustExist: true })
   try {
     if (!probe.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='settings'").get()) return {}
-    const rows = probe.prepare("SELECT key,value FROM settings WHERE key IN ('hanime_builtin_hosts','hanime_hosts_active_ip')").all() as {key:string;value:string}[]
+    const rows = probe.prepare("SELECT key,value FROM settings WHERE key IN ('hanime_builtin_hosts','image_builtin_hosts','hanime_hosts_active_ip','builtin_cloudflare_ips','builtin_custom_ips')").all() as {key:string;value:string}[]
     return Object.fromEntries(rows.map(({key,value}) => [key,JSON.parse(value)]))
   } finally { probe.close() }
 }

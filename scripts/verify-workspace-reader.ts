@@ -68,3 +68,59 @@ test('reader keeps the current route until an annotation write finishes', async 
     assert.notEqual(await f.guards[0](), false)
   } finally { f.dispose() }
 })
+
+test('encoding reload refreshes the current chapter with its offset and clamps to the new index', async () => {
+  const index = (encoding = 'utf-8') => ({ encoding, isChunked: false, chapters: [{ title: 'One' }, { title: 'Two' }] })
+  const f = fixture({ textIndex: async (_id: string, encoding?: string) => index(encoding) })
+  const jumps: any[] = []
+  try {
+    await settle()
+    f.state.canvas.value = { jump: async (location: unknown) => { jumps.push(location) } }
+    f.state.position.value = { page: 3, offset: 0.45 }
+    f.state.readerSettings.value.encoding = 'gb18030'
+    await f.state.reloadEncoding()
+    assert.equal(f.state.novelIndex.value.encoding, 'gb18030')
+    assert.equal(jumps[0].page, 2); assert.equal(jumps[0].offset, 0.45)
+    f.state.position.value = { page: 2, offset: 0.45 }
+    f.state.readerSettings.value.encoding = 'utf-8'
+    await f.state.reloadEncoding()
+    assert.equal(f.state.novelIndex.value.encoding, 'utf-8')
+    assert.equal(jumps[1].page, 2); assert.equal(jumps[1].offset, 0.45)
+  } finally { f.dispose() }
+})
+
+test('failed TXT chapter retains text, chapter, scroll and highlights; retry does not skip, stale failure is ignored', async () => {
+  const scope = Vue.effectScope(), events: any[][] = [], requests: any[] = []
+  let read = async (_id: string, offset: number) => ({ text: `chapter ${offset}` })
+  const load = createRendererLoader({
+    vue: { ...Vue, onMounted() {}, onBeforeUnmount() {} },
+    '@/utils/pdf-document': {}, marked: { marked: {} }, dompurify: {},
+    '@/utils/workspace-api': { workspace: { documents: { textSlice: (...args: [string, number]) => { requests.push(args); return read(...args) } } } },
+  })
+  const state = scope.run(() => load('src/components/workspace/DocumentCanvas.vue').default.setup({
+    documentId: 'novel', content: { format: 'txt', text: '' }, initial: { page: 1, offset: 0 }, toc: true, annotations: [],
+    novelIndex: { encoding: 'utf-8', chapters: [0, 1, 2].map(n => ({ title: `chapter ${n}`, byteOffset: n, byteLength: 1 })) },
+  }, { expose() {}, emit: (...args: any[]) => events.push(args) }))
+  try {
+    state.viewport.value = { scrollTop: 0, scrollHeight: 2000, clientHeight: 500 }
+    await state.loadChapter(0, 0.4)
+    state.highlights.value = [{ id: 'kept' }]
+    const savedEvents = events.length
+    read = async () => { throw new Error('file offline') }
+    await state.loadChapter(1)
+    assert.equal(state.activeChapter.value, 0); assert.equal(state.currentChapterText.value, 'chapter 0')
+    assert.equal(state.viewport.value.scrollTop, 600); assert.equal(state.position().page, 1)
+    assert.equal(state.highlights.value[0].id, 'kept'); assert.equal(events.length, savedEvents)
+    assert.match(state.error.value, /file offline/)
+    read = async (_id, offset) => ({ text: `chapter ${offset}` })
+    state.nextChapter(); await settle()
+    assert.equal(requests.at(-1)[1], 1); assert.equal(state.activeChapter.value, 1)
+    assert.equal(state.currentChapterText.value, 'chapter 1'); assert.equal(state.error.value, '')
+    let reject!: (cause: Error) => void
+    read = (_id, offset) => offset === 0 ? new Promise((_resolve, fail) => { reject = fail }) : Promise.resolve({ text: `chapter ${offset}` })
+    const slow = state.loadChapter(0)
+    await state.loadChapter(2)
+    reject(new Error('late offline')); await slow
+    assert.equal(state.activeChapter.value, 2); assert.equal(state.error.value, '')
+  } finally { scope.stop() }
+})

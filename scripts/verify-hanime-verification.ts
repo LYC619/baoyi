@@ -12,7 +12,9 @@ import { runInNewContext } from 'node:vm'
 import ts from 'typescript'
 import { parse } from 'node-html-parser'
 import * as hanime from '../electron/kinds/video/hentai/hanime.ts'
+import * as language from '../electron/services/system/language.ts'
 import * as proxyRules from '../electron/services/network/proxy-rules.ts'
+import * as chromiumDownloadFetch from '../electron/services/network/chromium-download-fetch.ts'
 import * as networkRules from '../electron/services/hanime/hanime-network-rules.ts'
 import * as hanimeDirect from '../electron/services/hanime/hanime-direct.ts'
 import * as downloadLimiter from '../electron/kinds/video/download/limiter.ts'
@@ -152,7 +154,7 @@ const compiled = ts.transpileModule(source, { compilerOptions: { module: ts.Modu
 async function harness(onLoad: FakeWindow['onLoad'] = (win, url) => {
   win.webContents.navigate(url, CHALLENGE)
   return Promise.resolve()
-}) {
+}, network: { fetch?: typeof globalThis.fetch; fetchViaAddress?: typeof hanimeDirect.fetchViaAddress; proxy?: string } = {}) {
   const clock = new Clock()
   const windows: FakeWindow[] = []
   const partitions: string[] = []
@@ -161,7 +163,9 @@ async function harness(onLoad: FakeWindow['onLoad'] = (win, url) => {
   const isolatedSession = {
     setProxy: async () => {},
     closeAllConnections:async()=>{closedConnections++},clearHostResolverCache:async()=>{clearedDns++},
-    fetch: (...args: unknown[]) => { fetchCalls.push(args); return Promise.resolve(new Response('fixture')) }
+    resolveProxy: async () => network.proxy ? 'PROXY 127.0.0.1:7890' : 'DIRECT',
+    cookies: { get: async () => [] },
+    fetch: (...args: Parameters<typeof globalThis.fetch>) => { fetchCalls.push(args); return network.fetch ? network.fetch(...args) : Promise.resolve(new Response('fixture')) }
   }
   let handler!: (url: string) => Promise<string | null>
   let injectedFetch!: typeof globalThis.fetch
@@ -176,24 +180,26 @@ async function harness(onLoad: FakeWindow['onLoad'] = (win, url) => {
   const exports = {} as typeof import('../electron/services/network/proxy.ts')
   const dependencies: Record<string, unknown> = {
     electron,
+    '../system/language.ts': language,
     '../../kinds/video/hentai/hanime.ts': {
       ...hanime,
       setHanimeChallengeHandler: (value: typeof handler) => { handler = value },
       setHanimeFetch: (value: typeof injectedFetch) => { injectedFetch = value }
     },
     './proxy-rules.ts': proxyRules,
+    './chromium-download-fetch.ts': chromiumDownloadFetch,
     '../hanime/hanime-network-rules.ts': networkRules,
-    '../hanime/hanime-direct.ts': hanimeDirect,
+    '../hanime/hanime-direct.ts': { ...hanimeDirect, ...(network.fetchViaAddress ? { fetchViaAddress: network.fetchViaAddress } : {}) },
     '../../kinds/video/download/limiter.ts': downloadLimiter
   }
   runInNewContext(compiled, {
-    exports, URL, console,
+    exports, URL, console, AbortController, AbortSignal, Headers,
     Date: class extends Date { static now() { return clock.now } },
     setTimeout: clock.setTimeout,
     clearTimeout: clock.clearTimeout,
     require: (id: string) => { assert.ok(id in dependencies, 'Unexpected dependency: ' + id); return dependencies[id] }
   }, { filename: 'electron/services/network/proxy.ts' })
-  await exports.applyProxy('')
+  await exports.applyProxy(network.proxy ?? '')
   return { clock, windows, open: handler, verify: exports.openHanimeVerification, partitions, isolatedSession, fetchCalls, fetch: injectedFetch,
     recover:exports.recoverHanimeConnections,connectionCounts:()=>({closedConnections,clearedDns}) }
 }
@@ -445,6 +451,45 @@ test('network recovery waits for page bodies and does not disrupt verification',
   assert.equal(await h.recover(),false,'verification cookies and sockets must be left alone')
   h.windows[0].close();await verification
   assert.deepEqual(h.connectionCounts(),{closedConnections:1,clearedDns:1})
+})
+test('a stalled startup address reaches a healthy fallback within the page timeout', async () => {
+  let fallbackCalls = 0
+  const h = await harness(undefined, {
+    fetch: (_input, init) => new Promise((_resolve, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true })),
+    fetchViaAddress: async () => { fallbackCalls++; return new Response(GOOD) }
+  })
+  const caller = new AbortController()
+  h.clock.setTimeout(() => caller.abort(new Error('page timeout')), 15_000)
+  const result = track(h.fetch(URL_A, { signal: caller.signal }))
+  await h.clock.tick(15_000)
+  assert.equal(result.error, undefined, 'primary retries must leave time for a healthy fallback')
+  assert.equal(await result.value?.text(), GOOD)
+  assert.equal(fallbackCalls, 1)
+  assert.equal(h.fetchCalls.length, 1)
+})
+
+test('caller cancellation does not start a fallback', async () => {
+  let fallbackCalls = 0
+  const h = await harness(undefined, {
+    fetch: (_input, init) => new Promise((_resolve, reject) => init!.signal!.addEventListener('abort', () => reject(init!.signal!.reason), { once: true })),
+    fetchViaAddress: async () => { fallbackCalls++; return new Response(GOOD) }
+  })
+  const caller = new AbortController(), reason = new Error('user stopped')
+  const result = track(h.fetch(URL_A, { signal: caller.signal }))
+  await h.clock.tick(2000); caller.abort(reason); await flush()
+  assert.equal(result.error, reason); assert.equal(fallbackCalls, 0)
+  assert.equal(h.clock.timers.size, 0)
+})
+
+test('an explicit proxy failure never bypasses the proxy through the direct pool', async () => {
+  let fallbackCalls = 0
+  const h = await harness(undefined, {
+    proxy: 'http://127.0.0.1:7890',
+    fetch: async () => { throw new Error('ECONNRESET') },
+    fetchViaAddress: async () => { fallbackCalls++; return new Response(GOOD) }
+  })
+  await assert.rejects(h.fetch(URL_A), /ECONNRESET/)
+  assert.equal(fallbackCalls, 0); assert.equal(h.fetchCalls.length, 2)
 })
 let failed = 0
 for (const [name, run] of tests) {

@@ -20,7 +20,7 @@ function outside(event: PointerEvent) {
 }
 function action(event: MouseEvent) {
   const button = (event.target as HTMLElement).closest('button')
-  if (button && !button.disabled) close()
+  if (button && !button.disabled && !button.hasAttribute('aria-pressed') && !button.hasAttribute('data-keep-open')) close()
 }
 function key(event: KeyboardEvent) {
   if (open.value && event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); close() }

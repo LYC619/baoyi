@@ -5,6 +5,135 @@ import * as Vue from 'vue'
 import {createRendererLoader} from './helpers/renderer-harness.ts'
 
 const tick=async()=>{await new Promise(setImmediate);await Vue.nextTick()}
+
+test('software usage cache follows the selected launcher and ignores failed launches', async () => {
+  let result: boolean | Error = true
+  const calls: Array<[string, string | undefined]> = [], errors: string[] = []
+  const load = createRendererLoader({
+    vue: Vue,
+    pinia: { defineStore: (_id: string, setup: () => unknown) => setup },
+    './settings': { useSettingsStore: () => ({ settings: { unused_days: 60 } }) },
+    '@/composables/useToast': { useToast: () => ({ error: (message: string) => errors.push(message) }) },
+  }, { window: { baoyi: { software: {
+    launch: async (id: string, launcherPath?: string) => {
+      calls.push([id, launcherPath])
+      if (result instanceof Error) throw result
+      return result
+    },
+    counts: async () => ({}),
+  } } } })
+  const store = load('src/stores/software.ts').useSoftwareStore()
+  store.items.value = [{ id: 'mixed', exe_path: 'C:/fixture/main.exe', use_count: 4, last_used_at: 123 }]
+  const item = store.items.value[0]
+  const usage = () => [item.use_count, item.last_used_at]
+  assert.equal(await store.launch('mixed', 'C:/fixture/mobile.APK'), true)
+  assert.deepEqual(usage(), [4, 123])
+  assert.equal(await store.launch('mixed'), true)
+  assert.equal(item.use_count, 5); assert.ok(item.last_used_at > 123)
+  item.exe_path = 'C:/fixture/mobile.apk'
+  const beforeMobile = usage()
+  await store.launch('mixed'); assert.deepEqual(usage(), beforeMobile)
+  await store.launch('mixed', 'C:/fixture/desktop.exe'); assert.equal(item.use_count, 6)
+  const beforeFailure = usage()
+  result = false
+  assert.equal(await store.launch('mixed', 'C:/fixture/desktop.exe'), false)
+  assert.deepEqual(usage(), beforeFailure)
+  result = new Error('permission denied')
+  await assert.rejects(store.launch('mixed', 'C:/fixture/desktop.exe'), /permission denied/)
+  assert.deepEqual(usage(), beforeFailure)
+  assert.deepEqual(calls.slice(0, 2), [['mixed', 'C:/fixture/mobile.APK'], ['mixed', undefined]])
+  await tick(); assert.deepEqual(errors, [])
+})
+
+function editableFixture(initial = 'old') {
+  const requests: Array<{ text: string; resolve: (value: string | null) => void; reject: (reason: Error) => void }> = []
+  const errors: string[] = [], unmount: Array<() => unknown> = []
+  const props = Vue.reactive({ modelValue: initial, save: (text: string) => new Promise<string | null>((resolve, reject) => requests.push({ text, resolve, reject })) })
+  const f = setup('src/components/ui/EditableField.vue', {}, {
+    vue: { ...Vue, onBeforeUnmount: (fn: () => unknown) => unmount.push(fn) },
+    '@/composables/useToast': { useToast: () => ({ error: (message: string) => errors.push(message) }) },
+  }, {}, props)
+  return { ...f, props, requests, errors, unmount,
+    input: (value: string) => f.state.input({ target: { value } }),
+    async accept(index: number, value: string | null) {
+      if (value !== null) props.modelValue = value
+      requests[index].resolve(value)
+      await tick()
+    },
+  }
+}
+
+for (const blurBeforeResponse of [false, true]) test(`editable field preserves an edit back to the original value (${blurBeforeResponse})`, async () => {
+  const f = editableFixture()
+  try {
+    f.input('submitted'); const first = f.state.commit()
+    f.input('old')
+    const second = blurBeforeResponse ? f.state.commit() : null
+    await f.accept(0, 'submitted'); await first
+    assert.equal(f.state.draft.value, 'old')
+    const saving = second || f.state.commit()
+    assert.equal(f.requests[1].text, 'old', 'returning to the old model value must still be submitted after a pending save')
+    await f.accept(1, 'old'); await saving
+    assert.equal(f.state.draft.value, 'old'); assert.equal(f.state.dirty.value, false)
+  } finally { f.dispose() }
+})
+
+test('editable field accepts normalization even without a model value change and does not repeat an acknowledged save', async () => {
+  const f = editableFixture('a')
+  try {
+    f.input(' a '); const first = f.state.commit()
+    await f.accept(0, 'a'); await first
+    assert.equal(f.state.draft.value, 'a'); assert.equal(f.state.dirty.value, false)
+    await f.state.commit(); assert.equal(f.requests.length, 1)
+    f.input('a, b'); const next = f.state.commit()
+    await f.accept(1, 'a、b'); await next
+    assert.equal(f.state.draft.value, 'a、b'); assert.equal(f.state.dirty.value, false)
+  } finally { f.dispose() }
+})
+
+test('editable field associates normalization with its own submission and retains later input', async () => {
+  const f = editableFixture()
+  try {
+    f.input(' a '); const first = f.state.commit()
+    f.input(' b '); const second = f.state.commit()
+    await f.accept(0, 'a'); await first
+    assert.equal(f.state.draft.value, ' b ')
+    f.input('old')
+    await f.accept(1, 'b'); await second
+    assert.equal(f.state.draft.value, 'old')
+    assert.equal(f.state.dirty.value, true)
+  } finally { f.dispose() }
+})
+
+test('editable field keeps failed drafts retryable and flushes a new draft on unmount only once', async () => {
+  const f = editableFixture()
+  try {
+    f.input('new'); const failed = f.state.commit()
+    await f.accept(0, null); await failed
+    assert.equal(f.state.draft.value, 'new'); assert.equal(f.state.dirty.value, true)
+    const retry = f.state.commit()
+    await f.accept(1, 'new'); await retry
+    f.input('latest'); const flushing = f.unmount[0]()
+    f.unmount[0](); assert.equal(f.requests.length, 3, 'a pending identical submission must not be duplicated')
+    await f.accept(2, 'latest'); await flushing
+    assert.equal(f.state.dirty.value, false)
+  } finally { f.dispose() }
+})
+
+test('video text save closure keeps the original episode when the selection changes', async () => {
+  const calls: any[] = []
+  const props = Vue.reactive({ selectedEpisode: { id: 'first' }, saveEpisode: async (id: string, patch: object) => { calls.push({ id, patch }); return { notes: 'saved', tags: ['a', 'b'] } } })
+  const f = setup('src/components/video/VideoEpisodeReadingPanel.vue', {}, {}, {}, props)
+  try {
+    const saveFirst = f.state.episodeTextSaver(props.selectedEpisode.id, 'notes')
+    props.selectedEpisode = { id: 'second' }
+    const saveTags = f.state.episodeTagsSaver('second')
+    assert.equal(await saveFirst('draft'), 'saved')
+    assert.equal(await saveTags('a, b'), 'a、b')
+    assert.equal(calls[0].id, 'first'); assert.equal(calls[1].id, 'second')
+  } finally { f.dispose() }
+})
+
 function setup(file:string,api:any,mocks:Record<string,unknown>={},globals:Record<string,unknown>={},props:any={}){
   const mounted:Array<()=>unknown>=[],scope=Vue.effectScope()
   const load=createRendererLoader({vue:{...Vue,onMounted:(fn:()=>unknown)=>mounted.push(fn),onBeforeUnmount:()=>{},onUnmounted:()=>{}},'lucide-vue-next':{},'vue-router':{useRouter:()=>({push:()=>{}})},...mocks},{window:{baoyi:api},document:{activeElement:null,documentElement:{lang:''},title:''},...globals})
@@ -76,13 +205,13 @@ test('交接重新整理失败不重用旧令牌，也不保留旧结果为新�
     assert.equal(f.generated.length,1);assert.equal(s.result.value,null);assert.equal(s.preview.value,null);assert.match(s.error.value,/范围读取失败/);assert.equal(s.loading.value,false)
   }finally{f.dispose()}
 })
-test('视频多版本默认首个、记忆版本优先、空列表提示；离开释放会话',async()=>{
+test('视频多版本默认首个、记忆版本优先、空列表不显示悬停浮窗；离开释放会话',async()=>{
   let assets=[{key:'1080p',episodeId:'e'},{key:'4k',episodeId:'e'}],remembered='',opened:string[]=[],started:string[]=[],released:string[]=[]
   const f=setup('src/components/video/VideoCard.vue',{video:{preview:{onClosed:()=>()=>{},choices:async()=>({assets}),open:async(_id:string,key:string)=>{opened.push(key);return {token:key,asset:assets.find(a=>a.key===key)}},release:async(token:string)=>{released.push(token)}}}},
     {'@/composables/useVideoPreview':{useVideoPreview:()=>({}),recentVideoAsset:()=>remembered},'@/composables/useVideoFrames':{useVideoFrames:()=>({state:Vue.ref(null),stop:()=>{},start:async(token:string)=>{started.push(token)}}),claimVideoHover:()=>{},releaseVideoHover:()=>{}},'@/stores/video':{WATCH_STATUS_LABEL:{}}},
     {setTimeout,clearTimeout,cancelAnimationFrame:()=>{}},{item:{id:'v',name:'合成视频',media_kind:'video'},selectable:false})
   try{await f.state.startFrames();assert.deepEqual(opened,['1080p']);assert.deepEqual(started,['1080p']);f.state.stopFrames();assert.deepEqual(released,['1080p'])
-    remembered='4k';await f.state.startFrames();assert.equal(opened.at(-1),'4k');f.state.stopFrames();assets=[];await f.state.startFrames();assert.match(f.state.frameMessage.value,/没有可用/);assert.equal(opened.length,2)
+    remembered='4k';await f.state.startFrames();assert.equal(opened.at(-1),'4k');f.state.stopFrames();assets=[];await f.state.startFrames();assert.equal(f.state.frameActive.value,false);assert.equal(f.state.frameMessage.value,'');assert.equal(opened.length,2)
   }finally{f.state.stopFrames();f.dispose()}
 })
 

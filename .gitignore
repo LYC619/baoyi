@@ -30,3 +30,6 @@ reference/
 # Python 验证与打包生成的字节码缓存
 __pycache__/
 *.py[cod]
+
+# 阅读档案预览服务的本机端口与进程状态，不属于协作历史
+/.user/_web/preview-state.json

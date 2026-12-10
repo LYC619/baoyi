@@ -39,20 +39,20 @@ export async function launchSoftware(id: string, launcherPath?: string): Promise
   }
 
   try {
-    const child = spawn(target, [], {
-      detached: true,
-      stdio: 'ignore',
-      cwd: path.dirname(target),
-      windowsHide: false
+    await new Promise<void>((resolve, reject) => {
+      const child = spawn(target, [], {
+        detached: true,
+        stdio: 'ignore',
+        cwd: path.dirname(target),
+        windowsHide: false
+      })
+      child.once('error', reject)
+      child.once('spawn', () => { child.unref(); resolve() })
     })
-    child.on('error', () => {
-      // 需要提权等场景 spawn 会失败，交给系统 shell 兜底
-      void shell.openPath(target)
-    })
-    child.unref()
   } catch {
+    // 需要提权等场景交给系统打开；兜底也失败时不记录使用。
     const err = await shell.openPath(target)
-    if (err) return false
+    if (err) throw new Error('无法启动软件，请检查运行权限或尝试直接打开程序')
   }
 
   recordLaunch(getDb(), id)

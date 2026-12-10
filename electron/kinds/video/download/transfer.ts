@@ -2,8 +2,9 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { bufferedWriter } from './buffered-writer.ts'
+import { HANIME_BROWSER_UA } from '../../../services/hanime/hanime-network-rules.ts'
 
-export const DOWNLOAD_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+export const DOWNLOAD_UA = HANIME_BROWSER_UA
 export interface TransferProgress {
   checkingCache?: boolean
   phase: 'downloading' | 'finalizing'
@@ -43,6 +44,7 @@ export interface TransferOptions {
   fetch: typeof globalThis.fetch
   onProgress?: (progress: TransferProgress) => void
   idleTimeoutMs?: number
+  recoverNetwork?: () => Promise<unknown>
   /** Filesystem boundary for offline failure injection. */
   io?: typeof fs
 }
@@ -51,10 +53,17 @@ export class DestinationExistsError extends Error {}
 
 /** Keep signed URLs / credentials out of user-facing errors and logs. */
 export function safeDownloadError(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error))
+  const cleaned = (error instanceof Error ? error.message : String(error))
     .replace(/https?:\/\/[^\s<>"']+/gi, '[链接已隐藏]')
     .replace(/\b(cookie|authorization)\s*[:=][^\r\n]*/gi, '$1=[已隐藏]')
-    .replace(/[\r\n]+/g, ' ').slice(0, 1000)
+    .replace(/[\r\n]+/g, ' ').trim().slice(0, 1000)
+  if (/^net::ERR_CONNECTION_(?:RESET|CLOSED|ABORTED)\b/i.test(cleaned)) return '视频服务器连接中断或节点波动，请点击重试或检查网络设置'
+  if (/^net::ERR_(?:CONNECTION_TIMED_OUT|TIMED_OUT)\b/i.test(cleaned)) return '连接视频服务器超时，请重试或检查网络设置'
+  if (/^net::ERR_(?:NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED)\b/i.test(cleaned)) return '无法解析视频服务器域名，请检查网络或 DNS 设置'
+  if (/^net::ERR_(?:PROXY_CONNECTION_FAILED|SOCKS_CONNECTION_\w+|TUNNEL_CONNECTION_FAILED)\b/i.test(cleaned)) return '无法连接所配置的代理服务器，请检查「设置 → 网络代理」后重试'
+  if (/^net::ERR_CONNECTION_REFUSED\b/i.test(cleaned)) return '视频服务器或本地代理拒绝连接，请检查网络与代理设置'
+  if (/^net::ERR_INTERNET_DISCONNECTED\b/i.test(cleaned)) return '当前网络已断开，请恢复网络连接后重试'
+  return cleaned
 }
 export function httpUrl(raw: string, base?: string): string {
   const url = new URL(raw, base)

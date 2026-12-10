@@ -109,6 +109,10 @@ function play(track: AudioTrack, scopeTracks = filteredTracks.value) {
 }
 
 function playAlbum(item: VideoItem) {
+  if (audio.current?.resource.id === item.id) {
+    audio.toggle()
+    return
+  }
   const own = ownTracks(item).filter(t => t.available !== false)
   if (!own.length) return
   // 专辑/合集按本辑曲目连播；单曲则将当前可见曲目一并载入播放清单，播完自然顺延下一首

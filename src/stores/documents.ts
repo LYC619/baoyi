@@ -63,6 +63,8 @@ export const useDocumentsStore = defineStore('documents', () => {
         const value = saved.memory?.[key]
         if (value && ['list', 'grid', 'insights'].includes(value.view) && ['none', 'category', 'source', 'custom', 'tag'].includes(value.groupBy)) memory[key] = { ...memory[key], ...value }
       }
+      memory.reading.groupBy = 'none'
+      memory.reading.collapsed = []
       if (saved.submodule === 'archive') submodule.value = 'archive'
     }
   } catch { /* 偏好缺失或无法解析时使用当前默认视图。 */ }
@@ -126,7 +128,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     sort.value = restored.sort
     view.value = restored.view
     customGroupId.value = restored.customGroupId
-    groupBy.value = restored.groupBy
+    groupBy.value = target === 'reading' ? 'none' : restored.groupBy
     cardSize.value = restored.cardSize
   }
   restoreMemory(submodule.value)
@@ -196,7 +198,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     await refresh()
   }
 
-  async function saveCustomGroup(input: { id?: string; submodule: DocumentSubmodule; categoryId?: string; name: string; sortOrder?: number }) {
+  async function saveCustomGroup(input: Parameters<typeof workspace.documents.saveCustomGroup>[0]) {
     const res = await workspace.documents.saveCustomGroup(input)
     await refresh()
     return res

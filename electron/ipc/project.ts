@@ -9,7 +9,7 @@ import { getSettings } from '../services/storage/settings-store.ts'
 import { assertLibraryIdle } from './library-backup.ts'
 import { HENTAI_CATEGORY } from '../kinds/video/taxonomy.ts'
 import { restoreWindowFocus } from '../services/system/window-focus.ts'
-import { ProjectLibrary } from '../kinds/project/library.ts'
+import { ProjectLibrary, isProjectLaunchTrusted, projectAvailability, projectLaunchTrustHash, recordProjectLaunchTrust } from '../kinds/project/library.ts'
 import { inspectProject, projectEntry, scanProjects } from '../kinds/project/scanner.ts'
 import { assertProjectIdle, projectOperation,projectLibraryBusy,observeProjectRuns,assertProjectRunsStopped } from '../kinds/project/activity.ts'
 import { ProjectLaunchProfiles,loopbackUrl } from '../kinds/project/launch-profiles.ts'
@@ -36,6 +36,20 @@ export function registerProjectIpc(getWindow:()=>BrowserWindow|null,ipc:Pick<Ipc
   const protectedPaths=()=>[app.getAppPath(),app.getPath('userData'),path.dirname(process.execPath)]
   let preview:{token:string;at:number;items:ProjectCandidate[]}|null=null, move:{token:string;plan:ProjectMovePlan}|null=null
   const changed=()=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('project:changed')}
+  projectAvailability.onChanged=changed
+  // P2-4：外部命令/EXE 入口首次（或入口被改动后）启动需本机确认；确认过的「路径+参数+工作目录」哈希存进 settings 内部键，不升 _schema
+  const confirmLaunch=async(p:string,args:unknown,cwd:unknown):Promise<boolean>=>{
+    const hash=projectLaunchTrustHash(p,args,cwd)
+    if(isProjectLaunchTrusted(getDb(),hash))return true
+    const cleanCwd=typeof cwd==='string'?cwd.trim():''
+    const detail=[p,...(Array.isArray(args)&&args.length?[String(args.join(' '))]:[]),...(cleanCwd?[`${tr("工作目录")}: ${cleanCwd}`]:[])].join('\n')
+    const options={type:'warning' as const,title:tr("运行外部程序"),message:tr("首次运行此程序（或入口已被修改），确认要启动吗？"),detail,buttons:[tr("取消"),tr("运行")],defaultId:0,cancelId:0}
+    const win=getWindow(),result=win&&!win.isDestroyed()?await dialog.showMessageBox(win,options):await dialog.showMessageBox(options)
+    restoreWindowFocus(win)
+    if(result.response!==1)return false
+    recordProjectLaunchTrust(getDb(),hash)
+    return true
+  }
   const pathsChanged=()=>{changed();const win=getWindow();if(win&&!win.isDestroyed()){win.webContents.send('image:changed');win.webContents.send('video:library-changed','')}}
   let agent:ReturnType<typeof createProjectAgent>|undefined,agentDb:ReturnType<typeof getDb>|undefined
   let automation:ProjectAutomation|undefined
@@ -221,12 +235,13 @@ export function registerProjectIpc(getWindow:()=>BrowserWindow|null,ipc:Pick<Ipc
       if(entry.type==='obsidian')await shell.openExternal('obsidian://open?path='+encodeURIComponent(entry.path))
       else if(entry.type==='command'){
         if(!/\.exe$/i.test(entry.path))throw new Error('外部工具请选择 EXE 程序；脚本可使用文件入口')
+        if(!await confirmLaunch(entry.path,entry.args,entry.cwd))return
         const root=await fs.stat(item.path).catch(cause => { if (cause.code === 'ENOENT' || cause.code === 'ENOTDIR') return null; throw cause })
         await new Promise<void>((resolve,reject)=>{const child=spawn(entry.path,entry.args,{cwd:entry.cwd||(root?.isDirectory()?item.path:path.dirname(item.path)),shell:false,detached:true,stdio:'ignore',windowsHide:true});child.once('error',reject);child.once('spawn',()=>{child.unref();resolve()})})
       }else{
         if(/\.(bat|cmd|ps1|vbs|js|mjs|py|sh|lnk)$/i.test(entry.path)){
           const result=await dialog.showMessageBox(getWindow()!,{type:'question',title:tr("打开项目脚本"),message:tr("按系统关联打开此脚本或快捷方式？"),detail:entry.path,buttons:[tr("取消"),tr("打开")],defaultId:0,cancelId:0});if(result.response!==1)return
-        }
+        }else if(/\.(exe|com|scr|msi)$/i.test(entry.path)&&!await confirmLaunch(entry.path,[],''))return
         const error=await shell.openPath(entry.path);if(error)throw new Error(error)
       }
     }

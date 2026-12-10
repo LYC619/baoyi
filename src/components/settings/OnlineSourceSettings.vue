@@ -2,14 +2,15 @@
 import { tr } from '../../i18n/index.ts'
 
 import { errorMessage } from '@/utils'
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useSettingsStore } from '@/stores/settings'
 import { parseProxyInput, serializeProxyInput } from '../../../electron/services/network/proxy-rules'
 import type { DiscoverySourceSummary } from '@/types/video-discovery'
 import { onlineProbeMessage } from '@/utils/online-probe'
 import '@/styles/workspace.css'
 const settings = useSettingsStore(), api = window.baoyi.video.discovery
-const rule = ref(settings.settings.video_online_proxy ?? 'system://'), url = ref('https://javdb.com/'), status = ref(''), error = ref(''), busy = ref(false)
+const rule = ref(settings.settings.video_online_proxy ?? 'system://'), url = ref(settings.settings.hide_hentai ? 'https://example.com/' : 'https://javdb.com/'), status = ref(''), error = ref(''), busy = ref(false)
+watch(() => settings.settings.video_online_proxy, (val) => { rule.value = val ?? 'system://' })
 const sources = ref<DiscoverySourceSummary[]>([])
 const activity = ref(''), probeProblem = ref(false)
 const unsaved = computed(() => {
@@ -24,9 +25,9 @@ async function probe() {if(unsaved.value)return;await run(async()=>{const result
 </script>
 <template>
   <section class="ws ws-card ws-form" :aria-busy="busy">
-    <h2>{{ $t("找视频 · 网站与代理") }}</h2><p class="ws-muted">{{ $t("控制在线来源列表、详情、封面、在线播放来源与下载，以及「打开网页」窗口。Hanime 使用下方里番区的独立代理配置。") }}</p>
+    <h2>{{ $t("找视频 · 网站与代理") }}</h2><p class="ws-muted">{{ settings.settings.hide_hentai ? $t("控制在线来源列表、详情、封面、在线播放来源与下载，以及「打开网页」窗口。") : $t("控制在线来源列表、详情、封面、在线播放来源与下载，以及「打开网页」窗口。Hanime 使用下方独立代理配置。") }}</p>
     <label>{{ $t("代理规则") }}<input v-model="rule" placeholder="system://" :disabled="busy" /></label>
-    <div class="ws-toolbar"><button class="ws-button" :disabled="busy" @click="rule = 'system://'">{{ $t("系统代理") }}</button><button class="ws-button" :disabled="busy" @click="rule = ''">{{ $t("直连") }}</button><button class="ws-button" :disabled="busy" @click="rule = settings.settings.proxy">{{ $t("复制 Hanime 代理") }}</button></div>
+    <div class="ws-toolbar"><button class="ws-button" :disabled="busy" @click="rule = 'system://'">{{ $t("系统代理") }}</button><button class="ws-button" :disabled="busy" @click="rule = ''">{{ $t("直连") }}</button><button v-if="!settings.settings.hide_hentai" class="ws-button" :disabled="busy" @click="rule = settings.settings.proxy">{{ $t("复制 Hanime 代理") }}</button></div>
     <p class="ws-muted">{{ $t("system:// 跟随系统；留空直连；自定义代理可填 http://127.0.0.1:端口 或 socks5://127.0.0.1:端口。") }}</p>
     <button class="ws-button primary" :disabled="busy" @click="save">{{ $t("保存代理") }}</button>
     <p v-if="unsaved" class="ws-muted" role="status">{{ $t("代理规则尚未保存。请先保存，再检查网页；检查使用已保存的配置。") }}</p>

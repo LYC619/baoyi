@@ -215,5 +215,19 @@ await test('progress callback failure does not corrupt a file result', async () 
   const r = await h.svc.run({ requestId: 'observer', resourceId: 'v1', sourceId: catalog.sources[0].id }, () => { throw new Error('renderer gone') })
   assert.equal(r.status, 'success')
 })
+await test('IP-blocked response surfaces clear region/proxy block hint instead of generic challenge', async () => {
+  const blockedHtml = '<div id="cf-error-details"><h1>Sorry, you have been blocked</h1></div>'
+  await assert.rejects(loadVideoSources('123', async () => new Response(blockedHtml, { status: 403 })), /被站点封禁.*直连\+内置/)
+  await assert.rejects(loadVideoSources('123', async () => new Response(blockedHtml, { status: 200 })), /被站点封禁.*直连\+内置/)
+})
+await test('javchu stale cdn2020 node rewrites to t33 and legacy playlist title is preserved', () => {
+  const javHtml = '<meta property="og:url" content="https://javchu.com/watch?v=777"><div id="shareBtn-title">T</div><video id="player"><source src="https://t26.cdn2020.com/video/index.m3u8" size="720" type="application/x-mpegURL"></video>'
+  const parsed = parseVideoSources(javHtml, 'https://javchu.com/watch?v=777')
+  assert.equal(parsed.candidates[0]?.url, 'https://t33.cdn2020.com/video/index.m3u8')
+  const hanimeHtml = javHtml.replace(/javchu\.com/g, 'hanime1.me')
+  assert.equal(parseVideoSources(hanimeHtml, 'https://hanime1.me/watch?v=777').candidates[0]?.url, 'https://t26.cdn2020.com/video/index.m3u8')
+  const legacySeries = sources.parseVideoSeries('<meta property="og:url" content="https://hanime1.me/watch?v=123"><div class="video-playlist-wrapper"><div><div><h4>旧版系列标题</h4></div></div><div id="playlist-scroll"><a href="/watch?v=123"><div class="card-mobile-title">第1话</div></a></div></div>')
+  assert.equal(legacySeries.title, '旧版系列标题')
+})
 console.log('视频下载源/协调回归：' + passed + ' 通过 / ' + failed + ' 失败')
 if (failed) process.exitCode = 1

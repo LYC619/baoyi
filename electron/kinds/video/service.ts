@@ -71,7 +71,7 @@ import { fillVideoSystem, videoCandidatePrompt } from './prompts.ts'
 import { buildVideoTools, type VideoToolContext } from './tools.ts'
 import { imageUrl, tmdbAvailable, tmdbDetail } from './tmdb.ts'
 import { fetchHanimeResource, hanimeDetail, hanimeSearch, newBudget } from './hentai/hanime.ts'
-import { isHanimeHost } from '../../services/hanime/hanime-network-rules.ts'
+import { HANIME_BROWSER_UA, isHanimeHost, isHanimeMediaCdnHost } from '../../services/hanime/hanime-network-rules.ts'
 import {
   acceptExternalPosterUrl,
   acceptPosterUrl,
@@ -1218,12 +1218,15 @@ async function downloadPoster(
     const useHanimeSession = (() => {
       if (source !== 'external') return false
       try {
-        return isHanimeHost(new URL(url).hostname)
+        const host = new URL(url).hostname
+        return isHanimeHost(host) || isHanimeMediaCdnHost(host)
       } catch {
         return false
       }
     })()
-    const res = useHanimeSession ? await fetchHanimeResource(url) : await netFetch(url)
+    const res = useHanimeSession
+      ? await fetchHanimeResource(url, { headers: { 'User-Agent': HANIME_BROWSER_UA, Referer: 'https://hanime1.me/' } })
+      : await netFetch(url)
     if (!res.ok) return { ok: false, message: `下载失败：HTTP ${res.status}` }
 
     const ext = extFromContentType(res.headers.get('content-type') ?? '')

@@ -28,21 +28,31 @@ const router = useRouter()
 const route = useRoute()
 const tab = ref('overview')
 
-const tabs = [
+const baseTabs = [
   { id: 'timeline', get label() { return tr("项目日志") } },
   { id: 'overview', get label() { return tr("工作区概览") } },
   { id: 'notes', get label() { return tr("项目便签") } },
-  { id: 'chat', get label() { return tr("归档助理") } },
   { id: 'entries', get label() { return tr("项目入口") } },
   { id: 'info', get label() { return tr("项目资料") } }
 ]
+const visibleTabs = computed(() =>
+  tab.value === 'chat'
+    ? [...baseTabs, { id: 'chat', label: tr("会话记录") }]
+    : baseTabs
+)
 const defaultTab = ref('timeline')
 watch(() => route.query.tab, (value) => {
-  tab.value = tabs.some((t) => t.id === value) ? String(value) : defaultTab.value
+  if (value === 'chat') {
+    legacy.value = true
+    tab.value = 'chat'
+    return
+  }
+  tab.value = baseTabs.some((t) => t.id === value) ? String(value) : defaultTab.value
 }, { immediate: true })
 void window.baoyi.project.preferences().then((value) => {
-  defaultTab.value = value.defaultTab || 'timeline'
-  if (!disposed && !route.query.tab && !route.query.session) tab.value = defaultTab.value
+  const pref = value.defaultTab && value.defaultTab !== 'chat' ? value.defaultTab : 'timeline'
+  defaultTab.value = pref
+  if (!disposed && !route.query.tab && !route.query.session) tab.value = pref
 }).catch((cause) => toastError(errorMessage(cause)))
 
 const apps = ref<ProjectApplication[]>([])
@@ -52,6 +62,7 @@ const quickNoteEditing = ref(false)
 const quickCurrent = ref('')
 const quickNext = ref('')
 const quickNoteSaving = ref(false)
+let quickNoteBase = emptyProjectContext()
 
 const readContext = latestOnly((id: string) => window.baoyi.workspace.timeline.context(id))
 
@@ -80,6 +91,7 @@ async function loadApps() {
 }
 
 function startQuickNoteEdit() {
+  quickNoteBase = noteContext.value
   quickCurrent.value = noteContext.value.current
   quickNext.value = noteContext.value.next
   quickNoteEditing.value = true
@@ -88,15 +100,25 @@ function startQuickNoteEdit() {
 async function saveQuickNote() {
   if (quickNoteSaving.value) return
   quickNoteSaving.value = true
+  const draft = { current: quickCurrent.value, next: quickNext.value }
   try {
     const latest = await window.baoyi.workspace.timeline.context(props.item.id)
-    const saved = await window.baoyi.workspace.timeline.updateContext(props.item.id, {
-      ...latest,
-      current: quickCurrent.value,
-      next: quickNext.value
-    })
+    const patch: Partial<Pick<ProjectContext, 'current' | 'next'>> = {}
+    for (const field of ['current', 'next'] as const) {
+      if (draft[field] === quickNoteBase[field]) continue
+      if (latest[field] !== quickNoteBase[field] && latest[field] !== draft[field]) {
+        throw new Error(tr('这项便签已在其他入口修改。你的输入仍在，请到项目便签核对后再保存。'))
+      }
+      patch[field] = draft[field]
+    }
+    const saved = Object.keys(patch).length
+      ? await window.baoyi.workspace.timeline.updateContext(props.item.id, { ...latest, ...patch })
+      : latest
     noteContext.value = saved
-    quickNoteEditing.value = false
+    quickNoteBase = saved
+    quickNoteEditing.value = quickCurrent.value !== draft.current || quickNext.value !== draft.next
+    if (quickCurrent.value === draft.current) quickCurrent.value = saved.current
+    if (quickNext.value === draft.next) quickNext.value = saved.next
     success(tr("项目便签已保存"))
   } catch (e) {
     toastError(errorMessage(e))
@@ -246,19 +268,27 @@ onBeforeUnmount(() => { disposed = true; selectionScope.abort(); unsubscribe(); 
 <template>
   <section class="project-workbench">
     <div class="project-launch-toolbar">
-      <button class="pj-button" @click="launcher.open(item)">{{ $t("启动项目") }}</button>
-      <button v-if="launcher.last(item.id)" class="pj-button" @click="launcher.rerun(item)">{{ $t("重跑上次 · {p0}", {p0: (launcher.last(item.id)?.profileName)}) }}</button>
-      <button v-for="app in availableApps.slice(0, 2)" :key="app.id" class="pj-button" @click="openEditorApp(app)"><Code2 :size="15"/>{{ $t("用 {p0} 打开", {p0: (app.name)}) }}</button>
-      <button v-if="item.available" class="pj-button" @click="openProjectTerminal"><Terminal :size="15"/>{{ $t("打开终端") }}</button>
-      <span v-for="run in projectRuns" :key="run.id" class="project-active-run">
-        <span class="working-dot"/>{{ $t("运行中 · {p0}", {p0: (run.profileName)}) }}<button class="pj-button" @click="launcher.showRuns.value=true">{{ $t("查看输出") }}</button>
-        <button class="pj-button" :disabled="launcher.busy.value||run.status==='stopping'" @click="stopProjectRun(run.id)"><Square :size="13"/>{{ $t("停止进程") }}</button>
-      </span>
+      <div class="project-toolbar-primary">
+        <slot name="open-action"/>
+        <button class="pj-button" @click="launcher.open(item)">{{ $t("启动项目") }}</button>
+        <button v-if="launcher.last(item.id)" class="pj-button" @click="launcher.rerun(item)">{{ $t("重跑上次 · {p0}", {p0: (launcher.last(item.id)?.profileName)}) }}</button>
+        <button v-for="app in availableApps.slice(0, 2)" :key="app.id" class="pj-button" @click="openEditorApp(app)"><Code2 :size="15"/>{{ $t("用 {p0} 打开", {p0: (app.name)}) }}</button>
+        <button v-if="item.available" class="pj-button" @click="openProjectTerminal"><Terminal :size="15"/>{{ $t("打开终端") }}</button>
+        <span v-for="run in projectRuns" :key="run.id" class="project-active-run">
+          <span class="working-dot"/>{{ $t("运行中 · {p0}", {p0: (run.profileName)}) }}<button class="pj-button" @click="launcher.showRuns.value=true">{{ $t("查看输出") }}</button>
+          <button class="pj-button" :disabled="launcher.busy.value||run.status==='stopping'" @click="stopProjectRun(run.id)"><Square :size="13"/>{{ $t("停止进程") }}</button>
+        </span>
+      </div>
+      <div class="project-toolbar-secondary">
+        <button type="button" class="pj-button" @click="archiveAssistant.show(undefined,[item.id])"><Bot :size="15"/>{{ $t("打开归档助理") }}</button>
+        <button v-if="sessions.length && tab !== 'chat'" type="button" class="pj-button" @click="legacy=true; changeTab('chat')">{{ $t("历史会话") }}</button>
+        <slot name="manage-actions"/>
+      </div>
     </div>
 
     <div v-if="tab !== 'notes'" class="project-sticky-note" :aria-label="$t('当前进展与下一步摘要')">
       <template v-if="!quickNoteEditing">
-        <FileText :size="15" class="project-sticky-note__icon"/>
+        <FileText :size="14" class="project-sticky-note__icon"/>
         <div class="project-sticky-note__text">
           <template v-if="noteContext.current || noteContext.next">
             <span v-if="noteContext.current"><strong>{{ $t("当前进展：") }}</strong>{{noteContext.current}}</span>
@@ -266,18 +296,18 @@ onBeforeUnmount(() => { disposed = true; selectionScope.abort(); unsubscribe(); 
           </template>
           <span v-else class="project-sticky-note__empty">{{ $t("还没有写当前进展或下一步，随手记一句方便下次直接接上。") }}</span>
         </div>
-        <button class="pj-button" @click="startQuickNoteEdit"><Pencil :size="13"/>{{ $t("随手记一句") }}</button>
-        <button class="pj-button" @click="changeTab('notes')">{{ $t("完整便签") }}</button>
+        <button class="pj-button pj-button--compact" @click="startQuickNoteEdit"><Pencil :size="12"/>{{ $t("随手记一句") }}</button>
+        <button class="pj-button pj-button--compact" @click="changeTab('notes')">{{ $t("完整便签") }}</button>
       </template>
       <form v-else class="project-sticky-note__form" @submit.prevent="saveQuickNote">
         <input v-model="quickCurrent" :aria-label="$t('快捷当前进展')" :placeholder="$t('当前做到哪一步…')" maxlength="4000"/>
         <input v-model="quickNext" :aria-label="$t('快捷下一步')" :placeholder="$t('下次打开先做什么…')" maxlength="2000"/>
-        <button type="submit" class="pj-button pj-primary" :disabled="quickNoteSaving">{{quickNoteSaving ? $t('保存中…') : $t('保存便签')}}</button>
-        <button type="button" class="pj-button" :disabled="quickNoteSaving" @click="quickNoteEditing=false">{{ $t("取消") }}</button>
+        <button type="submit" class="pj-button pj-primary pj-button--compact" :disabled="quickNoteSaving">{{quickNoteSaving ? $t('保存中…') : $t('保存便签')}}</button>
+        <button type="button" class="pj-button pj-button--compact" :disabled="quickNoteSaving" @click="quickNoteEditing=false">{{ $t("取消") }}</button>
       </form>
     </div>
 
-    <DetailTabs :model-value="tab" :tabs="tabs" prefix="project" :label="$t('项目详情')" @update:model-value="changeTab"/>
+    <DetailTabs :model-value="tab" :tabs="visibleTabs" prefix="project" :label="$t('项目详情')" @update:model-value="changeTab"/>
     <p v-if="error" class="pj-error" role="alert">{{$systemMessage(error)}}</p>
     <div v-show="tab==='timeline'" id="project-panel-timeline" role="tabpanel" aria-labelledby="project-tab-timeline"><ProjectTimeline :id="item.id"/></div>
     <div v-show="tab==='notes'" id="project-panel-notes" role="tabpanel" aria-labelledby="project-tab-notes"><ProjectNotes ref="notes" :key="item.id" :item="item"/></div>
@@ -288,16 +318,19 @@ onBeforeUnmount(() => { disposed = true; selectionScope.abort(); unsubscribe(); 
   </section>
 </template>
 <style scoped>
-.project-launch-toolbar{display:flex;gap:10px;align-items:center;padding:16px 24px 0;flex-wrap:wrap}
-.project-active-run{display:inline-flex;align-items:center;gap:8px;padding:4px 10px;border-radius:var(--radius-btn);background:var(--active-surface);border:1px solid var(--divider);font-size:12px;color:var(--text-main)}
-.project-sticky-note{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin:12px 24px 4px;padding:10px 14px;border-radius:8px;background:var(--hover-surface);border:1px solid var(--divider);font-size:12px}
+.project-launch-toolbar{display:flex;justify-content:space-between;gap:8px 14px;align-items:center;padding:11px 20px;border-bottom:1px solid var(--divider);flex-wrap:wrap;background:color-mix(in srgb,var(--bg-card) 85%,var(--bg-side))}
+.project-toolbar-primary,.project-toolbar-secondary{display:flex;align-items:center;gap:7px;flex-wrap:wrap;min-width:0}
+.project-launch-toolbar :deep(.pj-button){padding:6px 11px;font-size:12.5px;gap:5px}
+.pj-button--compact{padding:4px 9px;font-size:12px;gap:4px}
+.project-active-run{display:inline-flex;align-items:center;gap:8px;padding:3px 9px;border-radius:var(--radius-btn);background:var(--active-surface);border:1px solid var(--divider);font-size:12px;color:var(--text-main)}
+.project-sticky-note{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:7px 20px;border-bottom:1px solid var(--divider);background:color-mix(in srgb,var(--hover-surface) 55%,transparent);font-size:12px}
 .project-sticky-note__icon{flex:none;color:var(--accent)}
-.project-sticky-note__text{flex:1;min-width:200px;display:flex;flex-wrap:wrap;gap:6px 18px;line-height:1.6;color:var(--text-main);overflow-wrap:anywhere}
+.project-sticky-note__text{flex:1;min-width:180px;display:flex;flex-wrap:wrap;gap:4px 16px;line-height:1.5;color:var(--text-main);overflow-wrap:anywhere}
 .project-sticky-note__text strong{color:var(--text-sub);font-weight:500}
 .project-sticky-note__empty{color:var(--text-faint)}
 .project-sticky-note__form{flex:1;display:flex;gap:8px;flex-wrap:wrap;align-items:center}
-.project-sticky-note__form input{flex:1 1 200px;min-width:140px;padding:7px 10px;border:1px solid var(--divider);border-radius:6px;background:var(--bg-card);color:var(--text-main);font:inherit;font-size:12px}
-.archive-intro{padding:38px 28px;border-bottom:1px solid var(--divider)}.archive-intro>svg{color:var(--accent)}.archive-intro h3{font-size:21px;font-weight:500}.archive-intro p{color:var(--text-sub);font-size:13px;line-height:1.9}.archive-intro button{margin:12px 12px 0 0}
-.registration-status{display:flex;align-items:center;gap:10px;margin-top:18px;padding:12px 14px;background:var(--active-surface);border-radius:8px;color:var(--text-sub);font-size:12px}.registration-status>span{flex:1}.project-workbench>.detail-tabs{padding:0 20px}.workbench-content{padding:24px}.project-workbench{margin:20px 0;background:var(--bg-card);border:1px solid var(--divider);border-radius:12px;overflow:hidden}.workbench-tabs{display:flex;align-items:center;border-bottom:1px solid var(--divider);padding:0 22px;gap:24px}.workbench-tabs>button{display:flex;align-items:center;gap:8px;padding:17px 0;color:var(--text-sub);border-bottom:2px solid transparent;font-size:14px}.workbench-tabs>button.active{color:var(--accent);border-bottom-color:var(--accent)}.workbench-tabs>.workbench-settings{margin-left:auto;font-size:12px}.working-dot{width:6px;height:6px;background:var(--accent);border-radius:50%}.workspace-overview{padding:24px}.workspace-title{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.workspace-title>div{margin-right:auto}.workspace-title h2{font-size:19px;margin:0 0 6px}.workspace-title p,.workspace-grid p{font-size:12px;color:var(--text-sub);line-height:1.8}.workspace-grid{display:grid;grid-template-columns:1fr 1.1fr;gap:30px;margin-top:18px}.workspace-grid h3{display:flex;align-items:center;gap:8px;font-size:13px;margin:0 0 16px}.workspace-grid h3 span{color:var(--text-faint);font-weight:400}.workspace-files ul{list-style:none;padding:0;margin:0;max-height:340px;overflow:auto}.workspace-files li{display:flex;align-items:center;gap:9px;padding:7px 0;color:var(--text-sub);font-size:12px;overflow-wrap:anywhere}.workspace-git{padding-bottom:20px}.workspace-git>strong{font-size:13px;color:var(--accent)}.workspace-git pre{font-size:11px;white-space:pre-wrap;max-height:140px;overflow:auto;color:var(--text-sub)}.workspace-scripts{max-height:280px;overflow:auto;border-top:1px solid var(--divider);padding-top:18px}.workspace-scripts>div{display:flex;gap:12px;font-size:12px;margin:10px 0}.workspace-scripts strong{min-width:60px;font-weight:500}.workspace-scripts code{overflow-wrap:anywhere;color:var(--text-sub)}.project-chat{max-width:1000px;margin:auto}.chat-toolbar{display:flex;align-items:center;gap:12px;padding:16px 22px;border-bottom:1px solid var(--divider)}.chat-toolbar select{flex:1;min-width:0;max-width:500px}.chat-toolbar>span{margin-left:auto;font-size:11px;color:var(--text-faint)}.chat-messages{height:450px;overflow:auto;padding:24px}.chat-welcome{text-align:center;padding:48px 10px;color:var(--text-sub)}.chat-welcome h3{color:var(--text-main);font-size:20px;font-weight:500}.chat-welcome p{font-size:13px}.chat-welcome>div{display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin-top:24px}.chat-welcome button{border:1px solid var(--divider);padding:9px 14px;border-radius:7px;font-size:12px}.chat-message{margin:0 0 24px}.chat-message.user{background:var(--hover-surface);border-radius:8px;padding:14px 18px;margin-left:48px}.chat-author{font-size:11px;color:var(--text-faint)}.chat-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.85;margin:7px 0}.chat-trace{margin-top:10px;border:1px solid var(--divider);border-radius:7px;font-size:12px;color:var(--text-sub)}.chat-trace summary{cursor:pointer;padding:10px}.chat-trace>div{padding:10px;border-top:1px solid var(--divider)}.chat-trace pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto;font-size:11px}.trace-error,.chat-error{color:var(--danger)}.chat-proposal{padding:18px;background:var(--active-surface);border-radius:8px}.chat-proposal h4{margin:0 0 14px;font-size:13px}.chat-proposal>div{display:grid;grid-template-columns:60px 1fr 1fr;gap:14px;padding:10px 0;font-size:12px;border-top:1px solid var(--divider);white-space:pre-wrap;overflow-wrap:anywhere}.proposal-before{color:var(--text-faint)}.chat-proposal button{margin-top:14px}.chat-composer{border-top:1px solid var(--divider);padding:16px 22px}.chat-composer textarea{width:100%;min-height:76px;max-height:220px;resize:vertical;background:transparent;border:0;outline:0;font:inherit;font-size:14px;line-height:1.7}.chat-composer>div{display:flex;justify-content:space-between;align-items:center}.chat-composer>div>span{font-size:11px;color:var(--text-faint)}@media(max-width:1100px){.workspace-grid{gap:18px}.workspace-title .pj-button{font-size:12px}.chat-proposal>div{grid-template-columns:50px 1fr 1fr}}
+.project-sticky-note__form input{flex:1 1 200px;min-width:140px;padding:5px 9px;border:1px solid var(--divider);border-radius:6px;background:var(--bg-card);color:var(--text-main);font:inherit;font-size:12px}
+.archive-intro{padding:28px 24px;border-bottom:1px solid var(--divider)}.archive-intro>svg{color:var(--accent)}.archive-intro h3{font-size:19px;font-weight:500}.archive-intro p{color:var(--text-sub);font-size:13px;line-height:1.8}.archive-intro button{margin:10px 10px 0 0}
+.registration-status{display:flex;align-items:center;gap:10px;margin-top:18px;padding:12px 14px;background:var(--active-surface);border-radius:8px;color:var(--text-sub);font-size:12px}.registration-status>span{flex:1}.project-workbench>.detail-tabs{padding:0 20px}.workbench-content{padding:20px 24px}.project-workbench{margin:12px 0 20px;background:var(--bg-card);border:1px solid var(--divider);border-radius:12px;overflow:hidden}.workbench-tabs{display:flex;align-items:center;border-bottom:1px solid var(--divider);padding:0 22px;gap:24px}.workbench-tabs>button{display:flex;align-items:center;gap:8px;padding:17px 0;color:var(--text-sub);border-bottom:2px solid transparent;font-size:14px}.workbench-tabs>button.active{color:var(--accent);border-bottom-color:var(--accent)}.workbench-tabs>.workbench-settings{margin-left:auto;font-size:12px}.working-dot{width:6px;height:6px;background:var(--accent);border-radius:50%}.workspace-overview{padding:24px}.workspace-title{display:flex;align-items:center;gap:12px;flex-wrap:wrap}.workspace-title>div{margin-right:auto}.workspace-title h2{font-size:19px;margin:0 0 6px}.workspace-title p,.workspace-grid p{font-size:12px;color:var(--text-sub);line-height:1.8}.workspace-grid{display:grid;grid-template-columns:1fr 1.1fr;gap:30px;margin-top:18px}.workspace-grid h3{display:flex;align-items:center;gap:8px;font-size:13px;margin:0 0 16px}.workspace-grid h3 span{color:var(--text-faint);font-weight:400}.workspace-files ul{list-style:none;padding:0;margin:0;max-height:340px;overflow:auto}.workspace-files li{display:flex;align-items:center;gap:9px;padding:7px 0;color:var(--text-sub);font-size:12px;overflow-wrap:anywhere}.workspace-git{padding-bottom:20px}.workspace-git>strong{font-size:13px;color:var(--accent)}.workspace-git pre{font-size:11px;white-space:pre-wrap;max-height:140px;overflow:auto;color:var(--text-sub)}.workspace-scripts{max-height:280px;overflow:auto;border-top:1px solid var(--divider);padding-top:18px}.workspace-scripts>div{display:flex;gap:12px;font-size:12px;margin:10px 0}.workspace-scripts strong{min-width:60px;font-weight:500}.workspace-scripts code{overflow-wrap:anywhere;color:var(--text-sub)}.project-chat{max-width:1000px;margin:auto}.chat-toolbar{display:flex;align-items:center;gap:12px;padding:16px 22px;border-bottom:1px solid var(--divider)}.chat-toolbar select{flex:1;min-width:0;max-width:500px}.chat-toolbar>span{margin-left:auto;font-size:11px;color:var(--text-faint)}.chat-messages{height:450px;overflow:auto;padding:24px}.chat-welcome{text-align:center;padding:48px 10px;color:var(--text-sub)}.chat-welcome h3{color:var(--text-main);font-size:20px;font-weight:500}.chat-welcome p{font-size:13px}.chat-welcome>div{display:flex;justify-content:center;gap:10px;flex-wrap:wrap;margin-top:24px}.chat-welcome button{border:1px solid var(--divider);padding:9px 14px;border-radius:7px;font-size:12px}.chat-message{margin:0 0 24px}.chat-message.user{background:var(--hover-surface);border-radius:8px;padding:14px 18px;margin-left:48px}.chat-author{font-size:11px;color:var(--text-faint)}.chat-text{white-space:pre-wrap;overflow-wrap:anywhere;font-size:14px;line-height:1.85;margin:7px 0}.chat-trace{margin-top:10px;border:1px solid var(--divider);border-radius:7px;font-size:12px;color:var(--text-sub)}.chat-trace summary{cursor:pointer;padding:10px}.chat-trace>div{padding:10px;border-top:1px solid var(--divider)}.chat-trace pre{white-space:pre-wrap;overflow-wrap:anywhere;max-height:160px;overflow:auto;font-size:11px}.trace-error,.chat-error{color:var(--danger)}.chat-proposal{padding:18px;background:var(--active-surface);border-radius:8px}.chat-proposal h4{margin:0 0 14px;font-size:13px}.chat-proposal>div{display:grid;grid-template-columns:60px 1fr 1fr;gap:14px;padding:10px 0;font-size:12px;border-top:1px solid var(--divider);white-space:pre-wrap;overflow-wrap:anywhere}.proposal-before{color:var(--text-faint)}.chat-proposal button{margin-top:14px}.chat-composer{border-top:1px solid var(--divider);padding:16px 22px}.chat-composer textarea{width:100%;min-height:76px;max-height:220px;resize:vertical;background:transparent;border:0;outline:0;font:inherit;font-size:14px;line-height:1.7}.chat-composer>div{display:flex;justify-content:space-between;align-items:center}.chat-composer>div>span{font-size:11px;color:var(--text-faint)}@media(max-width:1100px){.workspace-grid{gap:18px}.workspace-title .pj-button{font-size:12px}.chat-proposal>div{grid-template-columns:50px 1fr 1fr}}
 @media(max-width:800px){.workspace-grid{grid-template-columns:minmax(0,1fr)}.workspace-overview{padding:16px}.project-sticky-note{margin:10px 16px 4px}.project-launch-toolbar{padding:14px 16px 0}.registration-status{display:flex;align-items:center;gap:10px;margin-top:18px;padding:12px 14px;background:var(--active-surface);border-radius:8px;color:var(--text-sub);font-size:12px}.registration-status>span{flex:1}.project-workbench>.detail-tabs{padding:0 16px}.workbench-content{padding:16px}.chat-toolbar{flex-wrap:wrap}.chat-messages{height:360px}}
 </style>

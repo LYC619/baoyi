@@ -6,7 +6,7 @@ import { onMounted,ref,watch } from 'vue'
 import ProjectDialog from './ProjectDialog.vue'
 import type { ProjectItem,ProjectMovePlan } from '@/types/project'
 const props=defineProps<{item:ProjectItem}>(),emit=defineEmits<{close:[];moved:[warnings:string[]]}>()
-const parent=ref(''),name=ref(''),keepLink=ref(true),busy=ref(false),error=ref(''),token=ref(''),plan=ref<ProjectMovePlan|null>(null),acknowledged=ref(false)
+const parent=ref(''),name=ref(props.item.name),keepLink=ref(true),busy=ref(false),error=ref(''),token=ref(''),plan=ref<ProjectMovePlan|null>(null),acknowledged=ref(false)
 watch([parent,name,keepLink],()=>{token.value='';plan.value=null;acknowledged.value=false})
 async function pick(){busy.value=true;error.value='';try{const result=await window.baoyi.project.prepareMove(props.item.id);if(result){parent.value=result.destinationParent;name.value=result.name}}catch(e){error.value=errorMessage(e)}finally{busy.value=false}}
 onMounted(()=>void pick())

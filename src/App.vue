@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted } from 'vue'
-import { RouterView, useRouter } from 'vue-router'
+import { RouterView, useRoute, useRouter } from 'vue-router'
 import AudioMiniPlayer from '@/components/video/AudioMiniPlayer.vue'
 import MusicSearchPanel from '@/components/video/MusicSearchPanel.vue'
 import { useMusic } from '@/composables/useMusic'
@@ -13,7 +13,7 @@ import { useComicIngest } from '@/composables/useComicIngest'
 import ProjectLauncher from '@/components/project/ProjectLauncher.vue'
 import VideoPreviewDrawer from '@/components/video/VideoPreviewDrawer.vue'
 import { useVideoPreview } from '@/composables/useVideoPreview'
-import { activeModule } from '@/composables/useModules'
+import { activeModule, lastNonSettingsPath, moduleTarget } from '@/composables/useModules'
 import ReturnToSource from '@/components/workspace/ReturnToSource.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import AppDialogHost from '@/components/ui/AppDialogHost.vue'
@@ -34,6 +34,7 @@ import { useArchiveAssistant } from '@/composables/useArchiveAssistant'
 import { useToast } from '@/composables/useToast'
 import { BLOCKING_OVERLAY_SELECTOR, hasBlockingOverlay } from '@/utils'
 
+const route = useRoute()
 const router = useRouter()
 const toast = useToast()
 const audio = useAudioStore()
@@ -117,7 +118,11 @@ function onGlobalKeydown(e: KeyboardEvent): void {
 
   if (mod && !e.shiftKey && !e.altKey && e.key === ',') {
     e.preventDefault()
-    void router.push({ name: 'settings', query: { module: activeModule.value, scope: 'module' } })
+    if (route.name === 'settings') {
+      void router.push(lastNonSettingsPath.value || moduleTarget(activeModule.value))
+    } else {
+      void router.push({ name: 'settings', query: { module: activeModule.value, scope: 'module' } })
+    }
     return
   }
 

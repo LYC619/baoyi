@@ -82,6 +82,7 @@ export function archiveLibrarySnapshots(directory: string, keepRecent = 3): Prom
         }
         const before = await regular(original), manifestBefore = await fs.promises.readFile(manifest, 'utf8')
         if (before.size !== snapshot.size || JSON.parse(manifestBefore).file !== snapshot.file) throw new Error('快照在整理前已变化')
+        let archivedBefore: fs.Stats
         if (!await stat(archived)) {
           temporary = archived + '.' + randomUUID() + '.tmp'
           const hash = createHash('sha256'); let bytes = 0
@@ -90,16 +91,25 @@ export function archiveLibrarySnapshots(directory: string, keepRecent = 3): Prom
           if (bytes !== snapshot.size || hash.digest('hex') !== snapshot.sha256 || !sameFile(before, await regular(original))) throw new Error('原始快照内容已变化，保留原件')
           if ((await regular(temporary)).size >= snapshot.size) { result.retained++; continue }
           await verify(temporary, true, snapshot); await syncFile(temporary)
+          const verifiedTemp = await regular(temporary)
           // Exclusive publication: an existing file can never be silently replaced.
           await fs.promises.link(temporary, archived)
           await fs.promises.unlink(temporary); temporary = ''
+          archivedBefore = await regular(archived)
+          if (!sameFile(verifiedTemp, archivedBefore)) await verify(archived, true, snapshot)
         } else {
           // A verified archive left before manifest publication can be resumed.
+          archivedBefore = await regular(archived)
           await verify(archived, true, snapshot); await verify(original, false, snapshot)
         }
         if (!sameFile(before, await regular(original)) || await fs.promises.readFile(manifest, 'utf8') !== manifestBefore) throw new Error('快照或说明在整理期间变化，保留原件')
-        const storedSize = (await regular(archived)).size
+        if (!sameFile(archivedBefore, await regular(archived))) throw new Error('压缩快照在发布期间变化，保留原件')
+        const storedSize = archivedBefore.size
         await publishManifest(manifest, { ...snapshot, file: snapshot.id + '.db.gz', compression: 'gzip', storedSize })
+        if (!sameFile(archivedBefore, await regular(archived))) {
+          await publishManifest(manifest, snapshot).catch(() => { /* best-effort */ })
+          throw new Error('压缩快照在发布期间变化，保留原件')
+        }
         await fs.promises.unlink(original)
         result.archived++; result.reclaimedBytes += snapshot.size - storedSize
       } catch (cause) { result.warnings.push(`${snapshot.id}：${message(cause)}`) }

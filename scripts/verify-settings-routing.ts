@@ -89,24 +89,27 @@ assert.deepEqual(clean.failures, [])
 console.log('PASS checker covers template expressions, parameters, native menus, errors, reasons and short templates')
 
 for (const [mode, preferred, expected] of [['all', 'zh-CN', 'zh-CN'], ['all', 'en-US', 'en'], ['library', 'zh-CN', 'en']] as const) {
-  let settings = { language: 'en' }, pickedTitle = '', resets = 0
+  let settings: Record<string, any> = { language: 'en', hide_hentai: false }, pickedTitle = '', resets = 0
+  let searchCacheClears = 0, tmdbCacheClears = 0, privacyRefreshes = 0
   const handlers = new Map<string, (...args: any[]) => any>()
   const mocks: Record<string, unknown> = {}
   for (const dependency of [
     '../archive/library.ts', '../kinds/software/aiService', '../services/storage/identify-records.ts',
     '../kinds/software/db.ts', '../services/taxonomy/taxonomy-store.ts', '../services/storage/task-records.ts',
-    '../services/storage/portable', '../kinds/video/tmdb', '../services/network/searchService',
+    '../services/storage/portable',
     '../services/network/proxy', '../services/network/online-network.ts', '../services/network/proxy-rules.ts'
   ]) mocks[dependency] = {}
   Object.assign(mocks, {
     electron: { app: { getPath: () => '/isolated-fixture', getPreferredSystemLanguages: () => [preferred] }, dialog: { showOpenDialog: async (_win: unknown, options: any) => { pickedTitle = options.title; return { canceled: true } } } },
+    '../kinds/video/tmdb': { clearTmdbCache: () => { tmdbCacheClears++ } },
+    '../services/network/searchService': { clearSearchCache: () => { searchCacheClears++ } },
     '../kinds/project/activity.ts': { assertProjectRunsStopped() {} },
     './library-backup.ts': { assertLibraryIdle() {} },
     '../services/system/lifecycle.ts': { stopServices: async (...actions: (() => unknown)[]) => { for (const action of actions) await action() } },
     '../services/storage/reset-files.ts': { removeProfileEntry: async () => {} },
-    '../services/storage/database': { getDb: () => ({}), resetData: (value: string) => { resets++; if (value === 'all') settings = { language: 'system' }; return 'reset complete' } },
-    '../services/storage/settings-store.ts': { getSettings: () => settings },
-    '../services/hanime/hanime-browser.ts': { createHanimeBrowser: () => ({}) },
+    '../services/storage/database': { getDb: () => ({}), resetData: (value: string) => { resets++; if (value === 'all') settings = { ...settings, language: 'system' }; return 'reset complete' } },
+    '../services/storage/settings-store.ts': { getSettings: () => settings, patchSettings: (_db: unknown, patch: Record<string, unknown>) => { settings = { ...settings, ...patch }; return settings } },
+    '../services/hanime/hanime-browser.ts': { createHanimeBrowser: () => ({ close() {} }) },
     './archive.ts': { closeArchiveAssistant: async () => {} },
     './video-preview.ts': { closeVideoPreview() {} },
     './comic-ingest.ts': { reopenComicIngest() {}, stopComicIngest: async () => {} }
@@ -116,12 +119,26 @@ for (const [mode, preferred, expected] of [['all', 'zh-CN', 'zh-CN'], ['all', 'e
   i18n.applyLanguage('en')
   load('electron/ipc/system.ts').registerSystemIpc(() => ({}), {
     handle: (name: string, handler: (...args: any[]) => any) => handlers.set(name, handler), on() {}
-  }, { activity: { reset: (action: () => unknown) => action() }, send() {}, resetVideoHistory() {}, imageSource: { stop() {}, reset() {} }, resetComic: async () => {} })
+  }, { activity: { reset: (action: () => unknown) => action() }, send() {}, resetVideoHistory() {}, imageSource: { stop() {}, reset() {} }, resetComic: async () => {}, refreshLanPrivacy: () => { privacyRefreshes++ } })
+  await handlers.get('settings:patch')!(null, { hide_hentai: true })
+  assert.equal(privacyRefreshes, 1, 'global hiding must revoke active private LAN transfers')
+  await handlers.get('settings:patch')!(null, { hide_hentai: true })
+  assert.equal(privacyRefreshes, 1)
+  await handlers.get('settings:patch')!(null, { hide_hentai: false })
+  assert.equal(privacyRefreshes, 2)
+  await handlers.get('settings:patch')!(null, { search: { provider: 'searxng', endpoint: 'https://example.invalid', api_key: '', enabled: true } })
+  assert.equal(searchCacheClears, 1)
+  assert.equal(tmdbCacheClears, 0)
+  await handlers.get('settings:patch')!(null, { tmdb: { api_key: 'k', api_domain: 'tmdb.example.invalid', image_domain: '', enabled: true } })
+  assert.equal(searchCacheClears, 1)
+  assert.equal(tmdbCacheClears, 1)
   const result = await handlers.get('data:reset')!(null, mode)
   assert.equal(resets, 1)
+  assert.equal(searchCacheClears, 2)
+  assert.equal(tmdbCacheClears, 2)
   assert.equal(result.settings.language, mode === 'all' ? 'system' : 'en')
   assert.equal(load('src/i18n/core.ts').currentLocale.value, expected)
   await handlers.get('data:pick-save-backup-root')!()
   assert.equal(pickedTitle, expected === 'en' ? 'Choose save backup folder' : '选择存档备份存放目录')
 }
-console.log('PASS reset handler immediately applies reset settings to native dialog language')
+console.log('PASS reset handler immediately applies reset settings to native dialog language and invalidates search/TMDB caches on patch/reset')

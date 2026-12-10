@@ -3,7 +3,7 @@ import { tr } from "../i18n/index.ts"
 
 import { computed, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { ArrowRight, Check, FolderPlus, Loader2, SkipForward, Trash2 } from 'lucide-vue-next'
+import { ArrowLeft, ArrowRight, Check, FolderPlus, Loader2, SkipForward, Trash2 } from 'lucide-vue-next'
 import BaoyiLogo from '@/components/ui/BaoyiLogo.vue'
 import LanguageSelect from '@/components/ui/LanguageSelect.vue'
 import { useAI } from '@/composables/useAI'
@@ -79,6 +79,10 @@ async function startAi(): Promise<void> {
     toast.error(tr('保存 AI 配置失败：{p0}', {p0: errorMessage(err)}))
     return
   }
+  if (scanned.value.pending <= 0) {
+    step.value = 5
+    return
+  }
   step.value = 4
   try {
     aiDone.value = await ai.complete()
@@ -121,16 +125,19 @@ async function finish(): Promise<void> {
         <h1 class="title">{{ $t("抱一") }}</h1>
         <p class="slogan">{{ $t("知止而后得。") }}</p>
         <p class="quote">{{ $t("是以圣人抱一为天下式。") }}<br />{{ $t("——《道德经》第二十二章") }}</p>
-        <p class="lead">{{ $t("抱一不帮你囤积，它帮你掌握。") }}<br />{{ $t("每个品类只抱住最好的那一个，剩下的可以放下了。") }}</p>
-        <button class="btn btn--primary btn--lg" @click="step = 1">{{ $t("开始") }}<ArrowRight :size="15" />
-        </button>
+        <p class="lead">{{ $t("抱一不帮你囤积，它帮你安放与掌握。") }}<br />{{ $t("软件、游戏、影视、漫图、文库、项目与日常记录，皆在本地安顿，随取随用。") }}</p>
+        <div class="actions">
+          <button class="btn btn--primary btn--lg" @click="step = 1">{{ $t("开始引导") }}<ArrowRight :size="15" />
+          </button>
+          <button class="btn btn--subtle" @click="finish">{{ $t("跳过引导，直接进入") }}</button>
+        </div>
       </section>
 
       <!-- ---------------------------- 1 选择目录 ---------------------------- -->
       <section v-else-if="step === 1" class="step">
-        <p class="eyebrow">{{ $t("第一步") }}</p>
-        <h2 class="head">{{ $t("选择要扫描的目录") }}</h2>
-        <p class="desc">{{ $t("通常是你放绿色软件的盘符目录，或 Program Files。 抱一读取 EXE 的图标和版本信息，也能识别手机 APP 安装包；扫描不会移动或修改文件。") }}</p>
+        <p class="eyebrow">{{ $t("第一步 · 可选") }}</p>
+        <h2 class="head">{{ $t("选择要扫描的软件目录") }}</h2>
+        <p class="desc">{{ $t("如果你想一并整理绿色软件或安装目录，可以先添加文件夹；抱一只读取程序图标与版本信息，不会移动或修改原文件。若主要使用影视、漫图、文库或项目模块，可直接跳过此步。") }}</p>
 
         <ul v-if="dirs.length" class="dirs">
           <li v-for="d in dirs" :key="d">
@@ -145,8 +152,11 @@ async function finish(): Promise<void> {
           <FolderPlus :size="15" />{{ $t("添加目录") }}</button>
 
         <div class="actions">
+          <button class="btn btn--ghost" @click="step = 0"><ArrowLeft :size="14" />{{ $t("上一步") }}</button>
           <button class="btn btn--primary btn--lg" :disabled="!canScan" @click="startScan">{{ $t("开始扫描") }}<ArrowRight :size="15" />
           </button>
+          <button class="btn btn--subtle" @click="step = 3">
+            <SkipForward :size="14" />{{ $t("暂不扫描软件") }}</button>
         </div>
       </section>
 
@@ -158,6 +168,7 @@ async function finish(): Promise<void> {
           <h2 class="head">{{ $t("扫描没有完成") }}</h2>
           <p class="err">{{ stepError }}</p>
           <div class="actions">
+            <button class="btn btn--ghost" @click="stepError = ''; step = 1"><ArrowLeft :size="14" />{{ $t("上一步") }}</button>
             <button class="btn btn--primary btn--lg" @click="startScan">{{ $t("重试") }}<ArrowRight :size="15" />
             </button>
             <button class="btn btn--subtle" @click="step = 3">{{ $t("先去配置 AI") }}</button>
@@ -180,6 +191,7 @@ async function finish(): Promise<void> {
               <div><b>{{ scanned.settled }}</b><span>{{ $t("个已识别过") }}</span></div>
             </div>
             <div class="actions">
+              <button class="btn btn--ghost" @click="step = 1"><ArrowLeft :size="14" />{{ $t("上一步") }}</button>
               <button class="btn btn--primary btn--lg" @click="step = 3">{{ $t("下一步") }}<ArrowRight :size="15" />
               </button>
             </div>
@@ -192,9 +204,9 @@ async function finish(): Promise<void> {
 
       <!-- ---------------------------- 3 配置 AI ---------------------------- -->
       <section v-else-if="step === 3" class="step">
-        <p class="eyebrow">{{ $t("第三步") }}</p>
-        <h2 class="head">{{ $t("让 AI 帮你认出它们") }}</h2>
-        <p class="desc">{{ $t("抱一会把每个目录交给 AI 自己去看：列目录、读 exe 信息，判断哪个是主程序、 哪些只是加载器，再把 32 位和 64 位合并成一条。需要一个支持工具调用的模型， deepseek-chat 就够用。跳过也可以，之后随时能在设置里补。") }}</p>
+        <p class="eyebrow">{{ $t("第三步 · 可选") }}</p>
+        <h2 class="head">{{ $t("配置智能辅助模型") }}</h2>
+        <p class="desc">{{ $t("填写兼容 OpenAI 格式的模型接口（如 deepseek-chat），可用于软件目录识别、文库资料归类与归档助理问答。暂时跳过也不影响本地浏览、阅读与下载，之后随时可在设置中补充。") }}</p>
 
         <div class="form">
           <label class="field">
@@ -212,7 +224,9 @@ async function finish(): Promise<void> {
         </div>
 
         <div class="actions">
-          <button class="btn btn--primary btn--lg" :disabled="!apiKey.trim()" @click="startAi">{{ $t("开始识别") }}<ArrowRight :size="15" />
+          <button class="btn btn--ghost" @click="step = 1"><ArrowLeft :size="14" />{{ $t("上一步") }}</button>
+          <button class="btn btn--primary btn--lg" :disabled="!apiKey.trim()" @click="startAi">
+            {{ scanned.pending > 0 ? $t("开始识别") : $t("保存配置") }}<ArrowRight :size="15" />
           </button>
           <button class="btn btn--subtle" @click="skipAi">
             <SkipForward :size="14" />{{ $t("暂时跳过") }}</button>
@@ -252,18 +266,19 @@ async function finish(): Promise<void> {
       <!-- ------------------------------ 5 完成 ------------------------------ -->
       <section v-else class="step step--center">
         <div class="done-mark"><Check :size="30" /></div>
-        <h2 class="head">{{ $t("好了") }}</h2>
+        <h2 class="head">{{ $t("准备就绪") }}</h2>
         <p v-if="aiDone.registered > 0" class="lead">{{ $t("AI 认出了 {p0} 个软件，还差你点一次头。", {p0: (aiDone.registered)}) }}<br />{{ $t("它给的名字和分类不一定对，过一遍再收录 —— 错进了库，往后就没人会回头改了。") }}</p>
-        <p v-else class="lead">{{ $t("已收录 {p0} 个软件。", {p0: (store.counts.all)}) }}<br />{{ $t("接下来做的事很简单：用它，或者放下它。") }}</p>
+        <p v-else-if="store.counts.all > 0" class="lead">{{ $t("已收录 {p0} 个软件。", {p0: (store.counts.all)}) }}<br />{{ $t("接下来做的事很简单：用它，或者放下它。") }}</p>
+        <p v-else class="lead">{{ $t("本地工作区已准备妥当。") }}<br />{{ $t("你可以从顶部切换个人、项目、软件、游戏、影视、图片或文库，随时导入自己的内容。") }}</p>
         <button class="btn btn--primary btn--lg" @click="finish">
-          {{ aiDone.registered > 0 ? $t('去确认这 {p0} 个', {p0: aiDone.registered}) : $t('进入卡片墙') }}
+          {{ aiDone.registered > 0 ? $t('去确认这 {p0} 个', {p0: aiDone.registered}) : $t('进入抱一') }}
           <ArrowRight :size="15" />
         </button>
       </section>
     </div>
 
-    <ol class="steps">
-      <li v-for="n in 5" :key="n" :class="{ on: step >= n - 1 }" />
+    <ol class="steps" aria-hidden="true">
+      <li v-for="n in 6" :key="n" :class="{ on: step >= n - 1 }" />
     </ol>
   </div>
 </template>
@@ -403,6 +418,7 @@ async function finish(): Promise<void> {
 .actions {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
   margin-top: 14px;
 }

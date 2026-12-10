@@ -39,7 +39,10 @@ export function plain<T>(value: T): T {
  * 拼这句话的格式统一放这里，别每处各写各的。
  */
 export function rawErrorMessage(err: unknown): string {
-  return (err instanceof Error ? err.message : String(err)).replace(/^(?:Error:\s*)?Error invoking remote method ['"][^'"]+['"]:\s*(?:Error:\s*)?/i, '').replace(/^Error:\s*/i, '').trim()
+  return (err instanceof Error ? err.message : String(err))
+    .replace(/^(?:[A-Za-z]*Error:\s*)?Error invoking remote method ['"][^'"]+['"]:\s*(?:[A-Za-z]*Error:\s*)?/i, '')
+    .replace(/^[A-Za-z]*Error:\s*/i, '')
+    .trim()
 }
 
 export function errorMessage(err: unknown): string {

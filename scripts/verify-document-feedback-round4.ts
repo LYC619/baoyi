@@ -41,6 +41,21 @@ async function fixture(t: test.TestContext) {
   return { root, db, docs, items: [d1, d2, d3, d4, d5] }
 }
 
+test('全部书架可跨分类建组，分类分组的批量变更失败时全部回退', async (context) => {
+  const { docs, items } = await fixture(context)
+  const [novel, book] = items
+  docs.update(book.id, { type: 'book' })
+  const itemIds = [novel.id, book.id]
+  const shared = docs.saveCustomGroup({ name: '综合书架', submodule: 'reading', itemIds })
+  assert.equal(shared.categoryId, undefined)
+  const input = { name: '小说专组', submodule: 'reading' as const, categoryId: 'novel' }
+  assert.throws(() => docs.saveCustomGroup({ ...input, itemIds }))
+  assert.equal(docs.customGroups().length, 1)
+  const restricted = docs.saveCustomGroup(input)
+  assert.throws(() => docs.addGroupMembers(restricted.id, itemIds))
+  assert.deepEqual(itemIds.map(id => docs.require(id).customGroupId), [shared.id, shared.id])
+})
+
 test('1. documents.get 支持短哈希前缀和名称精确检索', async (t) => {
   const { docs, items } = await fixture(t)
   const target = items[0]
@@ -57,6 +72,24 @@ test('1. documents.get 支持短哈希前缀和名称精确检索', async (t) =>
   // Exact name match
   const byName = docs.get(target.name)
   assert.equal(byName?.id, target.id, '应当支持书名唯一匹配')
+})
+
+test('导入直归组在写库前校验分栏与分类，同时允许同分栏的通用分组', async (t) => {
+  const { root, docs, items } = await fixture(t)
+  const file = path.join(root, '待导入论文.txt')
+  await fs.writeFile(file, '用于导入边界回归')
+  const novelGroup = docs.saveCustomGroup({ name: '小说专组', submodule: 'reading', categoryId: 'novel' })
+  const archiveGroup = docs.saveCustomGroup({ name: '归档专组', submodule: 'archive' })
+  for (const groupId of [novelGroup.id, archiveGroup.id, 'missing-group']) {
+    await assert.rejects(docs.register(file, 'paper', false, 'reading', groupId), /自定义分组不存在或不属于该分类/)
+    assert.equal(docs.list().length, items.length, '失败导入不能留下未归组的记录')
+  }
+  const paperGroup = docs.saveCustomGroup({ name: '论文专组', submodule: 'reading', categoryId: 'paper' })
+  assert.equal((await docs.register(file, 'paper', false, 'reading', paperGroup.id)).customGroupId, paperGroup.id)
+  const sharedGroup = docs.saveCustomGroup({ name: '综合书架', submodule: 'reading' })
+  const otherFile = path.join(root, '另一本书.txt')
+  await fs.writeFile(otherFile, '同分栏跨分类导入')
+  assert.equal((await docs.register(otherFile, 'book', false, 'reading', sharedGroup.id)).customGroupId, sharedGroup.id)
 })
 
 test('4. 合辑优先最近读过的四本，未读书只在不足四本时补位', async (t) => {

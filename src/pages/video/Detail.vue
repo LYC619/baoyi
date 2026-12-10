@@ -110,13 +110,19 @@ function tabKeydown(event: KeyboardEvent): void {
 
 const busyEpisode = ref('')
 async function scrapeSelected(): Promise<void> {
-  if (!selectedEpisode.value?.source_url) {
+  const ep = selectedEpisode.value
+  const source =
+    ep?.source_url?.trim() ||
+    ep?.sources?.[0]?.pageUrl?.trim() ||
+    ep?.sources?.[0]?.externalId?.trim() ||
+    ''
+  if (!ep || !source) {
     sourceOpen.value = true
     return
   }
-  busyEpisode.value = selectedEpisode.value.id
+  busyEpisode.value = ep.id
   try {
-    const result = await window.baoyi.video.scrapeEpisode(props.id, selectedEpisode.value.id)
+    const result = await window.baoyi.video.scrapeEpisode(props.id, ep.id, source)
     await refreshLibrary()
     success(result.warnings.length ? tr("资料已更新；") + result.warnings[0] : tr("已更新本集资料与图片"))
   } catch (e) {
@@ -137,9 +143,14 @@ async function pickEpisodeImage(role: 'poster' | 'thumbnail'): Promise<void> {
   }
 }
 
-async function saveEpisode(patch: Partial<Episode>): Promise<void> {
-  if (!selectedEpisode.value || busyEpisode.value) return
-  const episodeId = selectedEpisode.value.id
+let pendingEpisodeSave: Promise<Episode | null> = Promise.resolve(null)
+function saveEpisode(patch: Partial<Episode>, episodeId = selectedEpisode.value?.id): Promise<Episode | null> {
+  if (!episodeId) return Promise.resolve(null)
+  pendingEpisodeSave = pendingEpisodeSave.then(() => persistEpisode(episodeId, patch))
+  return pendingEpisodeSave
+}
+
+async function persistEpisode(episodeId: string, patch: Partial<Episode>): Promise<Episode | null> {
   busyEpisode.value = episodeId
   try {
     const result = await window.baoyi.video.updateEpisode(episodeId, patch)
@@ -149,8 +160,10 @@ async function saveEpisode(patch: Partial<Episode>): Promise<void> {
     }
     store.merge(result.item)
     success(tr("已保存单集资料"))
+    return result.episode || null
   } catch (cause) {
     error(tr("保存单集资料失败：") + errorMessage(cause))
+    return null
   } finally {
     busyEpisode.value = ''
   }
@@ -423,11 +436,16 @@ async function changeType(value: string): Promise<void> {
   }
 }
 
-const { save, commitTags, toggleArchive, reveal, copyPath } = useResourceDetail({
+const { save, toggleArchive, reveal, copyPath } = useResourceDetail({
   item,
   reveal: (id) => window.baoyi.video.revealInFolder(id),
   update: (current, patch) => store.update(current.id, patch),
 })
+
+async function saveTags(raw: string): Promise<string | null> {
+  const tags = [...new Set(raw.split(/[,，、]/).map(tag => tag.trim()).filter(Boolean))].slice(0, 8)
+  return (await save({ tags }))?.tags.join('、') ?? null
+}
 
 async function unprotect(fields: string[]): Promise<void> {
   if (!item.value) return
@@ -696,7 +714,7 @@ function viewCollection(name: string): void {
             :present-count="presentCount"
             @update:editing="(v) => (editing = v)"
             @save="save"
-            @commit-tags="commitTags"
+            :save-tags="saveTags"
             @change-type="changeType"
             @filter-tag="filterByTag"
             @copy-path="copyPath"
@@ -764,7 +782,8 @@ function viewCollection(name: string): void {
             @pick-episode-image="pickEpisodeImage"
             @remove-episode="(id) => (removalEpisode = id)"
             @save-episode="saveEpisode"
-            @save-work="save"
+            :save-work="save"
+            :save-episode="(id, patch) => saveEpisode(patch, id)"
             @filter-tag="filterByTag"
             @open-url="openUrl"
           />
@@ -788,7 +807,8 @@ function viewCollection(name: string): void {
             @pick-episode-image="pickEpisodeImage"
             @remove-episode="(id) => (removalEpisode = id)"
             @save-episode="saveEpisode"
-            @save-work="save"
+            :save-work="save"
+            :save-episode="(id, patch) => saveEpisode(patch, id)"
             @filter-tag="filterByTag"
             @open-url="openUrl"
           />

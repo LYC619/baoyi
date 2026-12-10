@@ -6,7 +6,7 @@ import type {VideoFrameState} from '@/types/video-preview'
 const props=defineProps<{anchor:HTMLElement;closing?:boolean;state:VideoFrameState|null;message:string;label:string;position:number}>()
 const emit=defineEmits<{enter:[];leave:[];close:[];seek:[number];play:[];open:[]}>()
 const box=ref({left:0,top:0,width:320}),root=ref<HTMLElement>()
-function place(){const a=props.anchor.getBoundingClientRect(),width=Math.min(320,window.innerWidth-24),height=width*9/16+48;box.value={width,left:Math.max(12,Math.min(window.innerWidth-width-12,a.left+(a.width-width)/2)),top:Math.max(48,Math.min(window.innerHeight-height-12,a.top>=height+60?a.top-height-8:a.bottom+8))}}
+function place(){const a=props.anchor.getBoundingClientRect(),width=Math.min(280,Math.max(220,Math.round(a.width*1.45)),window.innerWidth-24),height=width*9/16+44;box.value={width,left:Math.max(12,Math.min(window.innerWidth-width-12,Math.round(a.left+(a.width-width)/2))),top:Math.max(48,Math.min(window.innerHeight-height-12,Math.round(a.top+(a.height-height)/2)))}}
 const frameIndex=computed(()=>{const times=props.state?.times||[],target=props.position*(props.state?.duration||0);return Math.max(0,times.reduce((best,time,index)=>Math.abs(time-target)<Math.abs(times[best]-target)?index:best,0))})
 const frameStyle=computed(()=>({backgroundImage:`url("${props.state?.url||''}")`,backgroundSize:'600% 400%',backgroundPosition:`${frameIndex.value%6*20}% ${Math.floor(frameIndex.value/6)*100/3}%`}))
 let animation=0,pendingPosition=0

@@ -185,11 +185,26 @@ await test('unconfirmed playlist order does not override a legacy episode number
 
 await test('directory rename recovers when the process stopped before SQLite remapping', f => {
   const old = f.legacy(), target = path.join(f.library, 'Example series')
+  getVideoWorkLibrary(f.db, old.id)
+  const artworkDir = path.join(old.directory, '.baoyi', 'artwork')
+  fs.mkdirSync(artworkDir, { recursive: true })
+  const oldThumb = path.join(artworkDir, 'work-thumb.png'), epThumb = path.join(artworkDir, 'ep-thumb.png')
+  fs.writeFileSync(oldThumb, 'png'); fs.writeFileSync(epThumb, 'png')
+  f.db.prepare('UPDATE video_meta SET thumbnail_path = ? WHERE resource_id = ?').run(oldThumb, old.id)
+  const epId = listEpisodes(f.db, old.id)[0].id
+  f.db.prepare('UPDATE episode SET thumbnail_path = ? WHERE id = ?').run(epThumb, epId)
   const identity = fs.lstatSync(old.directory)
   const change: VideoDirectoryChange = { from: old.directory, to: target, identity: { dev: identity.dev, ino: identity.ino } }
   fs.renameSync(old.directory, target)
   promoteDownloadDirectory(f.db, old.id, change, () => {})
   assert.equal(getVideo(f.db, old.id)?.path, target)
+  assert.equal(getVideo(f.db, old.id)?.thumbnail_path, path.join(target, '.baoyi', 'artwork', 'work-thumb.png'))
+  assert.equal(listEpisodes(f.db, old.id)[0].thumbnail_path, path.join(target, '.baoyi', 'artwork', 'ep-thumb.png'))
+  // Simulate legacy row whose thumbnail_path stayed at old.directory before 0.20.11
+  f.db.prepare('UPDATE video_meta SET thumbnail_path = ? WHERE resource_id = ?').run(oldThumb, old.id)
+  f.db.prepare('UPDATE episode SET thumbnail_path = ? WHERE id = ?').run(epThumb, epId)
+  assert.equal(getVideo(f.db, old.id)?.thumbnail_path, path.join(target, '.baoyi', 'artwork', 'work-thumb.png'))
+  assert.equal(listEpisodes(f.db, old.id)[0].thumbnail_path, path.join(target, '.baoyi', 'artwork', 'ep-thumb.png'))
   assert.equal(change.applied, true)
   assert.ok(fs.existsSync(path.join(target, path.basename(old.file))))
 })

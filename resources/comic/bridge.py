@@ -16,7 +16,7 @@ import threading
 import time
 from urllib.parse import urlsplit
 
-API_HOSTS = ('www.cdnhjk.net', 'www.cdngwc.cc', 'www.cdngwc.net', 'www.cdngwc.club')
+API_HOSTS = ('www.cdngwc.net', 'www.cdnbtd.cc', 'www.cdnutc.cc', 'www.cdngwc.club')
 IMAGE_HOSTS = ('cdn-msp.jmapiproxy1.cc', 'cdn-msp.jmapiproxy2.cc', 'cdn-msp2.jmapiproxy2.cc',
                'cdn-msp3.jmapiproxy2.cc', 'cdn-msp.jmapinodeudzn.net', 'cdn-msp3.jmapinodeudzn.net')
 ADAPTER_VERSION = 'jmcomic-2.7.11/baoyi-1'
@@ -29,9 +29,9 @@ job_handle = None
 
 
 class AdapterError(Exception):
-    def __init__(self, code, message, retry_at=0):
+    def __init__(self, code, message, retry_at=0, status_code=0):
         super().__init__(message)
-        self.code, self.retry_at = code, retry_at
+        self.code, self.retry_at, self.status_code = code, retry_at, status_code
 
 
 def check_cancel():
@@ -123,15 +123,28 @@ def network(jm, proxies, api_host):
     from jmcomic.common import CurlCffiSessionPostman
 
     class BoundedPostman(CurlCffiSessionPostman):
+        preferred_api_host = None
+
         def get(self, url, **kwargs):
-            # Upstream retry_times=0 avoids a second retry loop. Only transport
-            # failures rotate fixed API mirrors; access/limit errors stay visible.
+            # Upstream retry_times=0 avoids a second retry loop. Rotate fixed API
+            # mirrors on transport errors, single-mirror DNS poison, or 404/5xx
+            # origin faults; keep 401/403/429 and unexpected 3xx immediately visible.
             host = urlsplit(url).hostname
-            candidates = (host, *(h for h in API_HOSTS if h != host)) if host in API_HOSTS else (host,)
+            if host in API_HOSTS:
+                ordered = (self.preferred_api_host, host, *API_HOSTS) if self.preferred_api_host in API_HOSTS else (host, *API_HOSTS)
+                candidates = tuple(dict.fromkeys(ordered))
+            else:
+                candidates = (host,)
             for index, candidate in enumerate(candidates):
                 try:
-                    return self.fetch(url.replace('https://'+str(host)+'/', 'https://'+str(candidate)+'/', 1), **kwargs)
-                except AdapterError:
+                    response = self.fetch(url.replace('https://'+str(host)+'/', 'https://'+str(candidate)+'/', 1), **kwargs)
+                    if candidate in API_HOSTS:
+                        self.preferred_api_host = candidate
+                    return response
+                except AdapterError as cause:
+                    retryable_http = cause.code == 'http' and (cause.status_code in (404, 408) or cause.status_code >= 500)
+                    if index < len(candidates)-1 and (cause.code == 'source_address' or retryable_http):
+                        continue
                     raise
                 except requests.RequestsError:
                     if index == len(candidates)-1:
@@ -150,7 +163,7 @@ def network(jm, proxies, api_host):
             # A configured proxy owns DNS resolution (including common fake-IP
             # modes). Direct requests still reject private/local DNS answers.
             allowed_url(url, image=image, resolve=not route)
-            kwargs.update(allow_redirects=False, timeout=(10, 30), stream=True, proxies={'all': route} if route else {})
+            kwargs.update(allow_redirects=False, timeout=(8, 25) if image else (5, 12), stream=True, proxies={'all': route} if route else {})
             limit = max_bytes or (MAX_BYTES if image else 8 * 1024 ** 2)
             response = self.session.get(url, **kwargs)
             try:
@@ -161,7 +174,7 @@ def network(jm, proxies, api_host):
                 if response.status_code in (401, 403):
                     raise AdapterError('access_required', '来源拒绝访问或需要验证，请检查代理及来源访问状态')
                 if response.status_code != 200:
-                    raise AdapterError('http', f'来源响应 HTTP {response.status_code}')
+                    raise AdapterError('http', f'来源响应 HTTP {response.status_code}', status_code=response.status_code)
                 size, chunks = 0, []
                 handle = open(output, 'xb') if output else None
                 try:
@@ -196,7 +209,8 @@ def network(jm, proxies, api_host):
         ca_path = certifi.where().encode('mbcs')
         options['curl_options'] = {CurlOpt.CAINFO: ca_path, CurlOpt.PROXY_CAINFO: ca_path}
     postman = BoundedPostman(options)
-    client = jm.JmApiClient(postman, [api_host], retry_times=0)
+    domain_list = [api_host, *(h for h in API_HOSTS if h != api_host)] if api_host in API_HOSTS else [api_host]
+    client = jm.JmApiClient(postman, domain_list, retry_times=1)
     return client, postman
 
 
@@ -263,7 +277,7 @@ def preview_cover(jm, postman, work_id):
                 emit('cover', value='data:image/jpeg;base64,'+base64.b64encode(output.getvalue()).decode('ascii'))
                 return
         except AdapterError as cause:
-            if cause.code in ('access_required', 'rate_limited', 'source_url', 'source_address', 'proxy', 'cancelled', 'size'):
+            if cause.code in ('access_required', 'rate_limited', 'source_url', 'proxy', 'cancelled', 'size'):
                 raise
         except Exception:
             check_cancel()  # Missing covers can try another approved image host.
@@ -385,7 +399,7 @@ def browse(jm, client, request):
 
 
 def main():
-    global job_id
+    global job_id, API_HOSTS
     raw = sys.stdin.buffer.readline(8*1024**2+1)
     if len(raw) > 8*1024**2:
         raise AdapterError('input', '任务输入过大')
@@ -408,6 +422,11 @@ def main():
     threading.Thread(target=listen, daemon=True).start()
     threading.Thread(target=heartbeat, daemon=True).start()
     own_windows_job()
+    extra_hosts = request.get('apiHosts')
+    if isinstance(extra_hosts, list):
+        safe_extra = [h.strip().lower() for h in extra_hosts[:16] if isinstance(h, str) and 4 <= len(h.strip()) <= 120 and re.fullmatch(r'[a-z0-9-]+(?:\.[a-z0-9-]+)+', h.strip().lower()) and not re.fullmatch(r'\d+(?:\.\d+){3}', h.strip())]
+        if safe_extra:
+            API_HOSTS = tuple(dict.fromkeys([*safe_extra, *API_HOSTS]))
     jm = load_library(sys.argv[1])
     client, postman = client_for(jm, request.get('proxies', {}))
     try:

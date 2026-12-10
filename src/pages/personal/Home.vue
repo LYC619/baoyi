@@ -291,7 +291,7 @@ function saved(record: PersonalRecord) {
         </div>
         <div class="personal-focus" :aria-label="$t('近期要处理')">
           <button @click="view.todoView='active';go('todo')"><span>{{ $t("未完成待办") }}</span><strong>{{ pendingTodos.length }}</strong><small>{{ overdueTodos.length ? overdueTodos.length + $t(' 项已逾期') : $t('按自己的节奏推进') }}</small></button>
-          <button @click="assetView.status=dueAssets.length?'reminding':'all';go('asset')"><span>{{ $t("到期事项") }}</span><strong>{{ dueAssets.length }}</strong><small>{{ $t("已到期及 {p0} 天内", {p0: (preferences.remindDays)}) }}</small></button>
+          <button @click="Object.assign(assetView,{query:'',category:'',status:dueAssets.length?'reminding':'all'});go('asset')"><span>{{ $t("到期事项") }}</span><strong>{{ dueAssets.length }}</strong><small>{{ $t("已到期及 {p0} 天内", {p0: (preferences.remindDays)}) }}</small></button>
           <button @click="router.push('/project')"><span>{{ $t("进行中的项目") }}</span><strong>{{ activeProjects.length }}</strong><small>{{ $t("实践与维护中的工作") }}</small></button>
         </div>
         <div class="personal-overview">
@@ -493,6 +493,7 @@ function saved(record: PersonalRecord) {
           @remove="remove" /></template
       ><template v-else-if="section === 'asset'"
         ><AssetGrid
+          :view="assetView"
           v-if="!selected"
           :records="list('asset')"
           :categories="preferences.assetCategories"

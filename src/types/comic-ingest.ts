@@ -23,6 +23,7 @@ export interface JobLogEntry {at:number;status:ComicIngestJob['status'];phase:st
 export interface ComicLogEntry extends JobLogEntry {phase:ComicPhase}
 export interface ComicIngestApi {
   defaults():Promise<{proxy:ComicProxy}>;
+  saveDefaults(proxy:ComicProxy):Promise<{proxy:ComicProxy}>;
   browse(query:ComicBrowseQuery,proxy:ComicProxy):Promise<ComicBrowseResult>;
   cover(workId:string,proxy:ComicProxy):Promise<string>;
   cancelBrowse():Promise<void>;

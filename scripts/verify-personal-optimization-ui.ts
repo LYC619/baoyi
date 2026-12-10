@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
+import { expect } from 'playwright/test'
 import { createRequire } from 'node:module'
 import { DatabaseSync } from 'node:sqlite'
 import { initSchema } from '../electron/services/storage/schema.ts'
@@ -38,6 +39,20 @@ async function tab(name:string){await page.locator('.personal-home > .ws-sidebar
 async function check(name:string,run:()=>Promise<void>){await run();checks.push(name);console.log('PASS '+name)}
 try{
  await open()
+ await check('overview due shortcut resets asset filters on every visit',async()=>{
+  const due=page.locator('.personal-focus button').filter({hasText:'到期事项'})
+  const filter=page.getByLabel('背包到期筛选',{exact:true})
+  for(let visit=0;visit<2;visit++){
+   await tab('总览');await due.click()
+   await expect(filter).toHaveValue('reminding')
+   await expect(page.locator('.asset-card')).toHaveCount(2)
+   await expect(page.locator('.asset-card').filter({hasText:'过期设备'})).toHaveCount(1)
+   await filter.selectOption('undated')
+   await expect(page.locator('.asset-card')).toHaveCount(1)
+   await expect(page.locator('.asset-card')).toContainText('待整理证件')
+  }
+  await tab('总览')
+ })
  await check('overview uses configured due range and direct manual capture without AI',async()=>{
   assert.equal(await page.locator('.personal-focus button').nth(1).locator('strong').textContent(),'2')
   await page.getByRole('button',{name:'记一项资产',exact:true}).click();await page.getByRole('dialog').waitFor()

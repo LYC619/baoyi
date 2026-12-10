@@ -41,5 +41,5 @@ export async function audioResponse(db:SqlDb,request:Request):Promise<Response> 
     headers['Content-Length']=String(Math.max(0,end-start+1))
     const body=size?Readable.toWeb(fs.createReadStream(file,{start,end})):null
     return new Response(body as ReadableStream|null,{status:range?206:200,headers})
-  }catch{return new Response('Audio unavailable',{status:404})}
+  }catch{return new Response('Audio unavailable',{status:404,headers:{'Cache-Control':'no-store'}})}
 }

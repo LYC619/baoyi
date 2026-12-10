@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { _electron } from 'playwright'
+import { expect } from 'playwright/test'
 import { initSchema } from '../electron/services/storage/schema.ts'
 import { DocumentLibrary } from '../electron/workspace/documents.ts'
 import { KINDS } from '../electron/kinds/index.ts'
@@ -150,14 +151,50 @@ try {
   await page.locator('.settings').waitFor({ state: 'hidden' })
   await page.keyboard.press('Control+,')
   await page.locator('.settings').waitFor()
-  await page.locator('.settings .nav').getByRole('button', { name: '网络代理', exact: true }).click()
-  await page.getByRole('heading', { name: '应用出站代理', exact: true }).waitFor()
+  assert.equal(await page.locator('.settings .nav').getByRole('button', { name: '网络代理', exact: true }).count(), 0)
+  await page.locator('.scope-nav').getByRole('button', { name: '图片', exact: true }).click()
+  await page.locator('.settings .nav').getByRole('button', { name: '网络与代理', exact: true }).click()
+  await page.getByRole('heading', { name: '在线漫画网络与代理', exact: true }).waitFor()
   await page.locator('.scope-nav').getByRole('button', { name: '游戏', exact: true }).click()
   await page.locator('.settings .head__module').filter({ hasText: '游戏' }).waitFor()
   await page.getByRole('button', { name: '返回', exact: true }).click()
   await page.waitForFunction(() => location.hash.startsWith('#/document'))
   await page.keyboard.press('Control+Shift+k')
   await page.locator('dialog.global-search-dialog[open]').waitFor()
+  await page.locator('#global-search-input').fill('标签验收')
+  await page.locator('.gs-row').filter({ hasText: '标签验收' }).first().waitFor()
+  await app.evaluate(({ ipcMain }) => {
+    const original = (ipcMain as any)._invokeHandlers.get('app:global-search')
+    const state: any = (globalThis as any).__searchRace = { original, releases: {} }
+    ipcMain.removeHandler('app:global-search')
+    ipcMain.handle('app:global-search', async (event, ...args) => {
+      if (['没有这本书', '隔离标签测试'].includes(args[0])) {
+        await new Promise(resolve => { state.releases[args[0]] = resolve })
+      }
+      return original(event, ...args)
+    })
+  })
+  try {
+    const input = page.locator('#global-search-input'), dialog = page.locator('dialog.global-search-dialog[open]')
+    const from = await page.evaluate(() => location.hash)
+    await input.fill('没有这本书')
+    await expect.poll(() => app.evaluate(() => !!(globalThis as any).__searchRace.releases['没有这本书'])).toBe(true)
+    await input.fill('隔离标签测试')
+    await expect.poll(() => app.evaluate(() => !!(globalThis as any).__searchRace.releases['隔离标签测试'])).toBe(true)
+    await app.evaluate(() => (globalThis as any).__searchRace.releases['没有这本书']())
+    await input.press('Enter')
+    await expect(dialog).toBeVisible(); await expect(dialog.getByRole('status')).toHaveText('正在搜索…')
+    await expect(dialog.locator('.gs-row')).toHaveCount(0)
+    assert.equal(await page.evaluate(() => location.hash), from)
+    await app.evaluate(() => (globalThis as any).__searchRace.releases['隔离标签测试']())
+    await expect(dialog.getByRole('status')).toHaveCount(0)
+  } finally {
+    await app.evaluate(({ ipcMain }) => {
+      const state = (globalThis as any).__searchRace
+      Object.values(state.releases).forEach((release: any) => release())
+      ipcMain.removeHandler('app:global-search'); ipcMain.handle('app:global-search', state.original)
+    })
+  }
   await page.locator('#global-search-input').fill('标签验收')
   await page.locator('.gs-row').filter({ hasText: '标签验收' }).first().waitFor()
   await page.keyboard.press('Enter')

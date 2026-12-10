@@ -13,8 +13,9 @@ import { getSettings, patchSettings } from './services/storage/settings-store.ts
 import { interruptRunningTasks } from './services/storage/task-records.ts'
 import { discoveryPoster, posterReferenced, posterResponse } from './services/media/poster-protocol'
 import { initPortable } from './services/storage/portable'
-import { initProxy, setHanimeHostsEnabled } from './services/network/proxy'
-import { buildHanimeHostResolverRules, pickStartupIp } from './services/hanime/hanime-network-rules'
+import { initProxy, setBuiltinCloudflarePool, setHanimeHostsEnabled } from './services/network/proxy'
+import { mergeCloudflarePool, refreshBuiltinNetworkPool } from './services/network/builtin-pool-updater.ts'
+import { buildBuiltinHostResolverRules, pickStartupIp } from './services/hanime/hanime-network-rules'
 import { startHeartbeat } from './services/system/timing.ts'
 import { imageResponse } from './kinds/image/protocol.ts'
 import { closeImageThumbnails } from './kinds/image/thumbnails.ts'
@@ -63,13 +64,22 @@ const hanimeStartup = (() => {
   if (!primaryInstance) return { enabled: false, ip: pickStartupIp() }
   try {
     const s = readStartupNetworkSettings()
-    return { enabled: s.hanime_builtin_hosts !== false, ip: pickStartupIp(s.hanime_hosts_active_ip) }
+    const pool = mergeCloudflarePool(s.builtin_custom_ips, s.builtin_cloudflare_ips)
+    return { enabled: s.hanime_builtin_hosts !== false, image: s.image_builtin_hosts !== false, ip: pickStartupIp(s.hanime_hosts_active_ip, pool), pool }
   } catch (cause) { startupError = cause; return { enabled: false, ip: pickStartupIp() } }
 })()
-if (hanimeStartup.enabled) app.commandLine.appendSwitch('host-resolver-rules', buildHanimeHostResolverRules(undefined, hanimeStartup.ip))
+const startupRules = buildBuiltinHostResolverRules(hanimeStartup.ip, hanimeStartup.enabled, Boolean(hanimeStartup.image))
+if (startupRules) app.commandLine.appendSwitch('host-resolver-rules', startupRules)
 setHanimeHostsEnabled(hanimeStartup.enabled, {
   startupIp: hanimeStartup.ip,
-  remember: (ip) => { patchSettings(getDb(), { hanime_hosts_active_ip: ip }) }
+  pool: hanimeStartup.pool,
+  remember: (ip) => { patchSettings(getDb(), { hanime_hosts_active_ip: ip }) },
+  onExhausted: async () => {
+    const cur = getSettings(getDb())
+    const refreshed = await refreshBuiltinNetworkPool({ scope: 'cloudflare', customRaw: cur.builtin_custom_ips, cachedCloudflareIps: cur.builtin_cloudflare_ips })
+    patchSettings(getDb(), { builtin_cloudflare_ips: refreshed.cloudflareIps, hanime_hosts_active_ip: refreshed.fastestIp || cur.hanime_hosts_active_ip, builtin_pool_updated_at: refreshed.updatedAt })
+    return mergeCloudflarePool(cur.builtin_custom_ips, refreshed.cloudflareIps)
+  }
 })
 
 const APP_ROOT = path.join(__dirname, '..')
@@ -217,7 +227,10 @@ if (!primaryInstance) {
     ipc = registerIpcHandlers(getWindow, activity)
     // 代理不 await：它只影响联网刮削，拦住建窗口不值得。里面自己吞异常 ——
     // 填错一个代理地址不该变成「应用打不开」
-    proxyWork = initProxy(() => getSettings(getDb()).proxy)
+    proxyWork = initProxy(() => {
+      const s = getSettings(getDb())
+      return { video: s.proxy, image: s.image_proxy ?? '', imageHosts: s.image_builtin_hosts !== false }
+    })
     createWindow()
     imageSync=new ImageFolderSync(getDb,()=>{if(mainWindow&&!mainWindow.isDestroyed())mainWindow.webContents.send('image:changed')},isWritingTo)
     imageSync.start()
@@ -230,6 +243,23 @@ if (!primaryInstance) {
       }).catch(cause => console.warn('[抱一] 快照整理未完成，原件保留：', cause))
     }, 5000)
     archiveTimer.unref()
+    if (!process.env.BAOYI_TEST_DATA_DIR && !process.env.BAOYI_USER_DATA_DIR && !app.commandLine.hasSwitch('user-data-dir')) {
+      const poolTimer = setTimeout(() => {
+        if (quitting.stopping) return
+        const cur = getSettings(getDb())
+        if ((cur.hanime_builtin_hosts === false && cur.image_builtin_hosts === false) || Date.now() - (cur.builtin_pool_updated_at ?? 0) < 24 * 3600_000) return
+        void refreshBuiltinNetworkPool({ scope: 'all', customRaw: cur.builtin_custom_ips, cachedCloudflareIps: cur.builtin_cloudflare_ips, cachedJmHosts: cur.jm_api_hosts }).then((res) => {
+          if (quitting.stopping) return
+          patchSettings(getDb(), {
+            ...(res.cloudflareOk ? { builtin_cloudflare_ips: res.cloudflareIps, hanime_hosts_active_ip: res.fastestIp || cur.hanime_hosts_active_ip } : {}),
+            ...(res.jmOk ? { jm_api_hosts: res.jmApiHosts } : {}),
+            builtin_pool_updated_at: res.updatedAt
+          })
+          if (res.cloudflareOk) setBuiltinCloudflarePool(mergeCloudflarePool(cur.builtin_custom_ips, res.cloudflareIps), { activeIp: res.fastestIp })
+        }).catch(() => { /* best-effort background pool keep-alive */ })
+      }, 12_000)
+      poolTimer.unref()
+    }
 
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) createWindow()

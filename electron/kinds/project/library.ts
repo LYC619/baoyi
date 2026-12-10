@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto'
-import { existsSync } from 'node:fs'
+import { createHash, randomUUID } from 'node:crypto'
+import { existsSync, promises as fsp } from 'node:fs'
 import path from 'node:path'
 import {ensureResourceCategory} from '../../services/taxonomy/resource-taxonomy.ts'
 import type { SqlDb } from '../../services/storage/schema.ts'
@@ -22,12 +22,97 @@ export function validateProjectEntries(value:unknown):ProjectEntry[]{
     return {id,label,type:e.type,path:target,role:str(e.role,60,'用途'),args:e.args,cwd,resourceId:str(e.resourceId,128,'关联资源')}
   })
 }
+/** 外部 EXE 入口启动信任记录：存进 settings 内部键（不升 _schema，也不随元数据 JSON 备份跨机带入）。 */
+export const PROJECT_LAUNCH_TRUST_KEY = '_project_launch_trust'
+export function projectLaunchTrustHash(executablePath: string, args: unknown, cwd: unknown): string {
+  const normalizedCwd = typeof cwd === 'string' && cwd.trim() ? path.resolve(cwd.trim()).toLowerCase() : ''
+  return createHash('sha256')
+    .update(JSON.stringify([path.resolve(executablePath).toLowerCase(), Array.isArray(args) ? args : [], normalizedCwd]))
+    .digest('hex')
+}
+export function readProjectLaunchTrust(db: SqlDb): string[] {
+  try {
+    const row = db.prepare('SELECT value FROM settings WHERE key=?').get(PROJECT_LAUNCH_TRUST_KEY) as { value: string } | undefined
+    const v = row ? JSON.parse(row.value) : []
+    return Array.isArray(v) ? v.filter((x: unknown): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+export function isProjectLaunchTrusted(db: SqlDb, hash: string): boolean {
+  return readProjectLaunchTrust(db).includes(hash)
+}
+export function recordProjectLaunchTrust(db: SqlDb, hash: string): void {
+  const next = [...readProjectLaunchTrust(db).filter((h) => h !== hash), hash].slice(-500)
+  db.prepare('INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(PROJECT_LAUNCH_TRUST_KEY, JSON.stringify(next))
+}
+
+/** 项目目录存在状态缓存：列表不做同步磁盘 IO，后台异步校验，变化时经 onChanged 推送（ipc 接 project:changed）。 */
+const availKey = (p: string): string => (process.platform === 'win32' ? p.toLowerCase() : p)
+const availability = new Map<string, boolean>()
+let checking: Promise<void> | null = null
+let queuedPaths: string[] | null = null
+export const projectAvailability = {
+  onChanged: null as null | (() => void),
+  /** 仅测试/调试用：等待当前及排队中的后台校验全部结束 */
+  idle: async (): Promise<void> => {
+    while (checking) await checking
+  },
+  clear: () => {
+    availability.clear()
+    queuedPaths = null
+  }
+}
+function scheduleAvailabilityCheck(paths: string[]): void {
+  if (checking) {
+    queuedPaths = paths
+    return
+  }
+  const run = (targetPaths: string[]) => {
+    checking = (async () => {
+      let changed = false
+      const activeKeys = new Set<string>()
+      for (let i = 0; i < targetPaths.length; i += 32) {
+        const batch = targetPaths.slice(i, i + 32)
+        const states = await Promise.all(batch.map((p) => fsp.access(p).then(() => true, () => false)))
+        batch.forEach((p, j) => {
+          const key = availKey(p)
+          activeKeys.add(key)
+          if (availability.get(key) !== states[j]) {
+            if (availability.has(key) || !states[j]) changed = true
+            availability.set(key, states[j])
+          }
+        })
+      }
+      for (const key of availability.keys()) {
+        if (!activeKeys.has(key)) availability.delete(key)
+      }
+      if (changed) {
+        try { projectAvailability.onChanged?.() } catch { /* 推送失败不影响列表 */ }
+      }
+    })().finally(() => {
+      checking = null
+      const next = queuedPaths
+      queuedPaths = null
+      if (next) run(next)
+    })
+  }
+  run(paths)
+}
+const LIST_COLUMNS="r.id,r.path,r.name_zh,r.summary,r.category,r.tags,r.notes,r.created_at,r.updated_at,r.last_used_at,p.origin,p.status,p.group_name,p.pinned,p.version,p.entries,p.default_entry,p.evidence,substr(c.current_text,1,90) AS context_current,substr(c.next_text,1,90) AS context_next"
+const FROM_PROJECT="FROM resource r JOIN project_meta p ON p.resource_id=r.id LEFT JOIN project_context c ON c.resource_id=r.id"
 export class ProjectLibrary {
   db:SqlDb
   constructor(db:SqlDb){this.db=db}
-  private item(r:Row):ProjectItem{return {id:r.id,path:r.path,name:r.name_zh,summary:r.summary||'',category:r.category,source:r.origin,state:r.status,group:r.group_name,tags:JSON.parse(r.tags||'[]'),pinned:!!r.pinned,notes:r.notes||'',version:r.version,entries:validateProjectEntries(JSON.parse(r.entries)),defaultEntryId:r.default_entry,evidence:r.evidence,createdAt:r.created_at,updatedAt:r.updated_at,lastOpenedAt:r.last_used_at||0,available:existsSync(r.path),contextPreview:{current:(r.context_current||'').slice(0,90),next:(r.context_next||'').slice(0,90)}}}
-  list():ProjectItem[]{return (this.db.prepare("SELECT r.*,p.*,substr(c.current_text,1,90) AS context_current,substr(c.next_text,1,90) AS context_next FROM resource r JOIN project_meta p ON p.resource_id=r.id LEFT JOIN project_context c ON c.resource_id=r.id WHERE r.kind='project' ORDER BY p.pinned DESC,r.last_used_at DESC,r.updated_at DESC").all() as Row[]).map(r=>this.item(r))}
-  get(id:string):ProjectItem|null{const r=this.db.prepare("SELECT r.*,p.*,substr(c.current_text,1,90) AS context_current,substr(c.next_text,1,90) AS context_next FROM resource r JOIN project_meta p ON p.resource_id=r.id LEFT JOIN project_context c ON c.resource_id=r.id WHERE r.id=? AND r.kind='project'").get(id) as Row|undefined;return r?this.item(r):null}
+  private item(r:Row,available:boolean,entries:ProjectEntry[]):ProjectItem{return {id:r.id,path:r.path,name:r.name_zh,summary:r.summary||'',category:r.category,source:r.origin,state:r.status,group:r.group_name,tags:JSON.parse(r.tags||'[]'),pinned:!!r.pinned,notes:r.notes||'',version:r.version,entries,defaultEntryId:r.default_entry,evidence:r.evidence,createdAt:r.created_at,updatedAt:r.updated_at,lastOpenedAt:r.last_used_at||0,available,contextPreview:{current:r.context_current||'',next:r.context_next||''}}}
+  list():ProjectItem[]{
+    const rows=this.db.prepare(`SELECT ${LIST_COLUMNS} ${FROM_PROJECT} WHERE r.kind='project' ORDER BY p.pinned DESC,r.last_used_at DESC,r.updated_at DESC`).all() as Row[]
+    // 入口写入时已校验；列表只解析，坏数据退回空数组而不是让整个列表失败
+    const items=rows.map(r=>{let entries:ProjectEntry[]=[];try{const v=JSON.parse(r.entries||'[]');if(Array.isArray(v))entries=v}catch{/* 坏 JSON 视为无入口 */}return this.item(r,availability.get(availKey(r.path))??true,entries)})
+    scheduleAvailabilityCheck(rows.map(r=>r.path))
+    return items
+  }
+  get(id:string):ProjectItem|null{const r=this.db.prepare(`SELECT ${LIST_COLUMNS} ${FROM_PROJECT} WHERE r.id=? AND r.kind='project'`).get(id) as Row|undefined;if(!r)return null;const ok=existsSync(r.path);availability.set(availKey(r.path),ok);return this.item(r,ok,validateProjectEntries(JSON.parse(r.entries)))}
   register(scan:ProjectCandidate,defaultState:ProjectItem['state']='active'):ProjectItem{
     if(!path.isAbsolute(scan.path))throw new Error('项目路径无效')
     const existing=this.db.prepare('SELECT id,kind FROM resource WHERE path=? COLLATE NOCASE').get(scan.path) as Row|undefined

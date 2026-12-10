@@ -389,7 +389,7 @@ export function parseDetail(html: string, base = HANIME_BASE): HanimeDetail {
   const wrap =
     root.querySelector('div.video-playlist-wrapper') || root.querySelector('div[id=video-playlist-wrapper]')
   const scroll = wrap?.querySelector('#playlist-scroll') ?? null
-  const seriesName = text(wrap?.querySelector('#playlist-top-block h4 a'))
+  const seriesName = text(wrap?.querySelector('#playlist-top-block h4 a')) || text(wrap?.querySelector('div > div > h4'))
 
   const episodes: HanimeEpisode[] = []
   const seen = new Set<string>()

@@ -26,6 +26,7 @@
  * 会命中同一个详情页。
  */
 
+import { HANIME_BROWSER_UA } from '../../../services/hanime/hanime-network-rules.ts'
 import {
   HANIME_BASE,
   parseDetail,
@@ -47,9 +48,8 @@ const TIMEOUT = 15_000
  */
 export const MAX_HANIME_FETCHES = 4
 
-/** 装成一个普通 Chrome。Electron 默认 UA 带 `Electron/`，那是显眼的非浏览器标记 */
-const UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36'
+/** 与内置 Chromium 主版本对齐的浏览器 UA。Electron 默认 UA 带 `Electron/`，会被 Cloudflare 直接拦截 */
+const UA = HANIME_BROWSER_UA
 
 /**
  * 进程内缓存，按 URL。
@@ -105,6 +105,16 @@ export function fetchHanimeResource(
 }
 
 /**
+ * 识别出口 IP / 归属地被站点硬封禁（如日本代理节点或机房黑名单 IP 返回 `you have been blocked`）：
+ * 这类拦截无法靠点过 Cloudflare 验证页解除，必须提示用户切回直连+内置连接或更换节点。
+ */
+export function looksLikeIpBlocked(html: string): boolean {
+  const s = String(html ?? '')
+  if (s.length > 200_000) return false
+  return /\byou have been blocked\b|error[\s_-]*code\s*[:#]?\s*(?:1005|1006|1007|1008|1020)\b/i.test(s)
+}
+
+/**
  * Cloudflare 挑战页的特征。
  *
  * 挑战页是 200 + 一段 JS，不是 403 —— 所以只能看内容。这几个标记里
@@ -156,7 +166,7 @@ async function getHtml(url: string, budget: HanimeBudget): Promise<string> {
       },
       signal: AbortSignal.timeout(TIMEOUT)
     })
-  let res = await request()
+  const res = await request()
 
   let html = await res.text()
   let recoveredFromBrowser = false
@@ -170,6 +180,10 @@ async function getHtml(url: string, budget: HanimeBudget): Promise<string> {
       html = browserHtml
       recoveredFromBrowser = true
     }
+  }
+
+  if (!recoveredFromBrowser && looksLikeIpBlocked(html)) {
+    throw new Error('当前网络或代理出口 IP 被站点封禁（如日本等地节点常被拦截），请改用直连+内置连接或更换其他地区代理')
   }
 
   if (!res.ok && !recoveredFromBrowser) {

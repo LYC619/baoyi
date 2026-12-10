@@ -218,6 +218,16 @@ export function validateLanguageSetting(value: unknown): 'system' | 'zh-CN' | 'e
   return reqEnum(value, ['system', 'zh-CN', 'en'] as const, 'language')
 }
 
+export function validateDocumentGroup(value: unknown) {
+  const input = reqRecord(value, 'input')
+  return {
+    id: optId(input.id), name: reqString(input.name, 'name', { trim: true }),
+    submodule: reqEnum(input.submodule, ['reading', 'archive'] as const, 'submodule'),
+    categoryId: optId(input.categoryId), sortOrder: optNumber(input.sortOrder, 'sortOrder', { min: 0, max: 10000 }),
+    itemIds: optStringArray(input.itemIds, 'itemIds', { itemMax: 256 })
+  }
+}
+
 export function reqUrl(value: unknown, field: string, protocols: readonly string[] = ['http:', 'https:']): string {
   const raw = reqString(value, field, { max: 8192, trim: true })
   let parsed: URL

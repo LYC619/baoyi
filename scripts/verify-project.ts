@@ -245,3 +245,59 @@ test('v13 库升级新增项目表并保留既有资源与自定义分类',()=>{
     assert.equal((db.prepare('SELECT COUNT(*) n FROM resource').get() as any).n,1)
   }finally{db.close()}
 })
+
+test('外部 EXE 入口启动信任按路径/参数/工作目录哈希落库且受 500 条上限约束',async()=>{
+  const {isProjectLaunchTrusted,projectLaunchTrustHash,readProjectLaunchTrust,recordProjectLaunchTrust}=await import('../electron/kinds/project/library.ts')
+  const db=new DatabaseSync(':memory:');initSchema(db,KINDS)
+  try{
+    const h1=projectLaunchTrustHash('C:\\Tools\\App.exe',['--port','3000'],'C:\\Work\\Proj')
+    const h1Case=projectLaunchTrustHash('c:\\tools\\app.exe',['--port','3000'],'c:\\work\\proj\\')
+    const hArgs=projectLaunchTrustHash('C:\\Tools\\App.exe',['--port','4000'],'C:\\Work\\Proj')
+    const hCwd=projectLaunchTrustHash('C:\\Tools\\App.exe',['--port','3000'],'C:\\Work\\Other')
+    assert.equal(h1,h1Case,'路径与工作目录大小写和尾部斜杠应归一化')
+    assert.notEqual(h1,hArgs,'修改参数应使旧信任失效')
+    assert.notEqual(h1,hCwd,'修改工作目录应使旧信任失效')
+    assert.equal(isProjectLaunchTrusted(db,h1),false)
+    recordProjectLaunchTrust(db,h1)
+    assert.equal(isProjectLaunchTrusted(db,h1),true)
+    assert.equal(isProjectLaunchTrusted(db,hArgs),false)
+    assert.equal(isProjectLaunchTrusted(db,hCwd),false)
+    for(let i=0;i<510;i++)recordProjectLaunchTrust(db,'h-'+i)
+    const all=readProjectLaunchTrust(db)
+    assert.equal(all.length,500,'信任记录最多保留 500 条')
+    assert.equal(all.includes(h1),false,'超限时应淘汰最早记录')
+    assert.equal(all.includes('h-509'),true)
+  }finally{db.close()}
+})
+
+test('项目列表异步可用性校验并发排队不丢弃并及时反映路径失效',async()=>{
+  const {ProjectLibrary,projectAvailability}=await import('../electron/kinds/project/library.ts')
+  const {scanProjects}=await import('../electron/kinds/project/scanner.ts')
+  const db=new DatabaseSync(':memory:');initSchema(db,KINDS)
+  const base=await fs.mkdtemp(path.join(os.tmpdir(),'baoyi-project-avail-'))
+  const prevOnChanged=projectAvailability.onChanged
+  let notified=0
+  projectAvailability.clear()
+  projectAvailability.onChanged=()=>{notified++}
+  try{
+    const dirA=path.join(base,'alpha'),dirB=path.join(base,'beta')
+    await fs.mkdir(dirA);await fs.mkdir(dirB)
+    const lib=new ProjectLibrary(db)
+    const a=lib.register((await scanProjects(dirA,'single'))[0])
+    const b=lib.register((await scanProjects(dirB,'single'))[0])
+    // 第一次触发后台检查的同时立刻删除 dirB 并再次 list()，确保新列表排队不被丢弃
+    lib.list()
+    await fs.rm(dirB,{recursive:true,force:true})
+    lib.list()
+    await projectAvailability.idle()
+    const items=lib.list()
+    assert.equal(items.find(x=>x.id===a.id)?.available,true)
+    assert.equal(items.find(x=>x.id===b.id)?.available,false)
+    assert.ok(notified>=1,'目录状态变化后应推送变更通知')
+  }finally{
+    projectAvailability.onChanged=prevOnChanged
+    projectAvailability.clear()
+    db.close()
+    await fs.rm(base,{recursive:true,force:true})
+  }
+})

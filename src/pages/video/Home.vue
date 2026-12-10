@@ -14,7 +14,8 @@ import LibraryToolbarMenu from '@/components/library/LibraryToolbarMenu.vue'
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRefs, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { CheckSquare, CircleAlert, FolderPlus, ImageDown, Link, List, Search, X } from 'lucide-vue-next'
+import { CheckSquare, CircleAlert, FolderPlus, ImageDown, Link, List, Search, Smartphone, X } from 'lucide-vue-next'
+import MobileWatchDialog from '@/components/video/MobileWatchDialog.vue'
 import AudioLibrary from '@/components/video/AudioLibrary.vue'
 import {useMusic} from '@/composables/useMusic'
 import {useVideoUpdates} from '@/composables/useVideoUpdates'
@@ -99,6 +100,7 @@ const selectedIds = ref<string[]>([])
 const bulkOpen = ref(false)
 const bulkBusy = ref(false)
 const removing = ref(false)
+const mobileWatchOpen = ref(false)
 const importing = computed(() => !!videoImport.busy.value)
 // 手动展开和搜索自动展开分开记：自动展开只在有搜索 / 标签条件时存在，条件一清就整组收回；
 // 之前混在一个集合里，清空搜索后 expanded[id] 仍是 true，watcher 再跑一遍等于永远收不回（B2）
@@ -125,6 +127,29 @@ function matchingEpisodes(id: string, episodes = expandedEpisodes.value[id] || [
   const tag = store.selection.kind === 'tag' ? store.selection.value : ''
   const keyword = zhSearchKey(store.keyword.trim())
   return episodes.filter(e => (!tag || e.tags?.includes(tag)) && (!keyword || zhSearchKey([e.title,e.original_title,...e.tags || []].join(' ')).includes(keyword)))
+}
+const wallEl = ref<HTMLElement | null>(null)
+const wallCols = ref(6)
+let wallObserver: ResizeObserver | undefined
+function measureWallCols(): void {
+  const el = wallEl.value
+  if (!el || compact.value) return
+  const tracks = getComputedStyle(el).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length
+  if (tracks > 0) wallCols.value = tracks
+}
+watch(wallEl, (el) => {
+  wallObserver?.disconnect()
+  if (el) {
+    wallObserver = new ResizeObserver(measureWallCols)
+    wallObserver.observe(el)
+    void nextTick(measureWallCols)
+  }
+})
+watch([cardSize, compact, () => shownItems.value.length], () => { void nextTick(measureWallCols) })
+onBeforeUnmount(() => wallObserver?.disconnect())
+function groupSpan(item: VideoItem): number {
+  const count = matchingEpisodes(item.id).length
+  return Math.min(wallCols.value, Math.max(2, 1 + count))
 }
 const searching = computed(() => store.selection.kind === 'tag' || !!store.keyword.trim())
 let expandRun = 0
@@ -438,6 +463,7 @@ const emptyHint = computed(() => {
 
 
 
+          <button v-if="!audioScope" type="button" class="btn btn--subtle" :title="$t('生成局域网二维码，手机扫码用 MX Player 零流量观看并同步进度')" @click="mobileWatchOpen = true"><Smartphone :size="15" /> {{ $t('手机同看') }}</button>
           <LibraryToolbarMenu :label="$t('视图')">
           <template v-if="audioScope"><button class="btn btn--subtle" :aria-pressed="audioView==='cards'" @click="audioView='cards'">{{ $t("音频卡片视图") }}</button><button class="btn btn--subtle" :aria-pressed="audioView==='list'" @click="audioView='list'">{{ $t("音频曲目列表") }}</button></template>
           <button v-if="!audioScope" class="btn btn--subtle" :title="compact ? $t('海报视图') : $t('紧凑列表')" :aria-label="compact ? $t('海报视图') : $t('紧凑列表')" :aria-pressed="compact" @click="compact = !compact">
@@ -503,8 +529,8 @@ const emptyHint = computed(() => {
       </Transition>
 
       <section ref="content" class="home__content" :aria-busy="store.loading">
-        <AudioLibrary v-if="audioScope && (!store.queryPending || shownItems.length > 0)" :items="shownItems" :view="audioView" :selecting="selecting" :selected-ids="selectedIds" @open="openAudio" @select="selectWork"/><div v-else-if="shownItems.length > 0" :class="compact ? 'list' : 'wall'">
-          <div v-for="v in shownItems" :key="v.id" class="work-group">
+        <AudioLibrary v-if="audioScope && (!store.queryPending || shownItems.length > 0)" :items="shownItems" :view="audioView" :selecting="selecting" :selected-ids="selectedIds" @open="openAudio" @select="selectWork"/><div v-else-if="shownItems.length > 0" ref="wallEl" :class="compact ? 'list' : 'wall'">
+          <div v-for="v in shownItems" :key="v.id" class="work-group" :class="{ 'work-group--expanded': expanded[v.id] && !selecting }" :style="expanded[v.id] && !selecting && !compact ? { '--group-span': String(groupSpan(v)) } : undefined">
             <div class="work-card" :class="{ 'work-card--expanded': expanded[v.id] && !selecting }">
               <VideoCard :item="v" :show-published="store.sort === 'published' || store.sort === 'published-asc'" :status="itemStatus(v)" :recent="recentContent(v)" :selectable="selecting" :locked="store.queryPending || bulkBusy" :selected="selectedIds.includes(v.id)" @select="selectWork" @open="open" @poster-error="store.markPosterMissing" />
               <button v-if="v.episode_total > 1 && !selecting" class="collection-expand" :aria-expanded="!!expanded[v.id]" :aria-controls="'collection-' + v.id" @click="toggleCollection(v.id)">{{ expanded[v.id] ? $t('收起单集') : $t('展开 ') + v.episode_total + $t(' 集') }}</button>
@@ -526,18 +552,48 @@ const emptyHint = computed(() => {
     <DownloadPanel v-if="workflow.open.value" @close="workflow.open.value = false" />
     <VideoLayoutDialog v-if="layoutIds" :pending="store.queryPending" @busy="bulkBusy = $event" :ids="layoutIds" @close="layoutIds = null" @changed="store.reload" />
     <OrganizePanel v-if="organizeMode" :mode="organizeMode" :works="organizeWorks" :return-focus="organizeReturnFocus" @close="organizeMode = ''" @changed="store.reload" />
+    <MobileWatchDialog :open="mobileWatchOpen" @close="mobileWatchOpen = false" />
   </div>
 </template>
 
 <style scoped>
 .query-status{flex:none;margin:0;padding:6px 20px;font-size:12px;color:var(--text-sub)}
 .work-group, .work-card { min-width: 0; }
-.wall .work-group { display: contents; }
-.wall .collection-episodes { grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; row-gap: 14px; padding-block: 12px 14px; margin-block: 2px 6px; border-block: 1px solid var(--divider); background: color-mix(in srgb, var(--bg-card) 68%, transparent); }
-.collection-episodes__title { grid-column: 1 / -1; margin: 0; font-size: var(--fs-tag); color: var(--text-sub); }
+.wall .work-group--expanded {
+  position: relative;
+  z-index: 1;
+  grid-column: span var(--group-span, 2);
+  display: grid;
+  grid-template-columns: repeat(var(--group-span, 2), minmax(0, 1fr));
+  grid-template-columns: subgrid;
+  row-gap: 14px;
+}
+.wall .work-group--expanded::before {
+  content: '';
+  position: absolute;
+  inset: -6px;
+  z-index: -1;
+  border-radius: calc(var(--radius-card, 10px) + 6px);
+  border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--card-border));
+  background: color-mix(in srgb, var(--bg-card) 84%, transparent);
+  pointer-events: none;
+}
+.wall .collection-episodes { display: contents; }
+.wall .collection-episodes__title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.list .collection-episodes__title { grid-column: 1 / -1; margin: 0; font-size: var(--fs-tag); color: var(--text-sub); }
 .collection-expand { width: 100%; padding: 7px 9px; margin-top: 4px; border-radius: var(--radius-btn); color: var(--text-sub); font-size: 12px; transition: background var(--t-fast), color var(--t-fast); }
 .collection-expand:hover, .work-card--expanded .collection-expand { background: var(--active-surface); color: var(--accent-ink, var(--accent)); }
-.collection-empty { grid-column: 1 / -1; padding: 12px; color: var(--text-sub); font-size: var(--fs-tag); }
+.collection-empty { grid-column: 1 / -1; align-self: center; padding: 12px; color: var(--text-sub); font-size: var(--fs-tag); }
+.wall .collection-empty { grid-column: span max(1, calc(var(--group-span, 2) - 1)); }
 .home {
   display: flex;
   height: 100%;
@@ -690,7 +746,7 @@ const emptyHint = computed(() => {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 2px 20px 24px;
+  padding: 8px 20px 24px;
 }
 
 /* 海报墙。和游戏封面墙同一个格子尺寸 —— 两个库并排看时格子不该跳 */
@@ -702,11 +758,15 @@ const emptyHint = computed(() => {
 }
 
 .list { display: flex; flex-direction: column; gap: 2px; }
-.list .work-card :deep(.card) { display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: 12px; padding: 8px 10px; border-bottom: 1px solid var(--divider); }
+.list .work-group--expanded { border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--card-border)); border-radius: var(--radius-card, 10px); padding: 4px 10px 12px; margin-block: 4px; background: color-mix(in srgb, var(--bg-card) 75%, transparent); }
+.list .work-card :deep(.card) { padding: 8px 10px; border-bottom: 1px solid var(--divider); }
+.list .work-group--expanded .work-card :deep(.card) { border-bottom-color: transparent; }
+.list .work-card :deep(.card__open) { display: grid; grid-template-columns: 56px minmax(0, 1fr); align-items: center; gap: 12px; }
 .list .work-card :deep(.card__poster) { width: 56px; aspect-ratio: 2 / 3; border-radius: 4px; }
+.list .work-card :deep(.card__type) { display: none; }
 .list .work-card :deep(.card__initial) { font-size: 20px; }
 .list .work-card :deep(.card__name), .list .work-card :deep(.card__meta) { min-width: 0; min-height: 0; }
-.list .collection-episodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--card-min, 150px), 1fr)); gap: 18px 14px; padding-block: 14px; }
+.list .collection-episodes { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--card-min, 150px), 1fr)); gap: 18px 14px; padding-block: 10px 4px; }
 .card-size { width: 90px; accent-color: var(--accent); }
 
 .empty {

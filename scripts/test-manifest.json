@@ -80,6 +80,12 @@
     "status": "pass"
   },
   {
+    "file": "verify-audit-20261128-fixes.ts",
+    "module": "infra",
+    "kind": "unit",
+    "status": "pass"
+  },
+  {
     "file": "verify-build-boundaries.cjs",
     "module": "infra",
     "kind": "unit",

@@ -38,6 +38,23 @@ function canWrite(dir: string): boolean {
 export function initPortable(): PortableDecision {
   if (decision) return decision
 
+  const argvUserData = process.argv
+    .find((arg) => arg.startsWith('--user-data-dir='))
+    ?.slice('--user-data-dir='.length)
+    .trim()
+  const explicitUserData =
+    app.commandLine.getSwitchValue('user-data-dir').trim() ||
+    argvUserData ||
+    process.env.BAOYI_USER_DATA_DIR?.trim() ||
+    process.env.BAOYI_TEST_DATA_DIR?.trim()
+  if (explicitUserData) {
+    const resolved = path.resolve(explicitUserData)
+    fs.mkdirSync(resolved, { recursive: true })
+    app.setPath('userData', resolved)
+    decision = { portable: false, reason: `显式指定数据目录：${resolved}` }
+    return decision
+  }
+
   const exeDir = path.dirname(process.execPath)
   decision = decidePortable(app.isPackaged, exeDir, fs.existsSync, canWrite, path.join)
 

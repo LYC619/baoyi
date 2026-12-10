@@ -40,7 +40,12 @@ watch(
       target.showModal()
     }
     if (state.kind === 'prompt') {
+      inputEl.value?.focus()
       inputEl.value?.select()
+    } else if (state.tone === 'danger' && cancelBtnEl.value) {
+      cancelBtnEl.value.focus()
+    } else {
+      confirmBtnEl.value?.focus()
     }
   }
 )

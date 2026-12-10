@@ -186,7 +186,8 @@ export interface WorkspaceApi {
     saveCategory(input: Omit<DocumentCategory, 'id' | 'submodule'> & { id?: string; submodule?: DocumentSubmodule }): Promise<DocumentCategory>
     removeCategory(id: string, target?: string): Promise<void>
     customGroups(submodule?: DocumentSubmodule, categoryId?: string): Promise<DocumentCustomGroup[]>
-    saveCustomGroup(input: { id?: string; submodule: DocumentSubmodule; categoryId?: string; name: string; sortOrder?: number }): Promise<DocumentCustomGroup>
+    saveCustomGroup(input: { id?: string; submodule: DocumentSubmodule; categoryId?: string; name: string; sortOrder?: number; itemIds?: string[] }): Promise<DocumentCustomGroup>
+    addGroupMembers(id: string, itemIds: string[]): Promise<void>
     removeCustomGroup(id: string): Promise<void>
     moveToSubmodule(id: string, targetSubmodule: DocumentSubmodule, targetCategoryId?: string): Promise<DocumentItem>
     list(options?: { submodule?: DocumentSubmodule; uncategorized?: boolean; customGroupId?: string }): Promise<DocumentItem[]>
