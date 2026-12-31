@@ -108,7 +108,7 @@ watch(
   overflow-wrap: anywhere;
 }
 .reader-toc button.active {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .toc-novel-list {
   display: flex;

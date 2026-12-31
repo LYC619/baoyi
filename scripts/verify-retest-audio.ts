@@ -43,8 +43,8 @@ test('音频目录导入曲目、读取标签，并可按音频类型筛选', as
     assert.equal(listVideos(db,{type:'audio'}).length,1)
     assert.equal(listVideos(db,{type:'other'}).length,0)
     assert.equal(listVideos(db,{type:'movie'}).length,0)
-    updateVideo(db,listVideos(db,{type:'audio'})[0].id,{category:'古典音乐'})
-    assert.equal(listVideos(db,{type:'audio'}).length,1,'custom categories must not lose audio type')
+    updateVideo(db,listVideos(db,{type:'audio'})[0].id,{collection_name:'古典音乐'})
+    assert.equal(listVideos(db,{type:'audio'}).length,1,'playlists must not lose audio type')
     const item=listVideos(db,{type:'audio'})[0],episode=listEpisodes(db,item.id)[0]
     assert.equal(audioFile(db,item.id,episode.id),path.join(root,'01.晨曲.mp3'))
     assert.throws(()=>audioFile(db,item.id,'foreign-episode'),/不可用/)

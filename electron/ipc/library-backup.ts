@@ -3,7 +3,7 @@ import { app, dialog, type BrowserWindow, type IpcMainInvokeEvent } from 'electr
 import fs from 'node:fs'
 import path from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { getDb, exportAll } from '../services/storage/database.ts'
+import { getDb, exportAll, vaultDir } from '../services/storage/database.ts'
 import { previewLibraryBackup, restoreLibraryBackup } from '../services/storage/library-backup.ts'
 import { atomicWrite } from '../kinds/video/bundle.ts'
 import { videoOrganizationBusy } from './video-organize.ts'
@@ -74,7 +74,7 @@ export function registerLibraryBackupIpc(getWindow: () => BrowserWindow | null, 
       if (fs.statSync(file).size > MAX_BACKUP_BYTES) throw new Error('备份超过 256 MB，无法载入')
       const input: unknown = JSON.parse(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
       const summary = previewLibraryBackup(getDb(), input)
-      const recoveryDirectory = path.join(app.getPath('userData'), 'recovery')
+      const recoveryDirectory = path.join(vaultDir(), 'recovery')
       const confirmation = await dialog.showMessageBox(getWindow()!, {
         type: 'warning', title: tr("确认恢复资料库"), message: tr("使用这份备份替换当前资料库并重启？"),
         detail: tr("备份：{p0}\n导出时间：{p1}\n", {p0: (path.basename(file)), p1: (new Date(summary.exported_at).toLocaleString())}) +

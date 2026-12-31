@@ -3,6 +3,7 @@ import { session } from 'electron'
 import { getSettings } from '../storage/settings-store.ts'
 import { parseProxyInput, serializeProxyInput, toElectronProxyConfig } from './proxy-rules.ts'
 import { ONLINE_SOURCE_PARTITION, ONLINE_BROWSER_PARTITION, ONLINE_USER_AGENT, onlineErrorMessage, onlineVerificationPage } from './online-network-rules.ts'
+import { isForbiddenMetadataOrUnspecifiedHost, isPrivateOrLoopbackHost } from './url-policy.ts'
 import type { OnlineNetworkProbe } from '../../../src/types/video-discovery.ts'
 let applied: string | null = null
 let queue: Promise<void> = Promise.resolve()
@@ -24,10 +25,79 @@ export function ensureOnlineNetwork(): Promise<void> {
   return next
 }
 
+function normalizeHeaders(input: RequestInit['headers']): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (!input) return out
+  if (Array.isArray(input)) {
+    for (const [k, v] of input) out[String(k)] = String(v)
+    return out
+  }
+  if (typeof (input as Headers).forEach === 'function') {
+    ;(input as Headers).forEach((v, k) => { out[k] = v })
+    return out
+  }
+  for (const [k, v] of Object.entries(input as Record<string, string>)) {
+    if (v !== undefined) out[k] = String(v)
+  }
+  return out
+}
+
+function stripCrossOriginHeaders(base: Record<string, string>): Record<string, string> {
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(base)) {
+    const low = k.toLowerCase()
+    if (low === 'authorization' || low === 'cookie') continue
+    out[k] = v
+  }
+  return out
+}
+
 export const onlineFetch: typeof globalThis.fetch = async (input, init) => {
   await ensureOnlineNetwork()
-  const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
-  return session.fromPartition(ONLINE_SOURCE_PARTITION).fetch(url, { ...init, credentials: 'include' })
+  const rawUrl = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+  let current = new URL(rawUrl)
+  if (!['http:', 'https:'].includes(current.protocol) || current.username || current.password) {
+    throw new Error('请求地址必须是不含凭据的 HTTP(S) 链接')
+  }
+  if (isForbiddenMetadataOrUnspecifiedHost(current.hostname)) {
+    throw new Error('已拦截指向受限地址的请求')
+  }
+  const initialOrigin = current.origin
+  const initialPrivate = isPrivateOrLoopbackHost(current.hostname)
+  const baseHeaders = normalizeHeaders(init?.headers)
+  const ses = session.fromPartition(ONLINE_SOURCE_PARTITION)
+  const maxRedirects = 5
+
+  for (let hop = 0; hop <= maxRedirects; hop++) {
+    const sameOrigin = current.origin === initialOrigin
+    const headers = sameOrigin ? { ...baseHeaders } : stripCrossOriginHeaders(baseHeaders)
+    const res = await ses.fetch(current.href, {
+      ...init,
+      headers,
+      redirect: 'manual',
+      credentials: sameOrigin ? (init?.credentials ?? 'include') : 'omit'
+    })
+    if ([301, 302, 303, 307, 308].includes(res.status) && init?.redirect !== 'manual') {
+      const loc = res.headers?.get?.('location')
+      await res.body?.cancel?.().catch(() => { /* best-effort */ })
+      if (!loc || hop === maxRedirects) throw new Error('网页重定向次数超过限制或缺少跳转地址')
+      const next = new URL(loc, current)
+      const nextPrivate = isPrivateOrLoopbackHost(next.hostname)
+      if (
+        !['http:', 'https:'].includes(next.protocol) ||
+        next.username ||
+        next.password ||
+        isForbiddenMetadataOrUnspecifiedHost(next.hostname) ||
+        (nextPrivate && (!initialPrivate || next.origin !== initialOrigin))
+      ) {
+        throw new Error('已拦截不安全的重定向目标')
+      }
+      current = next
+      continue
+    }
+    return res
+  }
+  throw new Error('网页重定向次数超过限制')
 }
 
 export async function onlineNetworkStatus(url: string): Promise<{ resolved: string }> {

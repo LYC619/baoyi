@@ -107,7 +107,7 @@ async function save() {
 }
 .state-capture .is-picked {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   background: var(--active-surface);
 }
 .state-capture {

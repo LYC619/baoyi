@@ -1,11 +1,12 @@
 import { parseJsonArray } from '../../services/system/json.ts'
+import { getPrivacyPolicy, videoPrivacySql, type ActivePrivacyPolicy } from '../../services/privacy/policy.ts'
 /**
  * 视频条目的落库出口。
  *
  * 和 game/db.ts 同一个约定：收 `SqlDb` 而不是自己去调 `getDb()`。
  * `services/database.ts` 依赖 electron 和 better-sqlite3（后者按 Electron ABI
  * 编译，纯 node 载不进来），一旦在这里 import 它，整条链路就只能在应用跑起来
- * 之后才能验证。收一个 db 句柄，自检就能拿 node:sqlite 驱动同一份 SQL
+ * 之后才能验证。收一个 db 运行信息，自检就能拿 node:sqlite 驱动同一份 SQL
  * 走完整个流程 —— 和 services/schema.ts 是同一个理由。
  */
 
@@ -21,14 +22,16 @@ import type {
   VideoItem,
   VideoPart,
   VideoQuery,
+  VideoStorageState,
   VideoType,
   WatchStatus
 } from '../../../src/types'
 import type { SqlDb } from '../../services/storage/schema.ts'
 import type { VideoContentInput } from '../../../src/types/video-library.ts'
-import { HENTAI_CATEGORY } from './taxonomy.ts'
+import { HENTAI_CATEGORY, videoTypeFields } from './taxonomy.ts'
 import { resolveVideoOrganizeOwner, resolveVideoOrganizePathOwner } from './organize-owner.ts'
 import { episodePublicationSql, publicationBounds, videoWithPublicationSql } from './publication.ts'
+import { isRemoteVideoPath, makeRemoteVideoPath, syncVideoStorageState } from './remote-path.ts'
 
 /** 一集的入库形状。id 由这一层生成，调用方不用管 */
 export interface EpisodePayload {
@@ -108,8 +111,8 @@ export interface VideoPayload {
   /**
    * TMDB 上的海报相对路径（`/abc.jpg`），**不是本地文件路径**。
    *
-   * 刮削时顺手存下来。下载图片是 Step 6 的活（要缓存目录、要主机白名单，
-   * 见 game/covers.ts 那一套），但**相对路径是刮削时白拿的** ——
+   * 补全资料时顺手存下来。下载图片是 Step 6 的活（要缓存目录、要主机白名单，
+   * 见 game/covers.ts 那一套），但**相对路径是补全资料时白拿的** ——
    * 不存的话 Step 6 得为每个条目重新取一次 TMDB 详情，才能拿回这一步
    * 手里已经有的东西。落在 poster_path 上，Step 6 下载完覆盖成本地路径。
    */
@@ -136,7 +139,14 @@ export interface VideoPayload {
   watch_status?: WatchStatus
   position_sec?: number
   last_watched_at?: number
+  storage_state?: VideoStorageState
+  remote_source_id?: string
+  remote_id?: string
+  remote_cover_url?: string
+  remote_play_url?: string
 }
+
+export const VIDEO_STORAGE_STATES: VideoStorageState[] = ['local', 'partial', 'remote']
 
 export interface VideoWriteOutcome {
   id: string
@@ -155,7 +165,7 @@ export const VIDEO_TYPES: VideoType[] = ['movie', 'series']
  *
  * 名单的边界是**「这个值是猜的，还是从文件上读出来的」**：
  *
- * - 猜的（在名单里）：片名、简介、分类、标签、年份、类型、几个刮削 id。
+ * - 猜的（在名单里）：片名、简介、分类、标签、年份、类型、几个补全资料 id。
  *   用户改它们**正是因为刮错了** —— agent 把《三体》的分类给成「欧美」、
  *   把发布组的烂译名当片名。重扫再猜一次，多半还是同一个错。
  * - 读出来的（不在名单里）：分辨率、编码、片源、发布组、时长、音轨、字幕轨、
@@ -163,7 +173,7 @@ export const VIDEO_TYPES: VideoType[] = ['movie', 'series']
  *   把它们锁住的后果是：用户换了片源，详情页还写着 720p，而那一栏正是
  *   他用来分辨手上是哪个版本的。
  *
- * 所以「用户改过」在这两类上的含义不一样：一类是「我知道得比刮削准」，
+ * 所以「用户改过」在这两类上的含义不一样：一类是「我知道得比补全资料准」，
  * 另一类是「我手上的文件变了」。只有前者需要保护。
  *
  * `rating` / `douban_rating` 在名单里：它们确实是外部事实，但重扫时刮回来的
@@ -191,7 +201,7 @@ export const PROTECTED_FIELDS: readonly string[] = [
 
 /** 解析 user_edited 那一列。脏数据一律当「没改过」，不让它拦住重扫 */
 /**
- * user_edited 列里允许出现的字段：受保护的刮削字段，加上 poster_path。
+ * user_edited 列里允许出现的字段：受保护的补全资料字段，加上 poster_path。
  * poster_path 不走 markUserEdited（见那边的注释），是 setVideoPoster 手选时直接写进去的；
  * 之前解析时按 PROTECTED_FIELDS 过滤把它滤掉了，于是所有 `user_edited.includes('poster_path')`
  * 的判断都恒为 false，用户亲手挑的封面照样被补封面换掉。
@@ -212,12 +222,12 @@ export function parseUserEdited(raw: unknown): string[] {
 /**
  * 以 path 作唯一键：同一部片反复识别是更新，不是再开一条。
  *
- * 更新时只覆盖识别/刮削认出来的字段。**观看状态和播放位置一律不动** ——
- * 它们是用户看出来的账，重新刮削一次不该把它清零。这条规则在 0.6 的
+ * 更新时只覆盖识别/补全资料认出来的字段。**观看状态和播放位置一律不动** ——
+ * 它们是用户看出来的账，重新补全资料一次不该把它清零。这条规则在 0.6 的
  * insertGame 上已经立过，视频这边更要紧：一部 60 集的剧重扫一遍把
  * watch_status 打回 unwatched，用户就得重新标 60 次。
  *
- * 海报和背景图**只在空的时候写**（`CASE WHEN poster_path = ''`）：刮削这一步
+ * 海报和背景图**只在空的时候写**（`CASE WHEN poster_path = ''`）：补全资料这一步
  * 落进去的是 TMDB 的相对路径，Step 6 下载完会把同一列改成本地路径，
  * 而用户也可能自己挑过一张。重扫时无条件覆盖就会把这两种都打回相对路径 ——
  * 界面拿它当本地文件去读，结果是一面空白的海报墙。`linked_files` 同理。
@@ -233,7 +243,7 @@ export function parseUserEdited(raw: unknown): string[] {
  * 「欧美」改成「科幻」、把烂译名改成通行叫法，下一次重扫全退回 agent 说的
  * 那个值 —— 而重扫可能只是因为他往那个目录里加了一集。
  */
-/** 目录拆分或代表集变化时，用已入库的实际文件定位原条目。多个归属时不猜。 */
+/** 目录拆分或代表集变化时，用已在库中的实际文件定位原条目。多个归属时不猜。 */
 export function videoOwnerForFiles(d: SqlDb, files: string[]): { id: string; path: string } | null {
   const keys = new Set(files.filter(Boolean).map(file => file.toLowerCase()))
   if (!keys.size) return null
@@ -295,7 +305,7 @@ function writeVideo(d: SqlDb, p: VideoPayload, splitFromId: string): VideoWriteO
   // 这三个不属于「刮出来的」，是文件本身的事实，永远跟着重扫走
   const resourceAlways: Array<[string, string | number]> = [
     ['source_dir', p.source_dir],
-    ['file_name', path.basename(p.path)],
+    ['file_name', isRemoteVideoPath(p.path) ? (p.name_zh || p.name_en || p.path) : path.basename(p.path)],
     ['file_size', p.file_size]
   ]
 
@@ -316,7 +326,11 @@ function writeVideo(d: SqlDb, p: VideoPayload, splitFromId: string): VideoWriteO
     // 一句不提哪个字段的错，而它会在**每一次入库**上炸，不只是里番那条路
     ['hanime_id', p.hanime_id ?? ''],
     ['original_description', p.original_description ?? ''],
-    ['hanime_tags', JSON.stringify(p.hanime_tags ?? [])]
+    ['hanime_tags', JSON.stringify(p.hanime_tags ?? [])],
+    ...(p.remote_source_id !== undefined ? [['remote_source_id', p.remote_source_id] as [string, string]] : []),
+    ...(p.remote_id !== undefined ? [['remote_id', p.remote_id] as [string, string]] : []),
+    ...(p.remote_cover_url !== undefined ? [['remote_cover_url', p.remote_cover_url] as [string, string]] : []),
+    ...(p.remote_play_url !== undefined ? [['remote_play_url', p.remote_play_url] as [string, string]] : [])
   ]
   // 只在新建时写的一组：别家 nfo 记的观看状态。
   //
@@ -453,6 +467,7 @@ function writeVideo(d: SqlDb, p: VideoPayload, splitFromId: string): VideoWriteO
   // 标记按集列表推翻一次。
   if (episodesAdded > 0 || episodesMoved > 0) syncSeriesStatus(d, id)
 
+  syncVideoStorageState(d, id)
   enforceHanimeCategory(d, id)
 
   return { id, created, episodesAdded }
@@ -545,7 +560,7 @@ export function videosUnder(d: SqlDb, dir: string): Array<{ name: string; path: 
 /**
  * 这条路径上已有条目的分类。空串 = 库里还没有它。
  *
- * 给刮削通道判据用（见 `hentai/channel.ts`）：用户手改过的分类是**永久保护**的
+ * 给补全资料通道判据用（见 `hentai/channel.ts`）：用户手改过的分类是**永久保护**的
  * （`category` 在 PROTECTED_RESOURCE_FIELDS 里），所以「这一条已经是里番」
  * 这个事实读一次就够，不用每次重新猜。
  *
@@ -615,6 +630,11 @@ function rowToVideo(row: Row): VideoItem {
     hanime_id: String(row.hanime_id ?? ''),
     original_description: String(row.original_description ?? ''),
     hanime_tags: parseJsonArray<string>(row.hanime_tags),
+    storage_state: VIDEO_STORAGE_STATES.includes(row.storage_state) ? row.storage_state : 'local',
+    remote_source_id: String(row.remote_source_id ?? ''),
+    remote_id: String(row.remote_id ?? ''),
+    remote_cover_url: String(row.remote_cover_url ?? ''),
+    remote_play_url: String(row.remote_play_url ?? ''),
     user_edited: parseUserEdited(row.user_edited),
     episode_total: Number(row.episode_total) || 0,
     episode_watched: Number(row.episode_watched) || 0,
@@ -695,17 +715,19 @@ const VIDEO_ORDER: Record<NonNullable<VideoQuery['sort']>, string> = {
  * 七处引用一起跟着变，不用再找一遍。
  */
 const NOT_HENTAI = `category != '${HENTAI_CATEGORY}'`
+const SHOW_IN_ALL = `(CASE WHEN category = '${HENTAI_CATEGORY}' THEN EXISTS (SELECT 1 FROM categories c WHERE c.kind = 'video' AND c.name = '${HENTAI_CATEGORY}' AND c.show_in_all = 1) ELSE NOT EXISTS (SELECT 1 FROM categories c WHERE c.kind = 'video' AND c.name = video.category AND c.show_in_all = 0) END)`
+
+function effectiveVideoPolicy(d: SqlDb, hideHentai: boolean): ActivePrivacyPolicy {
+  const base = getPrivacyPolicy(d)
+  return { ...base, enabled: hideHentai }
+}
 
 /**
- * @param hideHentai 隐藏里番。**显式传进来**，不在这一层读设置 ——
- *   db.ts 是纯数据层，自检直接拿内存库驱动它；一读设置就得先有 app 和库，
- *   那几十条断言全得改。判据留在 service 层（`listVideoItems`）。
+ * @param hideHentai 隐藏里番 / 隐私保护开关。**显式传进来**，不在这一层直接改开关 ——
+ *   db.ts 是纯数据层，自检直接拿内存库驱动它；一读开关就得先有 app 和库，
+ *   那几十条断言全得改。自定义规则仍通过 `getPrivacyPolicy(d)` 联动生效。
  */
-export function listVideos(
-  d: SqlDb,
-  query: VideoQuery = {},
-  hideHentai = false
-): VideoItem[] {
+function videoFilter(query: VideoQuery, hideHentai: boolean, policy?: ActivePrivacyPolicy) {
   const where: string[] = [query.group === 'archived' ? 'is_archived = 1' : 'is_archived = 0']
   const params: unknown[] = []
 
@@ -717,33 +739,33 @@ export function listVideos(
     where.push(`EXISTS (SELECT 1 FROM episode e WHERE ${bounds.join(' AND ')})`)
   }
 
-  /*
-   * 藏的时候连**明确点了里番分类**的查询也一起空掉。
-   *
-   * 看着多余 —— 藏了之后侧栏那一格就没了，正常操作点不到它。但 `query` 是从
-   * 渲染进程过来的，挡在这一层才是真的挡住：开关刚打开的那一刻 store 里的
-   * selection 可能还停在里番（用户正看着那一格时去设置页打开了开关），
-   * 而任何一处忘了刷新都会让墙上原样铺着。
-   *
-   * 判据放数据层而不是靠界面自觉，理由是这个开关的意义就是「别显示出来」——
-   * 靠调用方每一处都记得传对参数，等于把它做成了君子协定。
-   */
-  const inHentai = query.type === 'hentai'
-  const inAudio = query.type === 'audio'
+  const inHentai = query.type === 'hentai' || query.category === HENTAI_CATEGORY
+  const inAudio = query.type === 'audio' || query.category === '音频'
+  const inAllScope = !inAudio && !query.category && !query.type
   if (!inAudio) where.push("media_kind != 'audio'")
-  if (hideHentai || !inHentai) where.push(NOT_HENTAI)
+  if (policy) {
+    const priv = videoPrivacySql(policy, 'video')
+    if (priv.sql !== '1 = 1') {
+      where.push(`(${priv.sql})`)
+      params.push(...priv.params)
+    }
+  } else if (hideHentai) {
+    where.push(NOT_HENTAI)
+  }
+  if (inAllScope) where.push(SHOW_IN_ALL)
+  else if (!inHentai && query.type) where.push(NOT_HENTAI)
   if (inHentai) { where.push('category = ?'); params.push(HENTAI_CATEGORY) }
   if (query.collection !== undefined) { where.push('collection_name = ?'); params.push(query.collection) }
 
-  if (query.type === 'audio' || query.type === 'other') {
-    where.push('media_kind = ?'); params.push(query.type)
+  if (inAudio || query.type === 'other') {
+    where.push('media_kind = ?'); params.push(inAudio ? 'audio' : query.type)
   }
   if (query.type === 'movie' || query.type === 'series') {
     where.push("media_kind = 'video'")
     where.push('video_type = ?')
     params.push(query.type)
   }
-  if (query.category) {
+  if (query.category && query.category !== '音频') {
     where.push('category = ?')
     params.push(query.category)
   }
@@ -751,10 +773,15 @@ export function listVideos(
     where.push('watch_status = ?')
     params.push(query.status)
   }
+  if (query.storage === 'local') {
+    where.push("storage_state IN ('local', 'partial')")
+  } else if (query.storage === 'remote') {
+    where.push("storage_state = 'remote'")
+  }
   if (query.tag) {
     // 站方标签只在明确进入里番分类后参与查询。这样普通标签区即使存在同名词，
     // 也不会把里番条目带进普通影视结果。
-    where.push("(EXISTS (SELECT 1 FROM json_each(video.tags) t WHERE t.value = ?) OR EXISTS (SELECT 1 FROM json_each(video.hanime_tags) t WHERE t.value = ?) OR EXISTS (SELECT 1 FROM episode e,json_each(e.tags) t WHERE e.resource_id=video.id AND t.value=?))")
+    where.push("(EXISTS (SELECT 1 FROM json_each(video.tags) t WHERE t.value = ?) OR (video.category='里番' AND EXISTS (SELECT 1 FROM json_each(video.hanime_tags) t WHERE t.value = ?)) OR EXISTS (SELECT 1 FROM episode e,json_each(e.tags) t WHERE e.resource_id=video.id AND t.value=?))")
     params.push(query.tag, query.tag, query.tag)
   }
   // 关键词和字段两边都过 zh_key()（繁→简 + 小写，见 utils/zh.ts），简体能搜到繁体标题，反过来也行
@@ -769,15 +796,25 @@ export function listVideos(
     for (let i = 0; i < 10; i++) params.push(`%${keyword}%`)
   }
 
+  return { where: where.join(' AND '), params, keyword }
+}
+
+export function listVideos(d: SqlDb, query: VideoQuery = {}, hideHentai = false): VideoItem[] {
+  const policy = effectiveVideoPolicy(d, hideHentai)
+  const { where, params, keyword } = videoFilter(query, hideHentai, policy)
   const order = VIDEO_ORDER[query.sort ?? 'added'] ?? VIDEO_ORDER.added
   const rows = d
-    .prepare(`${videoWithPublicationSql} WHERE ${where.join(' AND ')} ORDER BY ${order}`)
+    .prepare(`${videoWithPublicationSql} WHERE ${where} ORDER BY ${order}`)
     .all(...params) as Row[]
   return rows.map(row => {
     const item = rowToVideo(row)
-    if (keyword) {
-      const match = d.prepare('SELECT title, path FROM episode WHERE resource_id = ? AND (zh_key(title) LIKE ? OR zh_key(path) LIKE ?) LIMIT 1').get(item.id, `%${keyword}%`, `%${keyword}%`) as Row | undefined
-      if (match) item.matched_content = String(match.title || path.basename(match.path || ''))
+    if (keyword || query.tag) {
+      const filters = ['e.resource_id = ?'], args:unknown[] = [item.id]
+      if(keyword) {filters.push('(zh_key(e.title) LIKE ? OR zh_key(e.path) LIKE ? OR zh_key(e.original_title) LIKE ? OR zh_key(e.tags) LIKE ?)');for(let index=0;index<4;index++)args.push('%'+keyword+'%')}
+      if(query.tag) {filters.push('EXISTS(SELECT 1 FROM json_each(e.tags) t WHERE t.value=?)');args.push(query.tag)}
+      const match = d.prepare('SELECT COUNT(*) AS count,MIN(e.title) AS title,MIN(e.path) AS path FROM episode e WHERE '+filters.join(' AND ')).get(...args) as {count:number;title:string;path:string}
+      item.matched_episode_count=Number(match.count)
+      if(match.count) item.matched_content=String(match.title || path.basename(match.path || ''))
     }
     return item
   })
@@ -791,7 +828,7 @@ function resolveWorkDirForArtwork(d: SqlDb, resourceId: string, fallbackPath = '
     if (row?.directory_path) return row.directory_path
   } catch { /* video_directories may not exist in minimal unit-test schemas */ }
   const target = fallbackPath || String((d.prepare('SELECT path FROM resource WHERE id = ?').get(resourceId) as { path?: string } | undefined)?.path ?? '')
-  if (!target) return ''
+  if (!target || isRemoteVideoPath(target)) return ''
   return /\.[a-z0-9]{2,5}$/i.test(target) ? path.dirname(target) : target
 }
 
@@ -920,13 +957,24 @@ export function resumeEpisode(d: SqlDb, resourceId: string): Episode | null {
  *   格子消失了而别处的数字仍旧含着里番，等于告诉用户「藏了几条」。
  *   `archived` 也挡：归档区的计数漏出去是同一回事。
  */
-export function videoCounts(d: SqlDb, hideHentai = false): VideoCounts {
+export function videoCounts(d: SqlDb, hideHentai = false, query: VideoQuery = {}): VideoCounts {
   const one = (sql: string, ...args: unknown[]) =>
     Number((d.prepare(sql).get(...args) as { n: number }).n) || 0
 
-  /** 拼在 `is_archived = ?` 后面的那一截。不藏时是空串，SQL 原样不变 */
+  const policy = effectiveVideoPolicy(d, hideHentai)
+  const priv = videoPrivacySql(policy, 'video')
+  const privClause = priv.sql === '1 = 1' ? '' : ` AND (${priv.sql})`
+  const privV = videoPrivacySql(policy, 'v')
+  const privVClause = privV.sql === '1 = 1' ? '' : ` AND (${privV.sql})`
+  const moduleHidden = policy.enabled && policy.rules.hidden_modules.includes('video')
+  const hentaiHidden =
+    policy.enabled &&
+    (moduleHidden || policy.rules.video_categories.includes(HENTAI_CATEGORY) || policy.rules.hide_adult_video_sources)
+
+  /** 拼在 `is_archived = ?` 后面的那一截。`all` 范围受各类型 show_in_all 与隐私策略双重约束 */
   const hide = ` AND ${NOT_HENTAI}`
-  const nonAudio = `${hide} AND media_kind != 'audio'`
+  const inAll = `${privClause} AND ${SHOW_IN_ALL}`
+  const nonAudio = `${inAll} AND media_kind != 'audio'`
 
   const status = Object.fromEntries(WATCH_STATUSES.map((s) => [s, 0])) as Record<WatchStatus, number>
   const statusRows = d
@@ -934,7 +982,7 @@ export function videoCounts(d: SqlDb, hideHentai = false): VideoCounts {
       `SELECT watch_status AS s, COUNT(*) AS n FROM video
        WHERE is_archived = 0${nonAudio} GROUP BY watch_status`
     )
-    .all() as Array<{ s: string; n: number }>
+    .all(...priv.params) as Array<{ s: string; n: number }>
   for (const r of statusRows) {
     if (WATCH_STATUSES.includes(r.s as WatchStatus)) status[r.s as WatchStatus] = Number(r.n) || 0
   }
@@ -943,47 +991,79 @@ export function videoCounts(d: SqlDb, hideHentai = false): VideoCounts {
   const typeRows = d
     .prepare(
       `SELECT video_type AS t, COUNT(*) AS n FROM video
-       WHERE is_archived = 0 AND media_kind='video'${hide} GROUP BY video_type`
+       WHERE is_archived = 0 AND media_kind='video'${hide}${privClause} GROUP BY video_type`
     )
-    .all() as Array<{ t: string; n: number }>
+    .all(...priv.params) as Array<{ t: string; n: number }>
   for (const r of typeRows) {
     if (VIDEO_TYPES.includes(r.t as VideoType)) type[r.t as VideoType] = Number(r.n) || 0
   }
 
-  const categories = (
-    d
-      .prepare(
-        `SELECT category AS name, COUNT(*) AS count FROM video
-         WHERE is_archived = 0${nonAudio} GROUP BY category
-         ORDER BY COALESCE((SELECT c.sort_order FROM categories c WHERE c.kind = 'video' AND c.name = video.category), 2147483647), name`
-      )
-      .all() as Array<{ name: string; count: number }>
-  ).map((r) => ({ name: String(r.name ?? ''), count: Number(r.count) || 0 }))
-
+  const hiddenCats = policy.enabled ? policy.rules.video_categories : []
+  const catFilterSql = hiddenCats.length
+    ? `AND c.name NOT IN (${hiddenCats.map(() => '?').join(', ')})`
+    : ''
+  const categories = moduleHidden
+    ? []
+    : (d.prepare(`SELECT c.name,COUNT(v.id) AS count FROM categories c
+        LEFT JOIN video v ON v.is_archived=0${privVClause} AND c.name = CASE
+          WHEN v.media_kind='audio' AND v.category!='里番' THEN '音频' ELSE v.category END
+        WHERE c.kind='video' ${catFilterSql}
+        GROUP BY c.id ORDER BY c.sort_order,c.name`).all(...privV.params, ...hiddenCats) as Array<{name:string;count:number}>)
+  // 分组候选取整个类型；标签和保存状态只统计当前组（空串是明确选择了未分组）。
+  const typeScope = { category: query.category, type: query.type }
+  const groups = videoFilter({ ...typeScope, group: query.group }, hideHentai, policy)
+  const archived = videoFilter({ ...typeScope, group: 'archived' }, hideHentai, policy)
+  const scope = videoFilter({ ...typeScope, group: query.group, collection: query.collection }, hideHentai, policy)
+  const scopedTags = new Map<string,number>(), scopedGroups = new Map<string,number>()
+  const storage = { all: 0, local: 0, partial: 0, remote: 0 }
+  const groupRows = d.prepare(`SELECT collection_name AS name, storage_state AS state, COUNT(*) AS n
+    FROM video WHERE ${groups.where} GROUP BY collection_name, storage_state`).all(...groups.params) as Array<{name:string; state:VideoStorageState; n:number}>
+  for (const {name, state, n} of groupRows) {
+    scopedGroups.set(name, (scopedGroups.get(name) || 0) + n)
+    if (query.collection !== undefined && name !== query.collection) continue
+    storage.all += n
+    storage[state] += n
+  }
+  const ranked = (map: Map<string,number>) => [...map].map(([name,count]) => ({name,count})).sort((a,b)=>b.count-a.count || a.name.localeCompare(b.name,'zh'))
   const tagMap = new Map<string, number>(), hanimeTagMap = new Map<string, number>(), audioTagMap = new Map<string, number>()
-  const tagRows = d.prepare(`SELECT tag, category, media_kind, COUNT(DISTINCT resource_id) AS count FROM (
-    SELECT v.id AS resource_id,v.category,v.media_kind,t.value AS tag FROM video v,json_each(v.tags) t WHERE v.is_archived=0
-    UNION SELECT v.id,v.category,v.media_kind,t.value FROM video v,json_each(v.hanime_tags) t WHERE v.is_archived=0
-    UNION SELECT v.id,v.category,v.media_kind,t.value FROM video v JOIN episode e ON e.resource_id=v.id,json_each(e.tags) t WHERE v.is_archived=0
-  ) GROUP BY tag,category,media_kind`).all() as Row[]
+  // UNION 按作品和标签去重。统计不加载作品详情，也不读取分集文件。
+  const candidateWhere = priv.sql === '1 = 1' ? '' : `WHERE ${priv.sql}`
+  const tagRows = d.prepare(`WITH candidates AS (
+      SELECT id, category, media_kind, tags, hanime_tags, is_archived, (${scope.where}) AS in_scope
+      FROM video ${candidateWhere}
+    ), works AS (
+      SELECT * FROM candidates WHERE is_archived=0 OR in_scope
+    ), tagged(resource_id, tag) AS (
+      SELECT v.id,t.value FROM works v,json_each(v.tags) t
+      UNION SELECT v.id,t.value FROM works v,json_each(v.hanime_tags) t WHERE v.category='里番'
+      UNION SELECT v.id,t.value FROM works v JOIN episode e ON e.resource_id=v.id,json_each(e.tags) t
+    ) SELECT tag, category, media_kind, SUM(is_archived=0) AS count, SUM(in_scope) AS scoped_count
+      FROM tagged JOIN works ON works.id=tagged.resource_id GROUP BY tag,category,media_kind`).all(...scope.params, ...priv.params) as Row[]
   for (const row of tagRows) {
-    const map = row.category === HENTAI_CATEGORY ? hideHentai ? null : hanimeTagMap : row.media_kind === 'audio' ? audioTagMap : tagMap
+    if (row.scoped_count) scopedTags.set(String(row.tag), (scopedTags.get(String(row.tag)) || 0) + Number(row.scoped_count))
+    if (!row.count) continue
+    const map = row.category === HENTAI_CATEGORY ? (hentaiHidden ? null : hanimeTagMap) : row.media_kind === 'audio' ? audioTagMap : tagMap
     if (map) map.set(String(row.tag),(map.get(String(row.tag)) || 0) + Number(row.count))
   }
+
   return {
-    audio: Number((d.prepare("SELECT COUNT(*) n FROM video WHERE is_archived=0 AND media_kind='audio'" + hide).get() as {n:number}).n),
-    audio_archived: Number((d.prepare("SELECT COUNT(*) n FROM video WHERE is_archived=1 AND media_kind='audio'" + hide).get() as {n:number}).n),
-    other: Number((d.prepare("SELECT COUNT(*) n FROM video WHERE is_archived=0 AND media_kind='other'" + hide).get() as {n:number}).n),
-    all: one(`SELECT COUNT(*) AS n FROM video WHERE is_archived = 0${nonAudio}`),
-    hentai: hideHentai ? 0 : one(`SELECT COUNT(*) AS n FROM video WHERE is_archived = 0 AND category = ?`, HENTAI_CATEGORY),
-    hentai_visible: !hideHentai,
-    hentai_archived: hideHentai ? 0 : one(`SELECT COUNT(*) AS n FROM video WHERE is_archived = 1 AND category = ?`, HENTAI_CATEGORY),
+    audio: Number((d.prepare("SELECT COUNT(*) n FROM video WHERE is_archived=0 AND media_kind='audio'" + hide + privClause).get(...priv.params) as {n:number}).n),
+    audio_archived: Number((d.prepare("SELECT COUNT(*) n FROM video WHERE is_archived=1 AND media_kind='audio'" + hide + privClause).get(...priv.params) as {n:number}).n),
+    other: Number((d.prepare("SELECT COUNT(*) n FROM video WHERE is_archived=0 AND media_kind='other'" + hide + privClause).get(...priv.params) as {n:number}).n),
+    all: one(`SELECT COUNT(*) AS n FROM video WHERE is_archived = 0${nonAudio}`, ...priv.params),
+    storage,
+    scoped_archived: one(`SELECT COUNT(*) AS n FROM video WHERE ${archived.where}`, ...archived.params),
+    scoped_tags: ranked(scopedTags),
+    scoped_collections: ranked(scopedGroups),
+    hentai: hentaiHidden ? 0 : one(`SELECT COUNT(*) AS n FROM video WHERE is_archived = 0 AND category = ?${privClause}`, HENTAI_CATEGORY, ...priv.params),
+    hentai_visible: !hentaiHidden,
+    hentai_archived: hentaiHidden ? 0 : one(`SELECT COUNT(*) AS n FROM video WHERE is_archived = 1 AND category = ?${privClause}`, HENTAI_CATEGORY, ...priv.params),
     collections: d.prepare(`SELECT collection_name AS name, COUNT(*) AS count FROM video
-      WHERE is_archived = 0${nonAudio} AND collection_name != '' GROUP BY collection_name ORDER BY collection_name`).all().map(row => ({ name: String((row as Row).name), count: Number((row as Row).count) })),
-    audio_collections: d.prepare(`SELECT collection_name AS name, COUNT(*) AS count FROM video WHERE is_archived = 0${hide} AND media_kind = 'audio' AND collection_name != '' GROUP BY collection_name ORDER BY collection_name`).all().map(row => ({ name: String((row as Row).name), count: Number((row as Row).count) })),
-    hentai_collections: hideHentai ? [] : d.prepare(`SELECT collection_name AS name, COUNT(*) AS count FROM video
-      WHERE is_archived = 0 AND category = ? AND collection_name != '' GROUP BY collection_name ORDER BY collection_name`).all(HENTAI_CATEGORY).map(row => ({ name: String((row as Row).name), count: Number((row as Row).count) })),
-    archived: one(`SELECT COUNT(*) AS n FROM video WHERE is_archived = 1${nonAudio}`),
+      WHERE is_archived = 0${nonAudio} AND collection_name != '' GROUP BY collection_name ORDER BY collection_name`).all(...priv.params).map(row => ({ name: String((row as Row).name), count: Number((row as Row).count) })),
+    audio_collections: d.prepare(`SELECT collection_name AS name, COUNT(*) AS count FROM video WHERE is_archived = 0${hide}${privClause} AND media_kind = 'audio' AND collection_name != '' GROUP BY collection_name ORDER BY collection_name`).all(...priv.params).map(row => ({ name: String((row as Row).name), count: Number((row as Row).count) })),
+    hentai_collections: hentaiHidden ? [] : d.prepare(`SELECT collection_name AS name, COUNT(*) AS count FROM video
+      WHERE is_archived = 0 AND category = ?${privClause} AND collection_name != '' GROUP BY collection_name ORDER BY collection_name`).all(HENTAI_CATEGORY, ...priv.params).map(row => ({ name: String((row as Row).name), count: Number((row as Row).count) })),
+    archived: one(`SELECT COUNT(*) AS n FROM video WHERE is_archived = 1${nonAudio}`, ...priv.params),
     type,
     status,
     categories,
@@ -1017,7 +1097,8 @@ export const VIDEO_META_COLUMNS = new Set([
   'watch_status', 'position_sec', 'duration_sec', 'last_watched_at',
   'resolution', 'video_codec', 'source', 'release_group',
   'audio_tracks', 'subtitle_tracks', 'parts', 'linked_files', 'tmdb_id', 'imdb_id',
-  'douban_id', 'douban_rating', 'hanime_id', 'original_description', 'hanime_tags'
+  'douban_id', 'douban_rating', 'hanime_id', 'original_description', 'hanime_tags',
+  'remote_source_id', 'remote_id', 'remote_cover_url', 'remote_play_url'
 ])
 
 function toColumn(key: string, value: unknown): string | number {
@@ -1058,11 +1139,11 @@ function markUserEdited(d: SqlDb, id: string, changedFields: string[]): void {
 }
 
 /**
- * 撤掉几个字段的保护，让它们下次重扫时重新跟着刮削走。
+ * 撤掉几个字段的保护，让它们下次重扫时重新跟着补全资料走。
  *
- * **它不把值改回去。** 刮削原来那个值没有存第二份 —— 用户改的时候就把它
- * 覆盖了。所以这个动作的真实含义是「以后这一栏听刮削的」，界面上的文案
- * 必须这么写：叫「恢复成刮削值」会让用户以为点一下就变回去了，
+ * **它不把值改回去。** 补全资料原来那个值没有存第二份 —— 用户改的时候就把它
+ * 覆盖了。所以这个动作的真实含义是「以后这一栏听补全资料的」，界面上的文案
+ * 必须这么写：叫「恢复成补全资料值」会让用户以为点一下就变回去了，
  * 而实际要等下一次重扫才变，中间那段时间他会以为功能坏了。
  *
  * 传空数组 = 全撤。
@@ -1087,8 +1168,16 @@ export function restoreScrapedFields(d: SqlDb, id: string, fields: string[]): Vi
   return getVideo(d, id)
 }
 
-export function updateVideo(d: SqlDb, id: string, patch: Partial<VideoItem>): VideoItem | null {
+export function updateVideo(d: SqlDb, id: string, patch: Partial<VideoItem>, manual = true): VideoItem | null {
   if (patch.media_kind !== undefined && !['video','audio','other'].includes(patch.media_kind)) throw new Error('媒体类型无效')
+  if (patch.category !== undefined) {
+    if (!d.prepare("SELECT 1 FROM categories WHERE kind='video' AND name=?").get(patch.category)) throw new Error('该类型已不存在，请重新选择')
+    patch = { ...patch, ...videoTypeFields(patch.category) }
+  } else if (patch.media_kind !== undefined || patch.video_type !== undefined) {
+    const current = getVideo(d, id)
+    const category = patch.media_kind === 'audio' ? '音频' : patch.media_kind === 'other' ? '其他' : (patch.video_type || current?.video_type) === 'series' ? '剧集' : '电影'
+    patch = { ...patch, category }
+  }
   const entries = Object.entries(patch).filter(([, v]) => v !== undefined)
 
   for (const [table, cols, key] of [
@@ -1108,7 +1197,7 @@ export function updateVideo(d: SqlDb, id: string, patch: Partial<VideoItem>): Vi
     )
   }
 
-  markUserEdited(d, id, entries.map(([k]) => k))
+  if (manual) markUserEdited(d, id, entries.map(([k]) => k))
   enforceHanimeCategory(d, id)
 
   // updated_at 只在总表上，改哪张表都要动它
@@ -1147,6 +1236,9 @@ export function updateEpisode(d: SqlDb, episodeId: string, patch: Partial<Episod
  * 不等于用户愿意删掉那个几十 GB 的文件。
  */
 export function deleteVideo(d: SqlDb, id: string): void {
+  try {
+    d.prepare("DELETE FROM video_watch_history WHERE entry_kind = 'library' AND resource_id = ?").run(id)
+  } catch { /* best-effort for older schemas */ }
   d.prepare('DELETE FROM resource WHERE id = ?').run(id)
 }
 
@@ -1185,11 +1277,329 @@ export function deriveSeriesStatus(episodes: Episode[]): WatchStatus | null {
 /** 按集列表把剧一级的状态刷一遍。dropped 不动，见 deriveSeriesStatus */
 export function syncSeriesStatus(d: SqlDb, resourceId: string): void {
   const current = d
-    .prepare('SELECT watch_status FROM video_meta WHERE resource_id = ?')
-    .get(resourceId) as { watch_status: string } | undefined
+    .prepare('SELECT watch_status, storage_state FROM video_meta WHERE resource_id = ?')
+    .get(resourceId) as { watch_status: string; storage_state?: string } | undefined
   if (current?.watch_status === 'dropped') return
 
-  const next = deriveSeriesStatus(listEpisodes(d, resourceId))
+  const episodes = listEpisodes(d, resourceId)
+  let next = deriveSeriesStatus(episodes)
+  if (!next && current?.storage_state === 'remote' && episodes.length > 0) {
+    const watched = episodes.filter((e) => e.watch_status === 'watched').length
+    if (watched === 0) {
+      const touched = episodes.some((e) => e.position_sec > 0 || e.watch_status === 'watching')
+      next = touched ? 'watching' : 'unwatched'
+    } else {
+      next = watched === episodes.length ? 'watched' : 'watching'
+    }
+  }
   if (!next) return
   d.prepare('UPDATE video_meta SET watch_status = ? WHERE resource_id = ?').run(next, resourceId)
+}
+
+export interface RemoteVideoInput {
+  sourceId: string
+  remoteId: string
+  title: string
+  originalTitle?: string
+  description?: string
+  originalDescription?: string
+  coverUrl?: string
+  thumbnailUrl?: string
+  playUrl?: string
+  pageUrl?: string
+  studio?: string
+  hanimeTags?: string[]
+  category?: string
+  collectionName?: string
+  tags?: string[]
+  year?: number
+  rating?: number
+  durationSec?: number
+  releaseDate?: number
+  publishedAt?: number
+  videoType?: VideoType
+  notes?: string
+  episodes?: Array<{
+    remoteId?: string
+    season?: number
+    episode: number
+    title?: string
+    originalTitle?: string
+    displayLabel?: string
+    description?: string
+    originalDescription?: string
+    studio?: string
+    tags?: string[]
+    pageUrl?: string
+    coverUrl?: string
+    thumbnailUrl?: string
+    durationSec?: number
+    releaseDate?: number
+    publishedAt?: number
+  }>
+}
+
+/**
+ * 收藏在线视频入库（同体双态 remote 记录）。
+ * 幂等：若库中已有同源同 ID 的本地或在线记录，则原地保留 resource.id 并补充缺失字段/分类/分组/标签。
+ */
+export function upsertRemoteVideo(
+  d: SqlDb,
+  input: RemoteVideoInput
+): { id: string; created: boolean; item: VideoItem } {
+  const sourceId = String(input.sourceId ?? '').trim().toLowerCase()
+  const remoteId = String(input.remoteId ?? '').trim()
+  const title = String(input.title ?? '').trim()
+  if (!sourceId || !remoteId) throw new Error('在线来源与作品编号不能为空')
+  if (!title) throw new Error('作品名称不能为空')
+
+  const virtualPath = makeRemoteVideoPath(sourceId, remoteId)
+  const now = Date.now()
+  const normalizedTags = [...new Set((input.tags ?? []).map((t) => String(t).trim()).filter(Boolean))].slice(0, 50)
+  const normalizedHanimeTags = [...new Set((input.hanimeTags ?? []).map((t) => String(t).trim()).filter(Boolean))].slice(0, 120)
+  const collectionName = String(input.collectionName ?? '').trim().slice(0, 80)
+  const requestedCategory = String(input.category ?? '').trim()
+  const isHanime = sourceId === 'hanime'
+  const category = isHanime ? HENTAI_CATEGORY : requestedCategory || '其他'
+  const episodes = Array.isArray(input.episodes) ? input.episodes : []
+  const videoType: VideoType = input.videoType || (episodes.length > 1 ? 'series' : 'movie')
+  const originalDescription = String(input.originalDescription ?? (isHanime ? input.description ?? '' : ''))
+  const thumbnailUrl = String(input.thumbnailUrl ?? '')
+  const durationSec = Number(input.durationSec) > 0 ? Math.round(Number(input.durationSec)) : 0
+  const releaseYear = Number(input.year) || (Number(input.releaseDate || input.publishedAt) > 0 ? new Date(Number(input.releaseDate || input.publishedAt)).getUTCFullYear() : 0)
+
+  d.exec('SAVEPOINT upsert_remote_video')
+  try {
+    // 1. 按 video_sources、video_meta(remote_source_id, remote_id) 或虚拟路径查找已有记录
+    const existingBySource = d
+      .prepare(
+        `SELECT s.resource_id AS id FROM video_sources s
+         JOIN resource r ON r.id = s.resource_id
+         WHERE s.provider = ? COLLATE NOCASE AND s.external_id = ? COLLATE NOCASE AND r.kind = 'video'
+           AND (s.scope = 'work' OR s.provider = 'hanime' COLLATE NOCASE)
+         ORDER BY r.is_archived ASC, s.confirmed DESC LIMIT 1`
+      )
+      .get(sourceId, remoteId) as { id: string } | undefined
+    const existingByMeta = !existingBySource
+      ? (d
+          .prepare(
+            `SELECT m.resource_id AS id FROM video_meta m
+             JOIN resource r ON r.id = m.resource_id
+             WHERE m.remote_source_id = ? COLLATE NOCASE AND m.remote_id = ? COLLATE NOCASE AND r.kind = 'video'
+             ORDER BY r.is_archived ASC LIMIT 1`
+          )
+          .get(sourceId, remoteId) as { id: string } | undefined)
+      : undefined
+    const existingByPath = !existingBySource && !existingByMeta
+      ? (d
+          .prepare("SELECT id FROM resource WHERE kind = 'video' AND path = ? COLLATE NOCASE")
+          .get(virtualPath) as { id: string } | undefined)
+      : undefined
+
+    const existingId = existingBySource?.id || existingByMeta?.id || existingByPath?.id || ''
+    let resourceId = existingId
+    let created = false
+
+    if (!resourceId) {
+      created = true
+      resourceId = randomUUID()
+      const desc = String(input.description ?? '')
+      d.prepare(
+        `INSERT INTO resource
+           (id, kind, created_at, updated_at, path, icon_path, file_name, file_size, source_dir,
+            name_zh, name_en, summary, description, category, tags, official_url, ai_status, notes)
+         VALUES (?, 'video', ?, ?, ?, '', ?, 0, '', ?, ?, ?, ?, ?, ?, ?, 'done', ?)`
+      ).run(
+        resourceId,
+        now,
+        now,
+        virtualPath,
+        title,
+        title,
+        String(input.originalTitle ?? ''),
+        desc.slice(0, 300),
+        desc,
+        category,
+        JSON.stringify(normalizedTags),
+        String(input.pageUrl || ''),
+        String(input.notes ?? '')
+      )
+      d.prepare(
+        `INSERT INTO video_meta
+           (resource_id, video_type, media_kind, poster_source, thumbnail_source, collection_name, year, rating,
+            duration_sec, hanime_id, original_description, hanime_tags,
+            storage_state, remote_source_id, remote_id, remote_cover_url, remote_play_url)
+         VALUES (?, ?, 'video', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'remote', ?, ?, ?, ?)`
+      ).run(
+        resourceId,
+        videoType,
+        String(input.coverUrl ?? ''),
+        thumbnailUrl,
+        collectionName,
+        releaseYear,
+        Number(input.rating) || 0,
+        durationSec,
+        isHanime ? remoteId : '',
+        originalDescription,
+        JSON.stringify(normalizedHanimeTags),
+        sourceId,
+        remoteId,
+        String(input.coverUrl ?? ''),
+        String(input.playUrl || input.pageUrl || '')
+      )
+    } else {
+      const current = getVideo(d, resourceId)!
+      const edited = new Set(current.user_edited || [])
+      const mergedTags = [...new Set([...current.tags, ...normalizedTags])].slice(0, 50)
+      const mergedHanimeTags = [...new Set([...(current.hanime_tags || []), ...normalizedHanimeTags])].slice(0, 120)
+      const patch: Partial<VideoItem> = {
+        tags: edited.has('tags') ? current.tags : mergedTags,
+        remote_source_id: current.remote_source_id || sourceId,
+        remote_id: current.remote_id || remoteId,
+        remote_cover_url: input.coverUrl || current.remote_cover_url || '',
+        remote_play_url: input.playUrl || current.remote_play_url || ''
+      }
+      if (input.pageUrl && !current.official_url && !edited.has('official_url')) patch.official_url = input.pageUrl
+      if (input.originalTitle && !current.name_en && !edited.has('name_en')) patch.name_en = input.originalTitle
+      if (input.description && !current.description && !edited.has('description')) {
+        patch.description = input.description
+        if (!current.summary && !edited.has('summary')) patch.summary = input.description.slice(0, 300)
+      }
+      if (originalDescription && !current.original_description) patch.original_description = originalDescription
+      if (mergedHanimeTags.length && mergedHanimeTags.length !== (current.hanime_tags || []).length) {
+        patch.hanime_tags = mergedHanimeTags
+      }
+      if (isHanime && !current.hanime_id) patch.hanime_id = remoteId
+      if (input.coverUrl && !current.poster_source) patch.poster_source = input.coverUrl
+      if (thumbnailUrl && !current.thumbnail_source) patch.thumbnail_source = thumbnailUrl
+      if (releaseYear > 0 && !current.year && !edited.has('year')) patch.year = releaseYear
+      if (Number(input.rating) > 0 && !current.rating && !edited.has('rating')) patch.rating = Number(input.rating)
+      if (durationSec > 0 && !current.duration_sec) patch.duration_sec = durationSec
+      if (videoType === 'series' && current.video_type !== 'series' && !edited.has('video_type')) patch.video_type = 'series'
+      if (requestedCategory && !isHanime) patch.category = requestedCategory
+      if (collectionName) patch.collection_name = collectionName
+      if (input.notes && !current.notes) patch.notes = input.notes
+      if (current.is_archived) patch.is_archived = false
+      updateVideo(d, resourceId, patch, false)
+    }
+
+    // 绑定作品级来源
+    const existingWorkSrc = d
+      .prepare(
+        `SELECT id FROM video_sources
+         WHERE resource_id = ? AND provider = ? COLLATE NOCASE AND external_id = ? COLLATE NOCASE AND scope = 'work' AND episode_id IS NULL`
+      )
+      .get(resourceId, sourceId, remoteId) as { id: string } | undefined
+    if (!existingWorkSrc) {
+      d.prepare(
+        `INSERT INTO video_sources
+           (id, resource_id, episode_id, provider, external_id, scope, page_url, evidence, confirmed, created_at, updated_at)
+         VALUES (?, ?, NULL, ?, ?, 'work', ?, 'confirmed', 1, ?, ?)`
+      ).run(randomUUID(), resourceId, sourceId, remoteId, String(input.pageUrl || ''), now, now)
+    } else if (input.pageUrl) {
+      d.prepare("UPDATE video_sources SET page_url=? WHERE id=? AND page_url=''").run(input.pageUrl, existingWorkSrc.id)
+    }
+
+    // 写入在线剧集占位（path = ''，不覆盖已有本地集）
+    for (const ep of episodes) {
+      const season = Number.isInteger(ep.season) ? Number(ep.season) : 0
+      const epNum = Math.max(1, Math.round(Number(ep.episode) || 1))
+      const existingEp = d
+        .prepare('SELECT id, title, original_title, description, original_description, studio, thumbnail_source, duration_sec, air_date, published_at, tags FROM episode WHERE resource_id = ? AND season = ? AND episode = ?')
+        .get(resourceId, season, epNum) as {
+          id: string
+          title: string
+          original_title: string
+          description: string
+          original_description: string
+          studio: string
+          thumbnail_source: string
+          duration_sec: number
+          air_date: number
+          published_at: number
+          tags: string
+        } | undefined
+      const epTags = [...new Set((ep.tags ?? []).map((t) => String(t).trim()).filter(Boolean))].slice(0, 80)
+      const epStudio = String(ep.studio ?? input.studio ?? '').trim()
+      const epThumb = String(ep.thumbnailUrl ?? ep.coverUrl ?? (episodes.length === 1 ? thumbnailUrl : '')).trim()
+      const epDur = Number(ep.durationSec) > 0 ? Math.round(Number(ep.durationSec)) : 0
+      const epAirDate = Number(ep.releaseDate) || (episodes.length === 1 ? Number(input.releaseDate) || 0 : 0)
+      const epPublishedAt = Number(ep.publishedAt) || (episodes.length === 1 ? Number(input.publishedAt) || 0 : 0)
+      let episodeId = existingEp?.id || ''
+      if (!episodeId) {
+        episodeId = randomUUID()
+        d.prepare(
+          `INSERT INTO episode (
+             id, resource_id, season, episode, title, original_title, display_label,
+             description, original_description, studio, tags,
+             poster_source, thumbnail_source, source_url, duration_sec, air_date, published_at, path, file_size
+           )
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0)`
+        ).run(
+          episodeId,
+          resourceId,
+          season,
+          epNum,
+          String(ep.title ?? ''),
+          String(ep.originalTitle ?? ''),
+          String(ep.displayLabel ?? ''),
+          String(ep.description ?? ''),
+          String(ep.originalDescription ?? ''),
+          epStudio,
+          JSON.stringify(epTags),
+          String(ep.coverUrl ?? ''),
+          epThumb,
+          String(ep.pageUrl || input.pageUrl || ''),
+          epDur,
+          epAirDate,
+          epPublishedAt
+        )
+      } else if (existingEp) {
+        // 仅补齐空缺元数据，不覆盖已有内容
+        const updates: string[] = []
+        const vals: unknown[] = []
+        if (!existingEp.original_title && ep.originalTitle) { updates.push('original_title = ?'); vals.push(ep.originalTitle) }
+        if (!existingEp.description && ep.description) { updates.push('description = ?'); vals.push(ep.description) }
+        if (!existingEp.original_description && ep.originalDescription) { updates.push('original_description = ?'); vals.push(ep.originalDescription) }
+        if (!existingEp.studio && epStudio) { updates.push('studio = ?'); vals.push(epStudio) }
+        if (!existingEp.thumbnail_source && epThumb) { updates.push('thumbnail_source = ?'); vals.push(epThumb) }
+        if (!existingEp.duration_sec && epDur) { updates.push('duration_sec = ?'); vals.push(epDur) }
+        if (!existingEp.air_date && epAirDate) { updates.push('air_date = ?'); vals.push(epAirDate) }
+        if (!existingEp.published_at && epPublishedAt) { updates.push('published_at = ?'); vals.push(epPublishedAt) }
+        if (existingEp.tags === '[]' && epTags.length) { updates.push('tags = ?'); vals.push(JSON.stringify(epTags)) }
+        if (updates.length) {
+          vals.push(episodeId)
+          d.prepare(`UPDATE episode SET ${updates.join(', ')} WHERE id = ?`).run(...(vals as any[]))
+        }
+      }
+      const epRemoteId = String(ep.remoteId ?? '').trim()
+      if (epRemoteId) {
+        const hasEpSrc = d
+          .prepare(
+            `SELECT id FROM video_sources
+             WHERE resource_id = ? AND provider = ? COLLATE NOCASE AND external_id = ? COLLATE NOCASE AND scope = 'episode' AND episode_id = ?`
+          )
+          .get(resourceId, sourceId, epRemoteId, episodeId)
+        if (!hasEpSrc) {
+          d.prepare(
+            `INSERT INTO video_sources
+               (id, resource_id, episode_id, provider, external_id, scope, page_url, evidence, confirmed, created_at, updated_at)
+             VALUES (?, ?, ?, ?, ?, 'episode', ?, 'confirmed', 1, ?, ?)`
+          ).run(randomUUID(), resourceId, episodeId, sourceId, epRemoteId, String(ep.pageUrl || input.pageUrl || ''), now, now)
+        } else if (ep.pageUrl || input.pageUrl) {
+          d.prepare("UPDATE video_sources SET page_url=? WHERE id=? AND page_url=''").run(ep.pageUrl || input.pageUrl, (hasEpSrc as {id:string}).id)
+        }
+        if (ep.pageUrl || input.pageUrl) d.prepare("UPDATE episode SET source_url=? WHERE id=? AND source_url=''").run(ep.pageUrl || input.pageUrl, episodeId)
+      }
+    }
+
+    syncVideoStorageState(d, resourceId)
+    enforceHanimeCategory(d, resourceId)
+    d.exec('RELEASE SAVEPOINT upsert_remote_video')
+    return { id: resourceId, created, item: getVideo(d, resourceId)! }
+  } catch (error) {
+    d.exec('ROLLBACK TO SAVEPOINT upsert_remote_video')
+    d.exec('RELEASE SAVEPOINT upsert_remote_video')
+    throw error
+  }
 }

@@ -25,6 +25,7 @@ try{
   },{root,fake})
   await page.waitForFunction(()=>!!window.baoyi?.comic)
   await page.getByRole('button',{name:/^图片\s/}).click()
+  await page.getByRole('button',{name:'漫画',exact:true}).click()
   await page.getByRole('button',{name:'在线漫画',exact:true}).click();await page.getByRole('button',{name:'JM',exact:true}).click();await page.getByRole('button',{name:'编号 / 链接',exact:true}).click();await page.getByLabel('JM 编号或链接').fill('JM123');await page.getByRole('button',{name:'打开作品',exact:true}).click()
   // request prefilled by 打开作品
   await page.getByLabel('连接方式').selectOption('custom');await page.getByLabel('代理地址').fill('127.0.0.1:7890')

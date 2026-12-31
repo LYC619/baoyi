@@ -593,7 +593,7 @@ onBeforeUnmount(() => {
   font-size: 10px;
   padding: 1px 5px;
   background: color-mix(in srgb, var(--accent) 15%, transparent);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   border-radius: 4px;
   font-weight: 500;
   flex-shrink: 0;
@@ -632,7 +632,7 @@ onBeforeUnmount(() => {
 }
 
 .document-group-card:hover .group-open-btn {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .bulk-checkbox {

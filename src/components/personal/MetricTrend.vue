@@ -107,7 +107,7 @@ const average = computed(() =>
   margin-left: auto;
 }
 .metric-trend strong {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 circle {
   cursor: pointer;

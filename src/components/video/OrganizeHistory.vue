@@ -8,7 +8,7 @@ import type { VideoOrganizeFileStatus, VideoOrganizeJournal } from '@/types/vide
 defineProps<{ journals: VideoOrganizeJournal[]; busy: boolean; loaded: boolean }>()
 defineEmits<{ retry: [id: string]; rollback: [id: string]; refresh: [] }>()
 const statusLabels: Record<VideoOrganizeJournal['status'], string> = { get running() { return tr('处理中 / 待恢复') }, get applied() { return tr('已完成') }, get partial() { return tr('部分完成') }, get 'rolled-back'() { return tr('已回退') }, get 'rollback-partial'() { return tr('部分回退') } }
-const modeLabels: Record<VideoOrganizeJournal['mode'], string> = { get logical() { return tr('组建合集') }, get physical() { return tr('组建合集并整理文件') }, get rebind() { return tr('重绑目录') }, get copy() { return tr('复制整目录') } }
+const modeLabels: Record<VideoOrganizeJournal['mode'], string> = { get logical() { return tr('创建合集') }, get physical() { return tr('创建合集并整理文件') }, get rebind() { return tr('重绑目录') }, get copy() { return tr('复制整目录') } }
 const fileLabels: Record<VideoOrganizeFileStatus, string> = { get pending() { return tr('待处理') }, get copying() { return tr('复制中') }, get copied() { return tr('已复制') }, get switched() { return tr('已更新位置') }, get unchanged() { return tr('保持原位置') }, get failed() { return tr('失败') }, get 'rolled-back'() { return tr('已回退') }, get retained() { return tr('保留文件') } }
 const time = (value: number) => new Date(value).toLocaleString(appLocale.value, { hour12: false })
 </script>
@@ -50,10 +50,10 @@ p, li { font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
 small { font-size: 11px; }
 .organize-journal { display: grid; gap: 8px; padding: 12px; border: 1px solid var(--divider); border-radius: 6px; background: var(--bg-card); }
 .organize-journal__status { font-size: 12px; font-weight: 500; }
-.organize-journal__status--issue, .failed { color: var(--warning); }
+.organize-journal__status--issue, .failed { color: var(--warning-ink, var(--warning)); }
 .organize-path { font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
 .organize-history__warnings, .organize-history__conflicts { padding-left: 18px; margin: 0; }
-.organize-history__conflicts { color: var(--warning); }
+.organize-history__conflicts { color: var(--warning-ink, var(--warning)); }
 summary { font-size: 12px; cursor: pointer; padding-block: 5px; }
 .organize-history__files { padding: 0; margin: 0; list-style: none; }
 .organize-history__files li { display: grid; gap: 3px; padding: 8px 0; border-bottom: 1px solid var(--divider); }

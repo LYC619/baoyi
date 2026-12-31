@@ -154,7 +154,7 @@ const cycles: Record<string, string> = {
 }
 .asset-summary strong {
   font-size: 17px;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .asset-summary small {
   flex-basis: 100%;
@@ -205,7 +205,7 @@ const cycles: Record<string, string> = {
 .asset-category {
   display: flex;
   gap: 8px;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-size: 12px;
 }
 .asset-expiry {
@@ -216,6 +216,6 @@ const cycles: Record<string, string> = {
   color: var(--danger);
 }
 .soon {
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
 }
 </style>

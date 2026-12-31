@@ -4,7 +4,7 @@
  * 设计参考公开项目 xin0907/vget-cli 的 `download/hls.py`（Apache-2.0），用 TypeScript 重写。
  * 只处理 `AES-128` 与不加密；遇到 SAMPLE-AES / DRM 直接报错，不绕过。
  *
- * 分片落盘（可断点续传），合并后交给系统 FFmpeg 以 `-c copy` 封装成 MP4。
+ * 分片保存到本地（可断点续传），合并后交给系统 FFmpeg 以 `-c copy` 封装成 MP4。
  */
 import fs from 'node:fs'
 import path from 'node:path'
@@ -13,6 +13,7 @@ import { remuxToMp4 } from './ffmpeg.ts'
 import { readDownloadResource, retryableDownloadError } from './resource.ts'
 import { withStreamOutput } from './stream-output.ts'
 import { createFragmentCache, fragmentShape } from './fragment-cache.ts'
+import { applyHlsUnwrap, type HlsUnwrapRule } from '../../../services/media/media-transforms.ts'
 
 export interface HlsProgress {
   checkingCache?: boolean
@@ -35,6 +36,7 @@ export interface HlsDownloadOptions {
   idleTimeoutMs?: number
   /** Internal recursion guard for an external audio rendition. */
   audioTrack?: boolean
+  hlsUnwrap?: HlsUnwrapRule
   onProgress?: (progress: HlsProgress) => void
 }
 
@@ -50,18 +52,18 @@ const absolute = (value: string, base: string) => new URL(value, base).href
 function rangeOf(value: string, previousEnd: number | null): { range?: ByteRange; end: number | null } {
   if (!value) return { range: undefined, end: previousEnd }
   const match = /^(\d+)(?:@(\d+))?$/.exec(value.trim())
-  if (!match) throw new Error('无效的 HLS BYTERANGE：' + value)
+  if (!match) throw new Error('下载分片的范围无效：' + value)
   const length = Number(match[1])
-  if(match[2]===undefined && previousEnd===null)throw new Error('HLS BYTERANGE 隐式范围缺少同资源的前一个分片')
+  if(match[2]===undefined && previousEnd===null)throw new Error('下载分片缺少上一段信息，请重新解析来源')
   const start = match[2] !== undefined ? Number(match[2]) : previousEnd!
-  if(!Number.isSafeInteger(length) || length<1 || !Number.isSafeInteger(start) || start<0 || !Number.isSafeInteger(start+length))throw new Error('HLS BYTERANGE 字节范围无效')
+  if(!Number.isSafeInteger(length) || length<1 || !Number.isSafeInteger(start) || start<0 || !Number.isSafeInteger(start+length))throw new Error('下载分片的范围无效，请重新解析来源')
   const range = { start, end: start + length - 1 }
   return { range, end: range.end + 1 }
 }
 
 export function parsePlaylist(text: string, base: string): Playlist {
   const lines = text.split(/\r?\n/)
-  if (!lines.some(line => line.trim() === '#EXTM3U')) throw new Error('来源返回的不是有效 M3U8')
+  if (!lines.some(line => line.trim() === '#EXTM3U')) throw new Error('来源返回的播放列表无效，请重新解析来源')
   if (lines.some(line => line.startsWith('#EXT-X-STREAM-INF'))) {
     const variants: Array<{ url: string; height: number; bandwidth: number; audioGroup?:string }> = []
     for (let index = 0; index < lines.length; index++) {
@@ -137,8 +139,19 @@ async function downloadHlsParts(options: HlsDownloadOptions, tempDir: string, te
     const bytes=receivedBytes+[...receiving.values()].reduce((sum,n)=>sum+n,0)
     try { options.onProgress?.({ phase, checkingCache, receivedBytes:bytes, totalBytes, bytesPerSecond: checkingCache ? 0 : Math.round(Math.max(0, bytes - cachedBytes) * 1000 / Math.max(1, now - started)), message }) } catch (cause) { console.error('[后台通知或记录]', cause) }
   }
+  const playlistOrigin = (() => { try { return new URL(options.url).origin } catch { return '' } })()
+  const scopedHeaders = (targetUrl: string): Record<string, string> => {
+    let targetOrigin = ''
+    try { targetOrigin = new URL(targetUrl).origin } catch { /* ignore */ }
+    const out: Record<string, string> = {}
+    for (const [k, v] of Object.entries(options.headers || {})) {
+      if (playlistOrigin && targetOrigin && targetOrigin !== playlistOrigin && /^(?:cookie|authorization)$/i.test(k)) continue
+      out[k] = v
+    }
+    return out
+  }
   const request = async (url: string, range?: ByteRange, progressKey?:string) => {
-    const headers: Record<string, string> = { ...options.headers, Accept: '*/*', 'Accept-Encoding': 'identity' }
+    const headers: Record<string, string> = { ...scopedHeaders(url), Accept: '*/*', 'Accept-Encoding': 'identity' }
     if (range) headers.Range = `bytes=${range.start}-${range.end}`
     try { return await readDownloadResource({fetch:options.fetch,url,headers,signal,range,retries,idleTimeoutMs:options.idleTimeoutMs,
       conditional: progressKey === undefined ? undefined : cache.conditional(progressKey, segmentFile(Number(progressKey)), url),
@@ -149,24 +162,25 @@ async function downloadHlsParts(options: HlsDownloadOptions, tempDir: string, te
 
   // 解析主清单 / 媒体清单，选最高画质。
   emit('downloading','正在请求 HLS 播放清单并校验缓存，上次进度暂时保留',true)
-  const first = await readDownloadResource({fetch:options.fetch,url:options.url,headers:options.headers,signal,retries,idleTimeoutMs:options.idleTimeoutMs,maxBytes:4*1024*1024,
+  const first = await readDownloadResource({fetch:options.fetch,url:options.url,headers:scopedHeaders(options.url),signal,retries,idleTimeoutMs:options.idleTimeoutMs,maxBytes:4*1024*1024,
     onRetry:()=>emit('downloading','播放清单连接暂时失败，正在重试',true)})
-  let mediaUrl = first.url, playlist = parsePlaylist(first.data.toString('utf8'), first.url)
+  const playlistText = (bytes: Buffer) => (options.hlsUnwrap?.mode === 'png-chunk' && !bytes.toString('utf8').trimStart().startsWith('#EXTM3U') ? applyHlsUnwrap(bytes, options.hlsUnwrap) : bytes).toString('utf8')
+  let mediaUrl = first.url, playlist = parsePlaylist(playlistText(first.data), first.url)
   let audioUrl=''
   for (let depth = 0; playlist.type === 'master' && depth < 5; depth++) {
     const best = playlist.variants.reduce((a, b) => (b.height || b.bandwidth) > (a.height || a.bandwidth) ? b : a)
     if(best.audioGroup){const choices=playlist.audio.filter(audio=>audio.group===best.audioGroup);audioUrl=(choices.find(audio=>audio.default)||choices[0])?.url||audioUrl}
-    const resolved = await readDownloadResource({fetch:options.fetch,url:best.url,headers:options.headers,signal,retries,idleTimeoutMs:options.idleTimeoutMs,maxBytes:4*1024*1024})
+    const resolved = await readDownloadResource({fetch:options.fetch,url:best.url,headers:scopedHeaders(best.url),signal,retries,idleTimeoutMs:options.idleTimeoutMs,maxBytes:4*1024*1024})
     mediaUrl = resolved.url
-    playlist = parsePlaylist(resolved.data.toString('utf8'), mediaUrl)
+    playlist = parsePlaylist(playlistText(resolved.data), mediaUrl)
   }
-  if (playlist.type !== 'media') throw new Error('M3U8 主清单嵌套层数异常')
+  if (playlist.type !== 'media') throw new Error('播放列表层级异常，请更换来源或稍后重试')
   if(!playlist.ended)throw new Error('HLS 直播或未结束的播放清单无法作为完整影片保存')
   if(options.audioTrack && audioUrl)throw new Error('HLS 音轨清单嵌套异常')
   const segments = playlist.segments
 
-  const identity = createHash('sha256').update(JSON.stringify(segments)).digest('hex')
-  const cache = createFragmentCache(tempDir, identity, fragmentShape(segments), !segments.some(segment => segment.key || segment.init))
+  const identity = createHash('sha256').update(JSON.stringify({ segments, hlsUnwrap: options.hlsUnwrap })).digest('hex')
+  const cache = createFragmentCache(tempDir, identity, fragmentShape(segments), !options.hlsUnwrap && !segments.some(segment => segment.key || segment.init))
   const segmentFile = (index: number) => path.join(tempDir, String(index).padStart(6, '0') + '.segment')
   const saved = new Set<number>()
   if (cache.message) emit('downloading', cache.message, true)
@@ -196,7 +210,7 @@ async function downloadHlsParts(options: HlsDownloadOptions, tempDir: string, te
       ? Buffer.from(segment.key.iv.replace(/^0x/i, '').padStart(32, '0'), 'hex')
       : (() => { const buf = Buffer.alloc(16); buf.writeBigUInt64BE(BigInt(segment.sequence), 8); return buf })()
     if (iv.length !== 16) throw new Error('AES-128 IV 必须为 16 字节')
-    if (data.length % 16) throw new Error('加密分片长度不是 AES block 的整数倍')
+    if (data.length % 16) throw new Error('下载的加密分片不完整，请重试')
     const decipher = createDecipheriv('aes-128-cbc', key, iv)
     return Buffer.concat([decipher.update(data), decipher.final()])
   }
@@ -206,7 +220,7 @@ async function downloadHlsParts(options: HlsDownloadOptions, tempDir: string, te
   const saveSegment = async(index:number) => {
     const segment=segments[index]
     const response=await request(segment.url,segment.range,String(index))
-    const data=await decrypt(segment,response.data)
+    const data=await decrypt(segment,applyHlsUnwrap(response.data, options.hlsUnwrap))
     signal.throwIfAborted()
     cache.save(String(index),segmentFile(index),data,segment.key ? undefined : response,segment.url)
     saved.add(index);receivedBytes+=data.length
@@ -241,7 +255,7 @@ async function downloadHlsParts(options: HlsDownloadOptions, tempDir: string, te
     for (let index = 0; index < segments.length; index++) {
       signal.throwIfAborted()
       const segment = segments[index]
-      if (segment.init && segment.init !== lastInit) { fs.writeSync(output, (await request(segment.init.url, segment.init.range)).data); lastInit = segment.init }
+      if (segment.init && segment.init !== lastInit) { fs.writeSync(output, applyHlsUnwrap((await request(segment.init.url, segment.init.range)).data, options.hlsUnwrap)); lastInit = segment.init }
       fs.writeSync(output, fs.readFileSync(segmentFile(index)))
     }
   } finally { fs.closeSync(output) }
@@ -252,6 +266,16 @@ async function downloadHlsParts(options: HlsDownloadOptions, tempDir: string, te
     const videoBytes=receivedBytes
     const audio=await downloadHlsParts({...options,url:audioUrl,audioTrack:true,onProgress:progress=>options.onProgress?.({...progress,receivedBytes:videoBytes+progress.receivedBytes,message:'独立音轨：'+progress.message})},path.join(tempDir,'audio-fragments'),audioInput)
     receivedBytes+=audio.receivedBytes;warnings.push(...audio.warnings)
+  }
+  if (!options.ffmpeg) {
+    if (audioInput) {
+      throw new Error('该视频的声音和画面需合并后保存，请先在「设置 → 影视 → 下载与缓存」配置 FFmpeg。')
+    }
+    emit('finalizing', '未检测到本机 FFmpeg，正在直接保存合并后的视频流', true)
+    fs.copyFileSync(merged, temporary)
+    warnings.push('未检测到本机 FFmpeg，已直接保存为 .ts 视频文件（常见播放器可直接播放）；在「设置 → 影视 → 下载与缓存」配置 FFmpeg 后可自动封装 MP4')
+    emit('finalizing', '完成', true)
+    return { destination: options.destination, warnings, receivedBytes, totalBytes: receivedBytes, bytesPerSecond: Math.round(receivedBytes * 1000 / Math.max(1, Date.now() - started)) }
   }
   emit('finalizing','FFmpeg 正在封装 MP4，下载字节已接收完毕',true)
   await remuxToMp4(options.ffmpeg, audioInput?[merged,audioInput]:merged, temporary, options.signal)

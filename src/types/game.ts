@@ -50,6 +50,10 @@ export interface GameMeta {
   play_status: PlayStatus
   total_playtime_sec: number
   last_played_at: number
+  favorite: boolean
+  /** 0 = 未评分；0.5 ~ 5.0 步进 0.5（五星制） */
+  rating: number
+  review: string
   save_paths: SavePath[]
   linked_files: LinkedFile[]
 }
@@ -191,15 +195,19 @@ export interface GameQuery {
   tag?: string
   status?: PlayStatus
   save?: SaveStatus
+  favorite?: boolean
+  recent?: boolean
   /** 归档区和正常区互斥，和软件那边同一个约定 */
   group?: 'all' | 'archived'
-  sort?: 'played' | 'name' | 'playtime' | 'added'
+  sort?: 'played' | 'name' | 'playtime' | 'added' | 'rating'
 }
 
 export interface GameCounts {
   uncategorized?: number
   all: number
   archived: number
+  favorite: number
+  recent: number
   /** 四个游玩状态各有几个。闭集，缺的那个是 0 不是不存在 */
   status: Record<PlayStatus, number>
   /** 三个存档状态各有几个。同样是闭集 */
@@ -294,4 +302,88 @@ export interface GameCoverSearchResult {
   /** 实际用来搜的那个名字，界面上要显示出来，用户才知道该怎么改 */
   query: string
   diagnostics?: GameCoverDiagnostic[]
+}
+
+export type GameOrganizeScope = 'directory' | 'file'
+export type GameOrganizeStatus = 'ready' | 'already' | 'conflict' | 'missing' | 'blocked'
+
+export interface GameOrganizePreviewItem {
+  id: string
+  name: string
+  category: string
+  scope: GameOrganizeScope
+  from: string
+  to: string
+  sameVolume: boolean
+  status: GameOrganizeStatus
+  reason: string
+}
+
+export interface GameOrganizePreview {
+  root: string
+  total: number
+  ready: number
+  already: number
+  conflict: number
+  missing: number
+  blocked: number
+  items: GameOrganizePreviewItem[]
+}
+
+export interface GameOrganizeStep {
+  gameId: string
+  name: string
+  scope: GameOrganizeScope
+  from: string
+  to: string
+  ok: boolean
+  note: string
+  undone?: boolean
+}
+
+export interface GameOrganizePlan {
+  id: string
+  created_at: number
+  root: string
+  undone_at: number
+  steps: GameOrganizeStep[]
+}
+
+export interface GameOrganizeResult {
+  planId: string
+  root: string
+  moved: number
+  skipped: number
+  failed: number
+  steps: GameOrganizeStep[]
+}
+
+export interface GameOrganizeUndoResult {
+  planId: string
+  restored: number
+  failed: number
+  notes: string[]
+}
+
+export interface GameRemovalPreviewItem {
+  id: string
+  name: string
+  path: string
+  targetPath: string
+  targetType: GameOrganizeScope | 'none'
+  canDeleteFiles: boolean
+  reason: string
+  backupCount: number
+}
+
+export interface GameRemovalPreview {
+  token: string
+  items: GameRemovalPreviewItem[]
+  canDeleteAnyFiles: boolean
+}
+
+export interface GameRemovalBatchResult {
+  removed: number
+  trashed: number
+  failed: Array<{ id: string; name: string; error: string }>
 }

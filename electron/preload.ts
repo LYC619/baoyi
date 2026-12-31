@@ -44,7 +44,9 @@ function subscribe<T>(channel: string, cb: (payload: T) => void): Unsubscribe {
  * 根本走不到这个函数体。拍平只能在渲染进程侧做，见 src/utils 的 plain()。
  */
 function plain<T>(value: T): T {
-  return value === undefined ? value : (JSON.parse(JSON.stringify(value)) as T)
+  if (value === undefined || value === null) return value
+  const serialized = JSON.stringify(value)
+  return serialized === undefined ? value : (JSON.parse(serialized) as T)
 }
 
 const api: BaoyiApi = {
@@ -77,8 +79,8 @@ const api: BaoyiApi = {
       textSlice:(id,byteOffset,byteLength,encoding)=>ipcRenderer.invoke('workspace:documents:text:slice',id,byteOffset,byteLength,encoding),
       pdfRange:(id,offset,length)=>ipcRenderer.invoke('workspace:documents:pdf:range',id,offset,length),
       position:(id,loc,count)=>ipcRenderer.invoke('workspace:documents:position',id,plain(loc),count),
-      annotations:id=>ipcRenderer.invoke('workspace:documents:annotations',id),annotate:(id,input)=>ipcRenderer.invoke('workspace:documents:annotate',id,plain(input)),
-      removeAnnotation:(id,annotation)=>ipcRenderer.invoke('workspace:documents:remove-annotation',id,annotation),export:(id,ids,obsidian)=>ipcRenderer.invoke('workspace:documents:export',id,plain(ids),obsidian),markdown:(id,ids)=>ipcRenderer.invoke('workspace:documents:markdown',id,plain(ids)),
+      annotations:id=>ipcRenderer.invoke('workspace:documents:annotations',id),allAnnotations:query=>ipcRenderer.invoke('workspace:documents:all-annotations',query),annotate:(id,input)=>ipcRenderer.invoke('workspace:documents:annotate',id,plain(input)),
+      removeAnnotation:(id,annotation)=>ipcRenderer.invoke('workspace:documents:remove-annotation',id,annotation),export:(id,ids,obsidian)=>ipcRenderer.invoke('workspace:documents:export',id,plain(ids),obsidian),markdown:(id,ids)=>ipcRenderer.invoke('workspace:documents:markdown',id,plain(ids)),exportAllAnnotations:(ids,obsidian)=>ipcRenderer.invoke('workspace:documents:export-all-annotations',plain(ids),obsidian),markdownAllAnnotations:ids=>ipcRenderer.invoke('workspace:documents:markdown-all-annotations',plain(ids)),
       pickDirectory:()=>ipcRenderer.invoke('workspace:documents:organize:pick-directory'),
       previewOrganize:options=>ipcRenderer.invoke('workspace:documents:organize:preview',plain(options)),
       executeOrganize:options=>ipcRenderer.invoke('workspace:documents:organize:execute',plain(options)),
@@ -140,7 +142,9 @@ const api: BaoyiApi = {
   image: {
     
     tagCounts: () => ipcRenderer.invoke('image:tag-counts'),
-    renameTag: (from, to) => ipcRenderer.invoke('image:rename-tag', from, to),
+    renameTag: (from, to, type) => ipcRenderer.invoke('image:rename-tag', from, to, type),
+    removeTagsBatch: (names, type) => ipcRenderer.invoke('image:remove-tags-batch', plain(names), type),
+    pickRoot: type => ipcRenderer.invoke('image:pick-root', type),
     collections: () => ipcRenderer.invoke('image:collections'),
     saveCollection: (name,members,id) => ipcRenderer.invoke('image:save-collection',name,plain(members),id),
     removeCollection: id => ipcRenderer.invoke('image:remove-collection',id),
@@ -155,7 +159,12 @@ const api: BaoyiApi = {
     list: query => ipcRenderer.invoke('image:list', plain(query)), get: id => ipcRenderer.invoke('image:get', id),
     pages: (id, chapter) => ipcRenderer.invoke('image:pages', id, chapter), update: (id, patch) => ipcRenderer.invoke('image:update', id, plain(patch)),
     bulkUpdate: (ids, patch) => ipcRenderer.invoke('image:bulk-update', plain(ids), plain(patch)),
-    remove: (id,deleteFiles) => ipcRenderer.invoke('image:remove', id,deleteFiles), groups: () => ipcRenderer.invoke('image:groups'),
+    remove: (id,deleteFiles) => ipcRenderer.invoke('image:remove', id,deleteFiles),
+    removePreview: ids => ipcRenderer.invoke('image:remove-preview', plain(ids)),
+    removeBatch: (token, deleteFiles) => ipcRenderer.invoke('image:remove-batch', token, deleteFiles),
+    revealPage: pageId => ipcRenderer.invoke('image:reveal-page', pageId),
+    pagePath: pageId => ipcRenderer.invoke('image:page-path', pageId),
+    groups: () => ipcRenderer.invoke('image:groups'),
     saveGroup: group => ipcRenderer.invoke('image:save-group', plain(group)), removeGroup: id => ipcRenderer.invoke('image:remove-group', id),
     prepareImport: (type, multiple, archive, droppedPaths) => ipcRenderer.invoke('image:prepare-import', type, multiple, archive, droppedPaths && plain(droppedPaths)),
     confirmImport: (token, selected, folderCategories) => ipcRenderer.invoke('image:confirm-import', token, plain(selected), folderCategories),
@@ -241,7 +250,9 @@ const api: BaoyiApi = {
     refreshIcons: () => ipcRenderer.invoke('software:refresh-icons'),
     relocate: (id: string, mode: 'directory' | 'file' = 'directory') =>
       ipcRenderer.invoke('software:relocate', id, mode),
-    pickLauncher: (id: string) => ipcRenderer.invoke('software:pick-launcher', id)
+    pickLauncher: (id: string) => ipcRenderer.invoke('software:pick-launcher', id),
+    checkAvailability: () => ipcRenderer.invoke('software:check-availability'),
+    refreshActivity: (force?: boolean) => ipcRenderer.invoke('software:refresh-activity', force)
   },
   game: {
     pickBackground:id=>ipcRenderer.invoke('game:background:pick',id),clearBackground:id=>ipcRenderer.invoke('game:background:clear',id),
@@ -296,10 +307,17 @@ const api: BaoyiApi = {
       ipcRenderer.invoke('game:set-cover-url', id, url)
     ,rebuildCovers: (ids: string[] = []) => ipcRenderer.invoke('game:rebuild-covers', plain(ids))
     ,onCoverProgress: (cb) => subscribe('game:cover-progress', cb)
+    ,pickOrganizeRoot: () => ipcRenderer.invoke('game:pick-organize-root')
+    ,organizePreview: (ids?: string[], rootDir?: string) => ipcRenderer.invoke('game:organize-preview', ids ? plain(ids) : undefined, rootDir)
+    ,organizeApply: (ids: string[], rootDir?: string) => ipcRenderer.invoke('game:organize-apply', plain(ids), rootDir)
+    ,organizePlans: () => ipcRenderer.invoke('game:organize-plans')
+    ,organizeUndo: (planId: string) => ipcRenderer.invoke('game:organize-undo', planId)
+    ,removePreview: (ids: string[]) => ipcRenderer.invoke('game:remove-preview', plain(ids))
+    ,removeBatch: (token: string, deleteFiles = false) => ipcRenderer.invoke('game:remove-batch', token, Boolean(deleteFiles))
   },
   music: {search:(source,query,page)=>ipcRenderer.invoke('music:search',source,query,page),preview:key=>ipcRenderer.invoke('music:preview',key),directory:()=>ipcRenderer.invoke('music:directory'),pickDirectory:()=>ipcRenderer.invoke('music:pick-directory'),download:key=>ipcRenderer.invoke('music:download',key),jobs:()=>ipcRenderer.invoke('music:jobs'),cancel:id=>ipcRenderer.invoke('music:cancel',id),retry:id=>ipcRenderer.invoke('music:retry',id),onChanged:cb=>subscribe('music:changed',cb)},
   video: {
-    preview:{frames:(token,retry)=>ipcRenderer.invoke('video-preview:frames',token,retry),releaseFrames:id=>ipcRenderer.invoke('video-preview:release-frames',id),onFrames:callback=>subscribe('video-preview:frames',callback),frameCache:()=>ipcRenderer.invoke('video-preview:frame-cache'),clearFrames:()=>ipcRenderer.invoke('video-preview:clear-frames'),onClosed:callback=>subscribe('video-preview:closed',callback),choices:(id,episodeId)=>ipcRenderer.invoke('video-preview:choices',id,episodeId),open:(id,key)=>ipcRenderer.invoke('video-preview:open',id,key),release:token=>ipcRenderer.invoke('video-preview:release',token),external:(token,custom)=>ipcRenderer.invoke('video-preview:external',token,custom),pickPlayer:()=>ipcRenderer.invoke('video-preview:pick-player'),copyPath:token=>ipcRenderer.invoke('video-preview:copy',token),reveal:token=>ipcRenderer.invoke('video-preview:reveal',token)},
+    preview:{frames:(token,retry)=>ipcRenderer.invoke('video-preview:frames',token,retry),releaseFrames:id=>ipcRenderer.invoke('video-preview:release-frames',id),onFrames:callback=>subscribe('video-preview:frames',callback),frameCache:()=>ipcRenderer.invoke('video-preview:frame-cache'),clearFrames:()=>ipcRenderer.invoke('video-preview:clear-frames'),onClosed:callback=>subscribe('video-preview:closed',callback),choices:(id,episodeId)=>ipcRenderer.invoke('video-preview:choices',id,episodeId),open:(id,key,recordHistory)=>ipcRenderer.invoke('video-preview:open',id,key,recordHistory),release:token=>ipcRenderer.invoke('video-preview:release',token),external:(token,custom)=>ipcRenderer.invoke('video-preview:external',token,custom),pickPlayer:()=>ipcRenderer.invoke('video-preview:pick-player'),copyPath:token=>ipcRenderer.invoke('video-preview:copy',token),reveal:token=>ipcRenderer.invoke('video-preview:reveal',token)},
     lanWatch: {
       status: () => ipcRenderer.invoke('video:lan-watch:status'),
       start: (options) => ipcRenderer.invoke('video:lan-watch:start', options && plain(options)),
@@ -315,12 +333,17 @@ const api: BaoyiApi = {
     restoreScraped: (id: string, fields: string[] = []) =>
       ipcRenderer.invoke('video:restore-scraped', id, plain(fields)),
     remove: (id: string) => ipcRenderer.invoke('video:remove', id),
-    counts: () => ipcRenderer.invoke('video:counts'),
+    counts: query => ipcRenderer.invoke('video:counts', query && plain(query)),
     revealInFolder: (id: string) => ipcRenderer.invoke('video:reveal', id),
     revealSubtitle: (id: string, target: string) =>
       ipcRenderer.invoke('video:reveal-subtitle', id, target),
     play: (id: string) => ipcRenderer.invoke('video:play', id),
     playEpisode: (episodeId: string) => ipcRenderer.invoke('video:play-episode', episodeId),
+    historyList: (scope?: 'all' | 'library' | 'discover', limit?: number) =>
+      ipcRenderer.invoke('video:history-list', scope, limit),
+    historyRemove: (id: string) => ipcRenderer.invoke('video:history-remove', id),
+    historyClear: (scope?: 'all' | 'library' | 'discover') =>
+      ipcRenderer.invoke('video:history-clear', scope),
     pickDirectories: () => ipcRenderer.invoke('video:pick-dirs'),
     scan: (dirs: string[]) => ipcRenderer.invoke('video:scan', plain(dirs)),
     cancel: () => ipcRenderer.send('video:cancel'),
@@ -328,7 +351,8 @@ const api: BaoyiApi = {
     readiness: (forAgent = false) => ipcRenderer.invoke('video:readiness', forAgent),
     episodes: (id: string) => ipcRenderer.invoke('video:episodes', id),
     searchSource: (query) => ipcRenderer.invoke('video:source-search', query),
-    scrapeEpisode: (id, episodeId, source) => ipcRenderer.invoke('video:episode-scrape', id, episodeId || '', source || ''),
+    bindSource: (id, input) => ipcRenderer.invoke('video:bind-source', id, input),
+    scrapeEpisode: (id, episodeId) => ipcRenderer.invoke('video:episode-scrape', id, episodeId),
     pickEpisodeArtwork: (id, role) => ipcRenderer.invoke('video:episode-artwork', id, role),
     useEpisodeArtwork: (id, episodeId, role) => ipcRenderer.invoke('video:use-episode-artwork', id, episodeId, role),
     renumberEpisodes: (id, changes) => ipcRenderer.invoke('video:renumber-episodes', id, plain(changes)),
@@ -360,7 +384,16 @@ const api: BaoyiApi = {
         save: input => ipcRenderer.invoke('web-browser:save', plain(input)),
         remove: id => ipcRenderer.invoke('web-browser:remove', id),
         open: url => ipcRenderer.invoke('web-browser:open', url),
-        onEdit: cb => subscribe('web-browser:edit-address', cb)
+        onEdit: cb => subscribe('web-browser:edit-address', cb),
+        streams: () => ipcRenderer.invoke('web-browser:streams'),
+        clearStreams: () => ipcRenderer.invoke('web-browser:streams-clear'),
+        downloadStream: input => ipcRenderer.invoke('web-browser:download-stream', plain(input)),
+        samplePage: () => ipcRenderer.invoke('web-browser:sample-page'),
+        onStreamsChanged: cb => subscribe('web-browser:streams-changed', cb),
+        ytDlpStatus: () => ipcRenderer.invoke('web-browser:ytdlp-status'),
+        pickYtDlp: () => ipcRenderer.invoke('web-browser:pick-ytdlp'),
+        ytDlpDownload: input => ipcRenderer.invoke('web-browser:ytdlp-download', plain(input)),
+        ytDlpCancel: () => ipcRenderer.invoke('web-browser:ytdlp-cancel')
       },
       sources: () => ipcRenderer.invoke('video-discovery:sources'),
       entries: id => ipcRenderer.invoke('video-discovery:entries', id),
@@ -372,6 +405,40 @@ const api: BaoyiApi = {
       open: (sourceId, entryId, mode) => ipcRenderer.invoke('video-discovery:open', sourceId, entryId, mode),
       playExternal: (selection, siteId) => ipcRenderer.invoke('video-discovery:external-play', plain(selection), siteId),
       onDownload: cb => subscribe('video-discovery:download', cb)
+    },
+    sources: {
+      list: (includeDisabled?: boolean) => ipcRenderer.invoke('video-source:list', includeDisabled),
+      browse: (sourceId, params) => ipcRenderer.invoke('video-source:browse', sourceId, params ? plain(params) : undefined),
+      search: (sourceId, params) => ipcRenderer.invoke('video-source:search', sourceId, plain(params)),
+      detail: (sourceId, itemId) => ipcRenderer.invoke('video-source:detail', sourceId, itemId),
+      playback: (sourceId, itemId, ep) => ipcRenderer.invoke('video-source:playback', sourceId, itemId, ep),
+      collect: (payload) => ipcRenderer.invoke('video-source:collect', plain(payload)),
+      batchDownload: (payload) => ipcRenderer.invoke('video-source:batch-download', plain(payload)),
+      jobs: () => ipcRenderer.invoke('video-source:jobs'),
+      cancelJob: (id) => ipcRenderer.invoke('video-source:cancel-job', id),
+      dismissJob: (id) => ipcRenderer.invoke('video-source:dismiss-job', id),
+      authOpen: (sourceId, targetUrl, mode) => ipcRenderer.invoke('video-source:auth-open', sourceId, targetUrl, mode),
+      cookiesStatus: (sourceId) => ipcRenderer.invoke('video-source:cookies-status', sourceId),
+      cookiesClear: (sourceId, origin) => ipcRenderer.invoke('video-source:cookies-clear', sourceId, origin),
+      proxyCover: (resourceId) => ipcRenderer.invoke('video-source:proxy-cover', resourceId),
+      playResource: (resourceId, episodeId) => ipcRenderer.invoke('video-source:play-resource', resourceId, episodeId),
+      externalPlay: (sourceId, itemId, ep) => ipcRenderer.invoke('video-source:external-play', sourceId, itemId, ep),
+      saveProgress: (payload) => ipcRenderer.invoke('video-source:save-progress', plain(payload)),
+      probeLines: (sourceId, urls) => ipcRenderer.invoke('video-source:probe-lines', sourceId, urls ? plain(urls) : undefined),
+      discoverMirrors: (sourceId) => ipcRenderer.invoke('video-source:discover-mirrors', sourceId),
+      smartImport: (payload) => ipcRenderer.invoke('video-source:smart-import', plain(payload)),
+      previewSubscription: (payload) => ipcRenderer.invoke('video-source:preview-subscription', plain(payload)),
+      probeSubscriptionSites: (sites) => ipcRenderer.invoke('video-source:probe-subscription-sites', plain(sites)),
+      importSubscriptionSites: (payload) => ipcRenderer.invoke('video-source:import-subscription-sites', plain(payload)),
+      registerPlugin: (payload) => ipcRenderer.invoke('video-source:register-plugin', plain(payload)),
+      importSubscription: (payload) => ipcRenderer.invoke('video-source:import-subscription', plain(payload)),
+      toggle: (sourceId, enabled) => ipcRenderer.invoke('video-source:toggle', sourceId, enabled),
+      remove: (sourceId) => ipcRenderer.invoke('video-source:remove', sourceId),
+      registerCrawler: (payload) => ipcRenderer.invoke('video-source:register-crawler', payload ? plain(payload) : undefined),
+      crawlerRun: (payload) => ipcRenderer.invoke('video-source:crawler-run', plain(payload)),
+      crawlerPreviews: (sourceId) => ipcRenderer.invoke('video-source:crawler-previews', sourceId),
+      crawlerPreviewsClear: (sourceId) => ipcRenderer.invoke('video-source:crawler-previews-clear', sourceId),
+      crawlerStop: (sourceId) => ipcRenderer.invoke('video-source:crawler-stop', sourceId)
     },
     prepareDownload: (input) => ipcRenderer.invoke('video-workflow:prepare', plain(input)),
     checkLibraryUpdates: (ids, startup) => ipcRenderer.invoke('video-updates:start', ids ? plain(ids) : undefined, startup),
@@ -389,6 +456,7 @@ const api: BaoyiApi = {
     revealDownloadJob: (id) => ipcRenderer.invoke('video-workflow:reveal', id),
     onDownloadJob: (cb) => subscribe('video-workflow:changed', cb),
     onLibraryChanged: (cb) => subscribe('video:library-changed', cb),
+    onProgressChanged: (cb) => subscribe('video:progress-changed', cb),
     updateEpisode: (episodeId: string, patch: Partial<Episode>) =>
       ipcRenderer.invoke('video:update-episode', episodeId, plain(patch)),
     fetchPoster: (id: string) => ipcRenderer.invoke('video:fetch-poster', id),
@@ -396,6 +464,9 @@ const api: BaoyiApi = {
       ipcRenderer.invoke('video:reidentify', id, forceHentai),
     pickPoster: (id: string) => ipcRenderer.invoke('video:pick-poster', id),
     clearPoster: (id: string) => ipcRenderer.invoke('video:clear-poster', id),
+    normalizeBundlesPreview: (ids?: string[]) => ipcRenderer.invoke('video:normalize-bundles-preview', ids ? plain(ids) : undefined),
+    normalizeBundlesApply: (ids?: string[]) => ipcRenderer.invoke('video:normalize-bundles-apply', ids ? plain(ids) : undefined),
+    captureLocalCovers: (ids: string[]) => ipcRenderer.invoke('video:capture-local-covers', plain(ids)),
     downloadSources: (id: string): Promise<VideoDownloadCatalog> => ipcRenderer.invoke('video-download:sources', id),
     download: (request: VideoDownloadRequest): Promise<VideoDownloadResult> => ipcRenderer.invoke('video-download:run', plain(request)),
     downloadSeries: (id: string): Promise<VideoSeriesCatalog> => ipcRenderer.invoke('video-download:series', id),
@@ -483,6 +554,18 @@ const api: BaoyiApi = {
     exportSnapshot: (id: string) => ipcRenderer.invoke('data:export-snapshot', id),
     storageUsage: () => ipcRenderer.invoke('data:storage-usage'),
     clearBrowserCache: () => ipcRenderer.invoke('data:clear-browser-cache'),
+    vaultInfo: () => ipcRenderer.invoke('data:vault-info'),
+    vaultOpen: () => ipcRenderer.invoke('data:vault-open'),
+    vaultMigrate: () => ipcRenderer.invoke('data:vault-migrate'),
+    vaultBind: () => ipcRenderer.invoke('data:vault-bind'),
+    vaultResetDefault: () => ipcRenderer.invoke('data:vault-reset-default'),
+    storageDashboard: () => ipcRenderer.invoke('data:storage-dashboard'),
+    moduleFolders: () => ipcRenderer.invoke('data:module-folders'),
+    moduleFoldersUsage: () => ipcRenderer.invoke('data:module-folders-usage'),
+    openBoundFolder: (folderPath: string) => ipcRenderer.invoke('data:open-folder', folderPath),
+    pruneSnapshots: (keepCount?: number) => ipcRenderer.invoke('data:prune-snapshots', keepCount),
+    remapPathsPreview: (oldPrefix: string, newPrefix: string) => ipcRenderer.invoke('data:remap-paths-preview', oldPrefix, newPrefix),
+    remapPathsApply: (oldPrefix: string, newPrefix: string) => ipcRenderer.invoke('data:remap-paths-apply', oldPrefix, newPrefix),
     restoreJson: () => ipcRenderer.invoke('data:restore-json'),
     exportJson: () => ipcRenderer.invoke('data:export-json'),
     exportMarkdown: () => ipcRenderer.invoke('data:export-markdown'),

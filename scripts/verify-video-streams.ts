@@ -42,7 +42,7 @@ try {
     fetch: async (url: string) => new Response(url.endsWith('.mpd') ? mpd : 'track-fragment') })
   assert.ok(result.receivedBytes > 0); assert.ok(fs.statSync(output).size > 0)
   assert.equal(result.receivedBytes,fs.statSync(output).size)
-  assert.throws(()=>hls.parsePlaylist('#EXTM3U\n#EXT-X-BYTERANGE:5\nx.ts\n#EXT-X-ENDLIST','https://media.test/a.m3u8'),/范围|BYTERANGE/)
+  assert.throws(()=>hls.parsePlaylist('#EXTM3U\n#EXT-X-BYTERANGE:5\nx.ts\n#EXT-X-ENDLIST','https://media.test/a.m3u8'),/下载分片缺少上一段信息/)
   await assert.rejects(hls.downloadHls({url:'https://media.test/live.m3u8',destination:path.join(root,'live.mp4'),headers:{},signal:new AbortController().signal,ffmpeg:'fixture',retries:0,fetch:async()=>new Response('#EXTM3U\n#EXTINF:2,\nlive.ts')}),/直播|完整/)
   const calls:any[]=[]
   const audioLoad=createRendererLoader({'node:fs':{default:fs,...fs},'node:path':{default:path,...path},

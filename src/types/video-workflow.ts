@@ -2,7 +2,7 @@ import type { Episode } from './index'
 import type { VideoAsset, VideoDirectory, VideoSourceRef } from './video-library'
 
 export interface VideoWorkContent extends Episode { assets: VideoAsset[]; sources: VideoSourceRef[] }
-export interface VideoWorkLibrary { resourceId: string; directory: VideoDirectory | null; contents: VideoWorkContent[]; assets: VideoAsset[] }
+export interface VideoWorkLibrary { resourceId: string; directory: VideoDirectory | null; contents: VideoWorkContent[]; assets: VideoAsset[]; sources?: VideoSourceRef[] }
 export interface VideoLibrarySyncResult { library: VideoWorkLibrary; itemsAdded: number; filesAdded: number; pathsRepaired: number; duplicatesMerged: number; warnings: string[]; message: string }
 
 export interface VideoDownloadDraft {

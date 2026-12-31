@@ -76,6 +76,7 @@ export interface NovelIndexResult {
 }
 
 export interface DocumentAnnotation { id: string; documentId: string; kind: 'bookmark' | 'excerpt'; quote: string; note: string; location: ReadingLocation; createdAt: number; updatedAt: number }
+export interface DocumentAnnotationSummary extends DocumentAnnotation { documentName: string; documentPath: string; documentFormat: string; documentSubmodule: DocumentSubmodule }
 export type AnnotationInput = Omit<DocumentAnnotation, 'id' | 'documentId' | 'createdAt' | 'updatedAt'> & { id?: string }
 export interface DocumentCandidate {
   path: string
@@ -203,8 +204,8 @@ export interface WorkspaceApi {
     textSlice(id: string, byteOffset: number, byteLength: number, encoding?: string): Promise<{ text: string; byteOffset: number; byteLength: number }>
     pdfRange(id: string, offset: number, length: number): Promise<Uint8Array>
     position(id: string, location: ReadingLocation, pageCount: number): Promise<void>
-    annotations(id: string): Promise<DocumentAnnotation[]>; annotate(id: string, input: AnnotationInput): Promise<DocumentAnnotation>
-    removeAnnotation(id: string, annotationId: string): Promise<void>; export(id: string, ids: string[], obsidian?: boolean): Promise<string | null>; markdown(id: string, ids: string[]): Promise<string>
+    annotations(id: string): Promise<DocumentAnnotation[]>; allAnnotations(query?: string): Promise<DocumentAnnotationSummary[]>; annotate(id: string, input: AnnotationInput): Promise<DocumentAnnotation>
+    removeAnnotation(id: string, annotationId: string): Promise<void>; export(id: string, ids: string[], obsidian?: boolean): Promise<string | null>; markdown(id: string, ids: string[]): Promise<string>; exportAllAnnotations(ids: string[], obsidian?: boolean): Promise<string | null>; markdownAllAnnotations(ids: string[]): Promise<string>
     pickDirectory(): Promise<string | null>
     previewOrganize(options: { rootDir: string; mode: 'copy' | 'move'; submodule?: DocumentSubmodule; useCustomGroups?: boolean }): Promise<DocumentOrganizePreview>
     executeOrganize(options: { rootDir: string; mode: 'copy' | 'move'; submodule?: DocumentSubmodule; useCustomGroups?: boolean; selectedIds?: string[] }): Promise<DocumentOrganizeResult>
@@ -235,6 +236,7 @@ export interface WorkspaceApi {
   onChanged(callback: () => void): () => void
 }
 export type PreferenceModule='document'|'personal'|'project'
-export interface ModulePreferencesValue {profileId:string;instructions:string;fontSize:number;pdfZoom:number;defaultCategory:string;defaultTags:string[];remindDays:number;showCompleted:boolean;showCounts:boolean;assetCategories:string[];experienceCategories:string[]}
-export const DEFAULT_MODULE_PREFERENCES:ModulePreferencesValue={profileId:'',instructions:'',fontSize:17,pdfZoom:1,defaultCategory:'',defaultTags:[],remindDays:30,showCompleted:true,showCounts:true,assetCategories:['服务','AI 服务','VPS','域名','软件授权','会员','设备保修','证件','其他'],experienceCategories:['经历','奖项','证书','成果']}
+export type ReaderPaperTheme = 'auto' | 'light' | 'sepia' | 'eye' | 'dark'
+export interface ModulePreferencesValue {profileId:string;instructions:string;fontSize:number;lineHeight:number;readerTheme:ReaderPaperTheme;pdfZoom:number;pdfFit:'width'|'page';defaultCategory:string;defaultTags:string[];remindDays:number;showCompleted:boolean;showCounts:boolean;assetCategories:string[];experienceCategories:string[]}
+export const DEFAULT_MODULE_PREFERENCES:ModulePreferencesValue={profileId:'',instructions:'',fontSize:17,lineHeight:1.8,readerTheme:'auto',pdfZoom:1,pdfFit:'width',defaultCategory:'',defaultTags:[],remindDays:30,showCompleted:true,showCounts:true,assetCategories:['服务','AI 服务','VPS','域名','软件授权','会员','设备保修','证件','其他'],experienceCategories:['经历','奖项','证书','成果']}
 export interface RecycleItem {id:string;documentId:string;name:string;createdAt:number;expiresAt:number;state:string;error:string;restoring?:boolean;files:Array<{source:string;stored:string;state:string}>}

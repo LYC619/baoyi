@@ -1,28 +1,163 @@
 <script setup lang="ts">
-import {computed,onMounted,onBeforeUnmount,ref} from 'vue'
-import {Play} from 'lucide-vue-next'
-import {formatPosition} from '@/utils'
-import type {VideoFrameState} from '@/types/video-preview'
-const props=defineProps<{anchor:HTMLElement;closing?:boolean;state:VideoFrameState|null;message:string;label:string;position:number}>()
-const emit=defineEmits<{enter:[];leave:[];close:[];seek:[number];play:[];open:[]}>()
-const box=ref({left:0,top:0,width:320}),root=ref<HTMLElement>()
-function place(){const a=props.anchor.getBoundingClientRect(),width=Math.min(280,Math.max(220,Math.round(a.width*1.45)),window.innerWidth-24),height=width*9/16+44;box.value={width,left:Math.max(12,Math.min(window.innerWidth-width-12,Math.round(a.left+(a.width-width)/2))),top:Math.max(48,Math.min(window.innerHeight-height-12,Math.round(a.top+(a.height-height)/2)))}}
-const frameIndex=computed(()=>{const times=props.state?.times||[],target=props.position*(props.state?.duration||0);return Math.max(0,times.reduce((best,time,index)=>Math.abs(time-target)<Math.abs(times[best]-target)?index:best,0))})
-const frameStyle=computed(()=>({backgroundImage:`url("${props.state?.url||''}")`,backgroundSize:'600% 400%',backgroundPosition:`${frameIndex.value%6*20}% ${Math.floor(frameIndex.value/6)*100/3}%`}))
-let animation=0,pendingPosition=0
-function move(event:PointerEvent){const b=(event.currentTarget as HTMLElement).getBoundingClientRect();pendingPosition=Math.min(1,Math.max(0,(event.clientX-b.left)/b.width));if(!animation)animation=requestAnimationFrame(()=>{animation=0;emit('seek',pendingPosition)})}
-function key(event:KeyboardEvent){if(event.key==='Escape'){event.preventDefault();emit('close')}else if(['ArrowLeft','ArrowRight','Home','End'].includes(event.key)){event.preventDefault();emit('seek',event.key==='Home'?0:event.key==='End'?1:Math.min(1,Math.max(0,props.position+(event.key==='ArrowRight'?.05:-.05))))}}
-const close=()=>emit('close')
-onMounted(()=>{place();window.addEventListener('resize',close);window.addEventListener('scroll',close,true)})
-onBeforeUnmount(()=>{cancelAnimationFrame(animation);window.removeEventListener('resize',close);window.removeEventListener('scroll',close,true)})
+import { computed } from 'vue'
+import { Play } from 'lucide-vue-next'
+import { formatPosition } from '@/utils'
+import type { VideoFrameState } from '@/types/video-preview'
+const props = defineProps<{
+  state: VideoFrameState | null
+  message: string
+  position: number
+  index: number
+  anchor?: { left: number; right: number; top: number; bottom: number; width: number; height: number } | null
+}>()
+const emit = defineEmits<{ play: []; seek: [number]; enter: []; leave: [] }>()
+function seekByPointer(event: PointerEvent) {
+  const box = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  if (!box.width) return
+  emit('seek', Math.max(0, Math.min(1, (event.clientX - box.left) / box.width)))
+}
+function key(event: KeyboardEvent) {
+  const positions: Record<string, number> = {
+    Home: 0,
+    End: 1,
+    ArrowLeft: props.position - 0.05,
+    ArrowRight: props.position + 0.05
+  }
+  if (!(event.key in positions)) return
+  event.preventDefault()
+  emit('seek', Math.max(0, Math.min(1, positions[event.key])))
+}
+const frameStyle = computed(() => ({
+  backgroundImage: `url("${props.state?.url || ''}")`,
+  backgroundSize: '600% 400%',
+  backgroundPosition: `${(props.index % 6) * 20}% ${(Math.floor(props.index / 6) * 100) / 3}%`
+}))
+const popupStyle = computed<Record<string, string>>(() => {
+  const rect = props.anchor
+  if (!rect) return {} as Record<string, string>
+  const vw = typeof window !== 'undefined' ? window.innerWidth : 1280
+  const vh = typeof window !== 'undefined' ? window.innerHeight : 820
+  const width = Math.min(360, Math.max(300, Math.round(vw * 0.28)))
+  const approxHeight = Math.round((width * 9) / 16) + 38
+  const gap = 10
+  let left = rect.right + gap
+  if (left + width > vw - 12) {
+    left = rect.left - width - gap
+  }
+  left = Math.max(12, Math.min(vw - width - 12, left))
+  const idealTop = rect.top + (rect.height - approxHeight) / 2
+  const top = Math.max(52, Math.min(vh - approxHeight - 16, idealTop))
+  return {
+    left: `${Math.round(left)}px`,
+    top: `${Math.round(top)}px`,
+    width: `${width}px`
+  }
+})
 </script>
 <template>
-  <Teleport to="body"><section ref="root" class="video-hover" :class="{closing}" :style="{left:box.left+'px',top:box.top+'px',width:box.width+'px'}" :aria-label="$t('视频悬浮预览')" @pointerenter="emit('enter')" @pointerleave="emit('leave')" @focusin="emit('enter')" @focusout="!root?.contains($event.relatedTarget as Node)&&emit('leave')" @keydown="key">
-    <button class="video-hover-picture" :style="state?.url?frameStyle:{}" :aria-label="$t('打开视频详情')" @pointermove="move" @click="emit('open')"><span v-if="!state?.url" role="status">{{message||state?.message||$t('正在准备预览帧…')}}</span></button>
-    <div class="video-hover-track" role="slider" tabindex="0" :aria-label="$t('预览时间')" :aria-valuenow="Math.round(position*(state?.duration||0))" :aria-valuemin="0" :aria-valuemax="state?.duration||0" @pointermove="move"><i :style="{width:position*100+'%'}"/></div>
-    <footer><span :title="label">{{label||$t('本地视频')}}</span><time>{{formatPosition(state?.times[frameIndex]||0)||'0:00'}} / {{formatPosition(state?.duration||0)||'0:00'}}</time><button :aria-label="$t('从当前帧试看')" @click="emit('play')"><Play :size="15"/></button></footer>
-  </section></Teleport>
+  <Teleport to="body">
+    <section
+      class="video-hover"
+      :class="{ 'video-hover--anchored': !!anchor }"
+      :style="popupStyle"
+      :aria-label="$t('视频悬浮预览')"
+      @pointerenter="$emit('enter')"
+      @pointerleave="$emit('leave')"
+    >
+      <div class="video-hover-picture" :style="state?.url ? frameStyle : {}" @pointermove="seekByPointer">
+        <span v-if="!state?.url" role="status">{{
+          message || state?.message || $t('正在准备预览截图…')
+        }}</span>
+      </div>
+      <div
+        class="video-hover-track"
+        role="slider"
+        tabindex="0"
+        :aria-label="$t('预览时间')"
+        :aria-valuenow="Math.round(position * (state?.duration || 0))"
+        :aria-valuemin="0"
+        :aria-valuemax="state?.duration || 0"
+        @pointerdown.stop="seekByPointer"
+        @pointermove="seekByPointer"
+        @keydown="key"
+      >
+        <i :style="{ width: position * 100 + '%' }" />
+      </div>
+      <footer>
+        <time
+          >{{ formatPosition(state?.times[index] || 0) || '0:00' }} /
+          {{ formatPosition(state?.duration || 0) || '0:00' }}</time
+        >
+        <button
+          :title="$t('内置播放器从此帧试看')"
+          :aria-label="$t('从此帧试看')"
+          @pointerdown.stop
+          @click.stop="$emit('play')"
+        >
+          <Play :size="14" />
+        </button>
+      </footer>
+    </section>
+  </Teleport>
 </template>
 <style scoped>
-.video-hover{position:fixed;z-index:90;overflow:hidden;border:1px solid #ffffff24;border-radius:10px;background:#17191c;color:#fff;box-shadow:0 12px 36px #0005;animation:preview-in .14s ease-out}.video-hover.closing{opacity:0;transition:opacity .12s ease}.video-hover-picture{display:block;position:relative;width:100%;aspect-ratio:16/9;background-color:#121416;border:0;padding:0;background-repeat:no-repeat;color:#ddd}.video-hover-picture span{display:block;padding:20px;font-size:12px;line-height:1.7}.video-hover-track{height:5px;background:#ffffff24;cursor:ew-resize}.video-hover-track i{display:block;height:100%;background:var(--accent)}.video-hover footer{display:flex;align-items:center;gap:12px;min-height:39px;padding:4px 10px;font-size:11px}.video-hover footer>span{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:#c4c6ca}.video-hover time{font-variant-numeric:tabular-nums}.video-hover footer button{display:grid;place-items:center;width:28px;height:28px;border-radius:5px;color:#fff}.video-hover footer button:hover{background:#ffffff20}.video-hover :focus-visible{outline:2px solid var(--accent);outline-offset:-2px}@keyframes preview-in{from{opacity:0;transform:translateY(4px)}to{opacity:1;transform:none}}@media(prefers-reduced-motion:reduce){.video-hover{animation:none}}
+.video-hover {
+  position: fixed;
+  width: 340px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border-radius: var(--radius-card);
+  border: 1px solid var(--card-border);
+  background: var(--bg-elevated);
+  color: var(--media-ink);
+  box-shadow: var(--shadow-pop);
+  pointer-events: auto;
+  z-index: 60;
+}
+.video-hover-picture {
+  display: grid;
+  place-items: center;
+  width: 100%;
+  aspect-ratio: 16/9;
+  background-color: var(--media-scrim);
+  background-repeat: no-repeat;
+  font-size: var(--fs-tag);
+  text-align: center;
+  overflow: hidden;
+}
+.video-hover-track {
+  height: 4px;
+  background: var(--divider-strong);
+}
+.video-hover-track i {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+}
+footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 10px;
+  font-size: var(--fs-tag);
+  background: var(--media-scrim);
+}
+time {
+  font-variant-numeric: tabular-nums;
+}
+button {
+  pointer-events: auto;
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-btn);
+  color: inherit;
+}
+button:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
 </style>

@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { bufferedWriter } from './buffered-writer.ts'
 import { HANIME_BROWSER_UA } from '../../../services/hanime/hanime-network-rules.ts'
+import { isPrivateOrLoopbackHost } from '../../../services/network/url-policy.ts'
 
 export const DOWNLOAD_UA = HANIME_BROWSER_UA
 export interface TransferProgress {
@@ -40,6 +41,9 @@ export interface TransferOptions {
   url: string
   destination: string
   referer: string
+  headers?: Record<string, string>
+  /** 双轨音视频下载音频轨时放行 audio/* MIME 类型 */
+  allowAudioMime?: boolean
   signal: AbortSignal
   fetch: typeof globalThis.fetch
   onProgress?: (progress: TransferProgress) => void
@@ -60,9 +64,10 @@ export function safeDownloadError(error: unknown): string {
   if (/^net::ERR_CONNECTION_(?:RESET|CLOSED|ABORTED)\b/i.test(cleaned)) return '视频服务器连接中断或节点波动，请点击重试或检查网络设置'
   if (/^net::ERR_(?:CONNECTION_TIMED_OUT|TIMED_OUT)\b/i.test(cleaned)) return '连接视频服务器超时，请重试或检查网络设置'
   if (/^net::ERR_(?:NAME_NOT_RESOLVED|NAME_RESOLUTION_FAILED)\b/i.test(cleaned)) return '无法解析视频服务器域名，请检查网络或 DNS 设置'
-  if (/^net::ERR_(?:PROXY_CONNECTION_FAILED|SOCKS_CONNECTION_\w+|TUNNEL_CONNECTION_FAILED)\b/i.test(cleaned)) return '无法连接所配置的代理服务器，请检查「设置 → 网络代理」后重试'
+  if (/^net::ERR_(?:PROXY_CONNECTION_FAILED|SOCKS_CONNECTION_\w+|TUNNEL_CONNECTION_FAILED)\b/i.test(cleaned)) return '无法连接所配置的代理服务器，请检查「设置 → 影视 → 网络与代理」后重试'
   if (/^net::ERR_CONNECTION_REFUSED\b/i.test(cleaned)) return '视频服务器或本地代理拒绝连接，请检查网络与代理设置'
   if (/^net::ERR_INTERNET_DISCONNECTED\b/i.test(cleaned)) return '当前网络已断开，请恢复网络连接后重试'
+  if (/^net::ERR_BLOCKED_BY_CLIENT\b/i.test(cleaned)) return '下载请求被来源防盗链策略拦截，请刷新来源页面后重试'
   return cleaned
 }
 export function httpUrl(raw: string, base?: string): string {
@@ -96,7 +101,10 @@ export function checkContainer(head: Buffer): void {
   const avi = head.subarray(0, 4).toString() === 'RIFF' && head.subarray(8, 12).toString() === 'AVI '
   const ogg = head.subarray(0, 4).toString() === 'OggS'
   const mpeg = head.length >= 4 && head[0] === 0 && head[1] === 0 && head[2] === 1 && [0xba, 0xb3].includes(head[3])
-  if (!iso && !webm && !avi && !ogg && !mpeg) {
+  const mpegTs =
+    (head.length >= 189 && head[0] === 0x47 && head[188] === 0x47) ||
+    (head.length >= 197 && head[4] === 0x47 && head[196] === 0x47)
+  if (!iso && !webm && !avi && !ogg && !mpeg && !mpegTs) {
     throw new Error('返回内容不是受支持的视频文件，可能是登录或 Cloudflare 验证页面')
   }
 }
@@ -139,9 +147,18 @@ export async function transferVideo(options: TransferOptions): Promise<TransferR
       throw new DestinationExistsError('目标文件已存在，请另选文件名；不会覆盖已有文件')
     } catch (err) { if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err }
     resetTimer()
+    const initialOrigin = new URL(url).origin
     for (let redirects = 0; ; redirects++) {
+      const currentOrigin = new URL(url).origin
+      const extraHeaders: Record<string, string> = {}
+      if (options.headers) {
+        for (const [k, v] of Object.entries(options.headers)) {
+          if (currentOrigin !== initialOrigin && /^(?:cookie|authorization)$/i.test(k)) continue
+          extraHeaders[k] = v
+        }
+      }
       const pending = options.fetch(url, {
-        headers: { 'User-Agent': DOWNLOAD_UA, Referer: referer, Accept: '*/*', 'Accept-Encoding': 'identity' },
+        headers: { 'User-Agent': DOWNLOAD_UA, Referer: referer, Accept: '*/*', 'Accept-Encoding': 'identity', ...extraHeaders },
         signal, redirect: 'manual', [DOWNLOAD_QUEUE]: watchdog.queue
       } as DownloadRequestInit)
       // If cancellation wins before headers, dispose a late response instead of leaking its body.
@@ -154,6 +171,8 @@ export async function transferVideo(options: TransferOptions): Promise<TransferR
       const location = response.headers.get('location')
       if (!location) throw new Error('下载重定向缺少目标地址')
       url = httpUrl(location, url)
+      const nextHost = new URL(url).hostname
+      if (isPrivateOrLoopbackHost(nextHost)) throw new Error('已拦截指向本机或内网地址的下载重定向')
     }
     if (!response.ok || response.status === 206 || response.headers.has('content-range')) {
       throw new Error('下载 HTTP ' + response.status + (response.status === 403 ? '：请完成内置 Cloudflare 验证后重新解析' : '：未收到完整视频响应'))
@@ -161,7 +180,8 @@ export async function transferVideo(options: TransferOptions): Promise<TransferR
     const mime = (response.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase()
     if(/mpegurl/.test(mime))throw new Error('收到 HLS 播放清单，需要分片下载')
     if(/dash\+xml/.test(mime))throw new Error('收到 DASH 播放清单，需要分片下载')
-    if (mime && !mime.startsWith('video/') && !['application/octet-stream', 'binary/octet-stream', 'application/mp4'].includes(mime)) {
+    const allowedAudio = options.allowAudioMime === true && mime.startsWith('audio/')
+    if (mime && !mime.startsWith('video/') && !allowedAudio && !['application/octet-stream', 'binary/octet-stream', 'application/mp4'].includes(mime)) {
       throw new Error('服务器未返回视频内容（' + mime + '），请验证后重新解析')
     }
     const length = response.headers.get('content-length') ?? ''

@@ -203,3 +203,339 @@ test('GameNotes preserves pending edits on current-note click/switch and clears 
     m3.unmount();await new Promise(setImmediate)
   }finally{f.close()}
 })
+
+test('0.20.31 game favorite/rating/review, software favorite and v37 unarchive migration',async()=>{
+  const { listGames, gameCounts, updateGame } = await import('../electron/kinds/game/db.ts')
+  const { listSoftware, counts: softwareCounts, updateSoftware } = await import('../electron/kinds/software/db.ts')
+  const f=fixture()
+  try{
+    const updated=updateGame(f.db,f.id,{favorite:true,rating:4.3,review:'通关后回味无穷'})!
+    assert.equal(updated.favorite,true)
+    assert.equal(updated.rating,4.5)
+    assert.equal(updated.review,'通关后回味无穷')
+    assert.equal(updateGame(f.db,f.id,{rating:9.9})!.rating,5)
+    assert.equal(updateGame(f.db,f.id,{rating:-2})!.rating,0)
+    updateGame(f.db,f.id,{rating:4.5,last_played_at:Date.now()})
+    assert.equal(gameCounts(f.db).favorite,1)
+    assert.equal(gameCounts(f.db).recent,1)
+    assert.equal(listGames(f.db,{favorite:true}).length,1)
+    assert.equal(listGames(f.db,{recent:true,sort:'rating'}).length,1)
+    f.db.prepare("INSERT INTO resource (id, kind, path, file_name, source_dir, name_zh, name_en, category, created_at, updated_at) VALUES ('sw-fav-1', 'software', 'C:\\Tools\\demo.exe', 'demo.exe', 'C:\\Tools', '演示工具', 'Demo', '其他', 1, 1)").run()
+    f.db.prepare("INSERT INTO software_meta (resource_id) VALUES ('sw-fav-1')").run()
+    const swFav=updateSoftware(f.db,'sw-fav-1',{favorite:true,last_used_at:Date.now()})!
+    assert.equal(swFav.favorite,true)
+    assert.equal(softwareCounts(f.db,60).favorite,1)
+    assert.equal(softwareCounts(f.db,60).recent,1)
+    assert.equal(listSoftware(f.db,{favorite:true}).length,1)
+    assert.equal(listSoftware(f.db,{recent:true}).length,1)
+    // Verify v37 migration unarchives legacy archived software & game rows
+    f.db.prepare("UPDATE resource SET is_archived = 1 WHERE id IN (?, 'sw-fav-1')").run(f.id)
+    f.db.prepare("INSERT OR REPLACE INTO settings (key, value) VALUES ('_schema', '36')").run()
+    initSchema(f.db,KINDS)
+    assert.equal(listGames(f.db,{group:'all'}).some(g=>g.id===f.id),true)
+    assert.equal(listSoftware(f.db,{group:'all'}).some(s=>s.id==='sw-fav-1'),true)
+  }finally{f.close()}
+})
+
+test('0.20.33 game directory organize, undo, safety protection and bulk delete with local files preserving save backups',async()=>{
+  const { previewGameOrganize, applyGameOrganize, undoGameOrganize, readGameOrganizePlans, previewGameRemoval, applyGameRemovalBatch } = await import('../electron/kinds/game/organize.ts')
+  const { deleteGame, insertGame } = await import('../electron/kinds/game/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'baoyi-game-org-'))
+  const db = new DatabaseSync(':memory:')
+  initSchema(db, KINDS)
+  try {
+    const scanRoot = path.join(root, 'ScanRoot')
+    const orgRoot = path.join(root, 'OrganizedGames')
+    const vaultBackupRoot = path.join(root, 'Vault', 'save-backups')
+    const historyFile = path.join(root, 'Vault', 'library-layout', 'game-organize-history.json')
+    fs.mkdirSync(scanRoot, { recursive: true })
+    fs.mkdirSync(orgRoot, { recursive: true })
+
+    // Game 1: independent directory with internal save + internal linked guide + external save
+    const g1Dir = path.join(scanRoot, 'ChronoDemo')
+    const g1Exe = path.join(g1Dir, 'Chrono.exe')
+    const g1Save = path.join(g1Dir, 'saves')
+    const g1Guide = path.join(g1Dir, 'guide.txt')
+    const extSave = path.join(root, 'ExternalSaves', 'Chrono')
+    fs.mkdirSync(g1Save, { recursive: true })
+    fs.mkdirSync(extSave, { recursive: true })
+    fs.writeFileSync(g1Exe, 'MZ')
+    fs.writeFileSync(path.join(g1Save, 'slot1.sav'), 'save-data')
+    fs.writeFileSync(g1Guide, 'walkthrough')
+    const { id: g1Id } = insertGame(db as any, {
+      exe_path: g1Exe,
+      name_zh: '时空演示',
+      name_en: 'ChronoDemo',
+      summary: '',
+      description: '',
+      category: '角色扮演',
+      tags: [],
+      official_url: '',
+      source_dir: g1Dir,
+      file_size: 2,
+      save_paths: [{ path: g1Save, verified_at: 12345 }, { path: extSave, verified_at: 99999 }],
+      linked_files: [{ path: g1Guide, label: '攻略', type: 'guide' }]
+    })
+
+    // Game 2 & Game 3 share the same directory -> must be protected from whole-folder move/delete
+    const sharedDir = path.join(scanRoot, 'SharedPack')
+    fs.mkdirSync(sharedDir, { recursive: true })
+    const g2Exe = path.join(sharedDir, 'Alpha.exe')
+    const g3Exe = path.join(sharedDir, 'Beta.exe')
+    fs.writeFileSync(g2Exe, 'MZ')
+    fs.writeFileSync(g3Exe, 'MZ')
+    const { id: g2Id } = insertGame(db as any, {
+      exe_path: g2Exe, name_zh: '共用A', name_en: 'Alpha', summary: '', description: '', category: '动作',
+      tags: [], official_url: '', source_dir: sharedDir, file_size: 2, save_paths: [], linked_files: []
+    })
+    insertGame(db as any, {
+      exe_path: g3Exe, name_zh: '共用B', name_en: 'Beta', summary: '', description: '', category: '动作',
+      tags: [], official_url: '', source_dir: sharedDir, file_size: 2, save_paths: [], linked_files: []
+    })
+
+    // Preview organize
+    const preview = await previewGameOrganize(db as any, orgRoot, {
+      protectedPaths: [scanRoot, vaultBackupRoot]
+    })
+    assert.equal(preview.ready, 1)
+    assert.equal(preview.blocked, 2)
+    const p1 = preview.items.find((i) => i.id === g1Id)!
+    assert.equal(p1.status, 'ready')
+    assert.equal(p1.to, path.join(orgRoot, '角色扮演', 'ChronoDemo'))
+    assert.equal(preview.items.find((i) => i.id === g2Id)!.status, 'blocked')
+
+    // Running game is blocked
+    const runningPreview = await previewGameOrganize(db as any, orgRoot, {
+      ids: [g1Id],
+      protectedPaths: [scanRoot],
+      isRunning: (id) => id === g1Id
+    })
+    assert.equal(runningPreview.items[0].status, 'blocked')
+
+    // Apply organize
+    const applied = await applyGameOrganize(db as any, [g1Id, g2Id], orgRoot, historyFile, {
+      protectedPaths: [scanRoot, vaultBackupRoot]
+    })
+    assert.equal(applied.moved, 1)
+    assert.equal(applied.failed, 1)
+    const movedG1 = getGame(db as any, g1Id)!
+    const movedDir = path.join(orgRoot, '角色扮演', 'ChronoDemo')
+    assert.equal(movedG1.source_dir, movedDir)
+    assert.equal(movedG1.path, path.join(movedDir, 'Chrono.exe'))
+    assert.equal(movedG1.linked_files[0].path, path.join(movedDir, 'guide.txt'))
+    assert.equal(movedG1.save_paths[0].path, path.join(movedDir, 'saves'))
+    assert.equal(movedG1.save_paths[0].verified_at, 0)
+    assert.equal(movedG1.save_paths[1].path, extSave)
+    assert.equal(movedG1.save_paths[1].verified_at, 99999)
+    assert.equal(fs.existsSync(g1Dir), false)
+    assert.equal(fs.existsSync(path.join(movedDir, 'Chrono.exe')), true)
+
+    // Undo organize
+    const plans = readGameOrganizePlans(historyFile)
+    assert.equal(plans.length, 1)
+    const undone = await undoGameOrganize(db as any, plans[0].id, historyFile)
+    assert.equal(undone.restored, 1)
+    assert.equal(undone.failed, 0)
+    assert.equal(fs.existsSync(g1Exe), true)
+    assert.equal(fs.existsSync(movedDir), false)
+    assert.equal(getGame(db as any, g1Id)!.source_dir, g1Dir)
+
+    // Create a save backup for g1, then test previewGameRemoval + applyGameRemovalBatch
+    const backup = await createBackup(db as any, getGame(db as any, g1Id)!, g1Save, { backupRoot: vaultBackupRoot, note: '保留验证' })
+    assert.equal(backup.ok, true)
+    const removePrev = await previewGameRemoval(db as any, [g1Id, g2Id], { protectedPaths: [scanRoot, vaultBackupRoot] })
+    const r1 = removePrev.items.find((i) => i.id === g1Id)!
+    const r2 = removePrev.items.find((i) => i.id === g2Id)!
+    assert.equal(r1.canDeleteFiles, true)
+    assert.equal(r1.targetPath, g1Dir)
+    assert.equal(r1.backupCount, 1)
+    assert.equal(r2.canDeleteFiles, false)
+
+    const trashedPaths: string[] = []
+    const batchRes = await applyGameRemovalBatch(db as any, [g1Id, g2Id], true, {
+      expectedTargets: removePrev.targets,
+      protectedPaths: [scanRoot, vaultBackupRoot],
+      trash: async (target) => {
+        trashedPaths.push(target)
+        fs.rmSync(target, { recursive: true, force: true })
+      },
+      removeRecord: (id) => deleteGame(db as any, id)
+    })
+    assert.equal(batchRes.removed, 2)
+    assert.equal(batchRes.trashed, 1)
+    assert.deepEqual(trashedPaths, [g1Dir])
+    assert.equal(fs.existsSync(sharedDir), true, 'shared directory must never be deleted')
+    assert.equal(fs.existsSync(g3Exe), true)
+    assert.equal(listBackups(db as any, g1Id).length, 1, 'save_backups record must be preserved')
+    assert.equal(fs.existsSync(backup.backup!.backup_dir), true, 'save backup files on disk must be preserved')
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})
+
+test('0.20.34 game organize security hardening: apk single-file, path guards, save_backups rebasing, partial undo and removal safety', async () => {
+  const {
+    validateGameOrganizeRoot,
+    previewGameOrganize,
+    applyGameOrganize,
+    undoGameOrganize,
+    readGameOrganizePlans,
+    previewGameRemoval,
+    applyGameRemovalBatch
+  } = await import('../electron/kinds/game/organize.ts')
+  const { insertGame, deleteGame } = await import('../electron/kinds/game/db.ts')
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'baoyi-game-org-sec-'))
+  const db = new DatabaseSync(':memory:')
+  initSchema(db, KINDS)
+  try {
+    const internalDir = path.join(root, 'InternalVault')
+    const orgRoot = path.join(root, 'OrgTarget')
+    fs.mkdirSync(internalDir, { recursive: true })
+    fs.mkdirSync(orgRoot, { recursive: true })
+
+    // 1. validateGameOrganizeRoot rejects device prefixes, UNC, drive root, system dir, internal dir, and junction
+    await assert.rejects(() => validateGameOrganizeRoot('\\\\?\\C:\\Games', [internalDir]), /盘符|本地绝对路径/)
+    await assert.rejects(() => validateGameOrganizeRoot('\\\\.\\C:\\Games', [internalDir]), /盘符|本地绝对路径/)
+    await assert.rejects(() => validateGameOrganizeRoot('\\\\server\\share\\Games', [internalDir]), /盘符|本地绝对路径/)
+    await assert.rejects(() => validateGameOrganizeRoot('C:\\', [internalDir]), /根目录/)
+    if (process.env.SystemRoot) {
+      await assert.rejects(() => validateGameOrganizeRoot(process.env.SystemRoot!, [internalDir]), /系统目录/)
+    }
+    if (process.env.APPDATA) {
+      await assert.rejects(() => validateGameOrganizeRoot(process.env.APPDATA!, [internalDir]), /系统目录/)
+    }
+    await assert.rejects(() => validateGameOrganizeRoot(os.tmpdir(), []), /系统目录/)
+    await assert.rejects(() => validateGameOrganizeRoot(internalDir, [internalDir]), /内部目录/)
+    const junctionRoot = path.join(root, 'OrgJunction')
+    fs.symlinkSync(orgRoot, junctionRoot, 'junction')
+    try {
+      await assert.rejects(() => validateGameOrganizeRoot(junctionRoot, [internalDir]), /符号链接/)
+    } finally {
+      fs.unlinkSync(junctionRoot)
+    }
+
+    // 2. .apk game ALWAYS uses single-file scope and NEVER moves or deletes sibling files
+    const apkFolder = path.join(root, 'Downloads')
+    fs.mkdirSync(apkFolder, { recursive: true })
+    const apkPath = path.join(apkFolder, 'PocketQuest.apk')
+    const siblingNote = path.join(apkFolder, 'unrelated-sibling.txt')
+    fs.writeFileSync(apkPath, 'PK-apk-payload')
+    fs.writeFileSync(siblingNote, 'keep-me-safe')
+    const { id: apkId } = insertGame(db as any, {
+      exe_path: apkPath,
+      name_zh: '口袋冒险',
+      name_en: 'PocketQuest',
+      summary: '',
+      description: '',
+      category: '安卓',
+      tags: [],
+      official_url: '',
+      source_dir: apkFolder,
+      file_size: 14,
+      save_paths: [],
+      linked_files: []
+    })
+
+    const apkPrev = await previewGameOrganize(db as any, orgRoot, {
+      ids: [apkId],
+      internalProtectedDirs: [internalDir]
+    })
+    assert.equal(apkPrev.items[0].scope, 'file')
+    assert.equal(apkPrev.items[0].status, 'ready')
+    assert.equal(apkPrev.items[0].to, path.join(orgRoot, '安卓', 'PocketQuest.apk'))
+
+    const historyFile = path.join(internalDir, 'game-organize-history.json')
+    const apkMoved = await applyGameOrganize(db as any, [apkId], orgRoot, historyFile, {
+      internalProtectedDirs: [internalDir]
+    })
+    assert.equal(apkMoved.moved, 1)
+    assert.equal(fs.existsSync(siblingNote), true, 'sibling file in apk parent folder must stay untouched')
+    assert.equal(fs.existsSync(path.join(orgRoot, '安卓', 'PocketQuest.apk')), true)
+
+    // Removal preview for apk also scopes to single file only
+    const apkRemPrev = await previewGameRemoval(db as any, [apkId], { internalProtectedDirs: [internalDir] })
+    assert.equal(apkRemPrev.items[0].targetType, 'file')
+    assert.equal(apkRemPrev.items[0].targetPath, path.join(orgRoot, '安卓', 'PocketQuest.apk'))
+
+    // 3. applyGameRemovalBatch with deleteFiles=true and missing expectedTargets must throw
+    await assert.rejects(
+      () => applyGameRemovalBatch(db as any, [apkId], true, { trash: async () => {}, removeRecord: (id) => deleteGame(db as any, id) }),
+      /安全预览/
+    )
+
+    // 4. Two games organized together -> partial undo (one running) marks first undone, then second retry succeeds cleanly & marks plan undone_at
+    const gADir = path.join(root, 'Scan', 'GameA')
+    const gBDir = path.join(root, 'Scan', 'GameB')
+    const gASave = path.join(gADir, 'saves')
+    fs.mkdirSync(gASave, { recursive: true })
+    fs.mkdirSync(gBDir, { recursive: true })
+    const gAExe = path.join(gADir, 'A.exe')
+    const gBExe = path.join(gBDir, 'B.exe')
+    fs.writeFileSync(gAExe, 'MZ')
+    fs.writeFileSync(path.join(gASave, 'slot.sav'), 'saveA')
+    fs.writeFileSync(gBExe, 'MZ')
+    const { id: gAId } = insertGame(db as any, {
+      exe_path: gAExe, name_zh: '游戏甲', name_en: 'GameA', summary: '', description: '', category: '策略',
+      tags: [], official_url: '', source_dir: gADir, file_size: 2,
+      save_paths: [{ path: gASave, verified_at: 111 }], linked_files: []
+    })
+    const { id: gBId } = insertGame(db as any, {
+      exe_path: gBExe, name_zh: '游戏乙', name_en: 'GameB', summary: '', description: '', category: '策略',
+      tags: [], official_url: '', source_dir: gBDir, file_size: 2, save_paths: [], linked_files: []
+    })
+    const backupRoot = path.join(internalDir, 'save-backups')
+    const made = await createBackup(db as any, getGame(db as any, gAId)!, gASave, { backupRoot })
+    assert.equal(made.ok, true)
+
+    const dualApply = await applyGameOrganize(db as any, [gAId, gBId], orgRoot, historyFile, {
+      protectedPaths: [path.join(root, 'Scan'), backupRoot],
+      internalProtectedDirs: [internalDir]
+    })
+    assert.equal(dualApply.moved, 2)
+    // Verify save_backups.save_path was rebased to new organized path
+    const rebasedBackups = listBackups(db as any, gAId)
+    assert.equal(rebasedBackups[0].save_path, path.join(orgRoot, '策略', 'GameA', 'saves'))
+
+    // First undo attempt: GameB is running -> GameA restores & marks step.undone=true, GameB stays moved
+    const firstUndo = await undoGameOrganize(db as any, dualApply.planId, historyFile, (id) => id === gBId)
+    assert.equal(firstUndo.restored, 1)
+    assert.equal(firstUndo.failed, 1)
+    assert.equal(fs.existsSync(gAExe), true)
+    assert.equal(listBackups(db as any, gAId)[0].save_path, gASave, 'save_backups.save_path restored on undo')
+    const afterPartial = readGameOrganizePlans(historyFile).find((p) => p.id === dualApply.planId)!
+    assert.equal(Boolean(afterPartial.undone_at), false, 'plan must stay retryable until all moved steps are undone')
+    assert.equal(afterPartial.steps.find((s) => s.gameId === gAId)!.undone, true)
+
+    // Second undo attempt: GameB stopped -> skips already-undone GameA, restores GameB, sets undone_at
+    const secondUndo = await undoGameOrganize(db as any, dualApply.planId, historyFile)
+    assert.equal(secondUndo.restored, 1)
+    assert.equal(secondUndo.failed, 0)
+    assert.equal(fs.existsSync(gBExe), true)
+    const afterFull = readGameOrganizePlans(historyFile).find((p) => p.id === dualApply.planId)!
+    assert.ok(afterFull.undone_at, 'plan marked undone_at once every moved step is undone')
+
+    // 5. Overlap with save_backups.backup_dir blocks move/delete
+    const overlapGameDir = path.join(root, 'Scan', 'OverlapBackup')
+    const nestedBackup = path.join(overlapGameDir, 'backups', 'snap1')
+    fs.mkdirSync(nestedBackup, { recursive: true })
+    const ovExe = path.join(overlapGameDir, 'ov.exe')
+    fs.writeFileSync(ovExe, 'MZ')
+    const { id: ovId } = insertGame(db as any, {
+      exe_path: ovExe, name_zh: '重叠备份', name_en: 'Overlap', summary: '', description: '', category: '策略',
+      tags: [], official_url: '', source_dir: overlapGameDir, file_size: 2, save_paths: [], linked_files: []
+    })
+    db.prepare(
+      'INSERT INTO save_backups (id, resource_id, save_path, backup_dir, size_bytes, file_count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
+    ).run('bk-overlap-1', ovId, path.join(overlapGameDir, 's'), nestedBackup, 10, 1, Date.now())
+    const ovPrev = await previewGameOrganize(db as any, orgRoot, {
+      ids: [ovId],
+      protectedPaths: [path.join(root, 'Scan')],
+      internalProtectedDirs: [internalDir]
+    })
+    assert.equal(ovPrev.items[0].status, 'blocked')
+  } finally {
+    db.close()
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

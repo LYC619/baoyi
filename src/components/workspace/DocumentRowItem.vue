@@ -10,7 +10,7 @@ import { documentProgress, formatShelfProgress } from '@/utils/document-library-
 const props = defineProps<{
   item: DocumentItem
   selected: boolean
-  view: 'list' | 'grid' | 'insights'
+  view: 'list' | 'grid'
   bulk: boolean
   checked: boolean
   allSearch: boolean
@@ -123,7 +123,7 @@ const shelfSubtitle = computed(() => formatShelfProgress(props.item))
       </div>
     </template>
 
-    <!-- 列表 / 精要视图 -->
+    <!-- 列表视图 -->
     <template v-else>
       <input
         v-if="bulk"
@@ -156,7 +156,6 @@ const shelfSubtitle = computed(() => formatShelfProgress(props.item))
         </span>
         <DocumentInsightSummary
           :item="item"
-          :expanded="view === 'insights'"
           :disabled="bulk"
           @open="emit('select', item.id)"
         />
@@ -179,7 +178,7 @@ const shelfSubtitle = computed(() => formatShelfProgress(props.item))
 </template>
 
 <style scoped>
-/* ==================== 列表与精要模式 ==================== */
+/* ==================== 列表模式 ==================== */
 .document-row {
   display: flex;
   gap: 14px;
@@ -254,7 +253,7 @@ const shelfSubtitle = computed(() => formatShelfProgress(props.item))
 
 .project-count {
   margin-top: 7px;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .row-chevron {
@@ -333,8 +332,8 @@ const shelfSubtitle = computed(() => formatShelfProgress(props.item))
 }
 
 .shelf-corner-tag--done {
-  background: rgb(15 23 42 / 0.72);
-  color: #e2e8f0;
+  background: var(--media-scrim);
+  color: var(--media-ink);
   backdrop-filter: blur(4px);
 }
 
@@ -348,8 +347,8 @@ const shelfSubtitle = computed(() => formatShelfProgress(props.item))
   width: 19px;
   height: 19px;
   border-radius: 50%;
-  background: rgb(15 23 42 / 0.55);
-  color: #fb7185;
+  background: var(--media-scrim);
+  color: var(--ink-seal, #fb7185);
   pointer-events: none;
 }
 
@@ -473,7 +472,7 @@ const shelfSubtitle = computed(() => formatShelfProgress(props.item))
 }
 
 .shelf-mini-tag--accent {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   background: var(--active-surface);
 }
 

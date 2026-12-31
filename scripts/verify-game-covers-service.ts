@@ -51,11 +51,20 @@ function harness() {
       app: { getPath: () => root, getAppPath: () => root, isPackaged: false },
       net: { fetch: async (url: string) => { requests.push(url); return fetchResponse(url) } },
       session: { defaultSession: { resolveProxy: async () => 'DIRECT' } },
-      nativeImage: { createFromPath: (file: string) => ({ getSize: () => {
-        const bytes = fs.readFileSync(file)
-        return fixtureImages.some(image => image.equals(bytes))
-          ? { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) } : { width: 0, height: 0 }
-      } }) },
+      nativeImage: {
+        createFromPath: (file: string) => ({ getSize: () => {
+          const bytes = fs.readFileSync(file)
+          return fixtureImages.some(image => image.equals(bytes))
+            ? { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) } : { width: 0, height: 0 }
+        } }),
+        createFromBuffer: (bytes: Buffer) => {
+          const ok = fixtureImages.some(image => image.equals(bytes))
+          return {
+            isEmpty: () => !ok,
+            getSize: () => ok ? { width: bytes.readUInt32BE(16), height: bytes.readUInt32BE(20) } : { width: 0, height: 0 }
+          }
+        }
+      },
       shell: {}
     },
     '../../services/storage/database': { getDb: () => db, coversDir: () => covers },

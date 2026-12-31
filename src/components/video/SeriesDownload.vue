@@ -202,7 +202,7 @@ async function retry(): Promise<void> { await series.retryFailed() }
 .series-download__warnings ul { min-width: 0; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .series-download__selection, .series-download__selection label { display: flex; align-items: center; gap: 8px; }
 .series-download__selection { justify-content: space-between; color: var(--text-sub); font-size: var(--fs-tag); }
-.series-download input[type=checkbox] { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--accent); }
+.series-download input[type=checkbox] { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--accent-ink); }
 .series-download__episodes { max-height: 340px; overflow-y: auto; margin: 0; padding: 0; list-style: none; border-block: 1px solid var(--divider); }
 .series-download__episodes li { display: grid; grid-template-columns: minmax(0, 1fr) auto; column-gap: 10px; padding: 9px 0; min-height: 36px; font-size: var(--fs-tag); }
 .series-download__episodes li + li { border-top: 1px solid var(--divider); }
@@ -212,7 +212,7 @@ async function retry(): Promise<void> { await series.retryFailed() }
 .series-download__episode-status { align-self: start; color: var(--text-faint); line-height: 1.5; white-space: nowrap; }
 .series-download__episode--success .series-download__episode-status { color: var(--success, #4d9b72); }
 .series-download__episode--failed .series-download__episode-status { color: var(--danger, #c65c5c); }
-.series-download__episode--running .series-download__episode-status { color: var(--accent); }
+.series-download__episode--running .series-download__episode-status { color: var(--accent-ink); }
 .series-download__episode-message { grid-column: 1 / -1; margin: 4px 0 0 22px; color: var(--text-faint); font-size: 11px; line-height: 1.5; overflow-wrap: anywhere; }
 .series-download__episode--failed .series-download__episode-message { color: var(--danger, #c65c5c); }
 .series-download__progress { display: flex; flex-direction: column; gap: 7px; padding-top: 2px; }

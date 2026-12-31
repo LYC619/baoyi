@@ -1,660 +1,618 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import {
-  Check,
   Clapperboard,
-  FolderOpen,
-  Image,
-  ImageDown,
-  ImageOff,
-  Loader2,
+  ExternalLink,
+  ImagePlus,
+  Images,
   Pencil,
-  Star,
+  Search,
+  Trash2,
+  Plus
 } from 'lucide-vue-next'
-import EditableField from '@/components/ui/EditableField.vue'
+import { tr } from '@/i18n'
 import TagBadge from '@/components/ui/TagBadge.vue'
-import { WATCH_STATUS_LABEL, VIDEO_TYPE_LABEL } from '@/stores/video'
-import { formatDuration, posterUrl, videoTitle } from '@/utils'
-import { videoDateLabel } from '@/utils/video-content'
+import TagEditor from '@/components/ui/TagEditor.vue'
+import { useVideoStore } from '@/stores/video'
+import { useVideoTypes } from '@/composables/useVideoTypes'
+import { promptDialog } from '@/composables/useDialog'
+import { latestOnly, STALE } from '@/composables/latestOnly'
+import { useToast } from '@/composables/useToast'
 import type { VideoItem, WatchStatus } from '@/types'
-import type { VideoWorkContent, VideoWorkLibrary } from '@/types/video-workflow'
-
-const HENTAI_CATEGORY = '里番'
-const STATUSES: WatchStatus[] = ['unwatched', 'watching', 'watched', 'dropped']
+import type { VideoWorkLibrary } from '@/types/video-workflow'
+import { errorMessage, formatPosition, posterUrl, videoTitle } from '@/utils'
 
 const props = defineProps<{
   item: VideoItem
   library: VideoWorkLibrary | null
-  editing: boolean
-  posterBusy: boolean
-  episodeArtworkAvailable: boolean
   presentCount: number
-  saveTags: (raw: string) => Promise<string | null>
+  posterBusy: boolean
+  sourceName: string
+  sourceUrl: string
+  tmdbUrl?: string
+  doubanUrl?: string
+  save: (patch: Partial<VideoItem>) => Promise<VideoItem | null>
+  saveTags: (tags: string[]) => Promise<string[] | null>
 }>()
-
 const emit = defineEmits<{
-  (e: 'update:editing', val: boolean): void
-  (e: 'save', patch: Partial<VideoItem>): void
-  (e: 'change-type', val: string): void
-  (e: 'filter-tag', tag: string): void
-  (e: 'copy-path', path: string): void
-  (e: 'fetch-poster'): void
-  (e: 'pick-poster'): void
-  (e: 'clear-poster'): void
-  (e: 'open-episode-artwork'): void
-  (e: 'poster-missing'): void
+  'fetch-poster': []
+  'pick-poster': []
+  'clear-poster': []
+  'episode-artwork': []
+  'filter-tag': [string]
+  status: [WatchStatus]
+  'open-url': [string]
 }>()
-
+const { types } = useVideoTypes(),
+  { error } = useToast()
 const title = computed(() => videoTitle(props.item))
-const initial = computed(() => title.value.trim().charAt(0).toUpperCase() || '?')
-const hue = computed(() => {
-  let h = 0
-  for (const ch of title.value) h = (h * 31 + ch.charCodeAt(0)) % 360
-  return h
-})
-const isSeries = computed(() => props.item.video_type === 'series')
-const yearText = computed(() => {
-  const v = props.item
-  if (!v.year) return ''
-  if (v.end_year && v.end_year !== v.year) return `${v.year} – ${v.end_year}`
-  return String(v.year)
-})
-const singleEpisode = computed<VideoWorkContent | null>(() =>
-  props.library?.contents.length === 1 ? props.library.contents[0] : null
-)
-const publicationRange = computed(() => {
-  const dates = (props.library?.contents || [])
-    .map((e) => videoDateLabel(e.published_at || e.air_date))
-    .filter(Boolean)
-    .sort()
-  const first = dates[0] || videoDateLabel(props.item.published_start)
-  const last = dates.at(-1) || videoDateLabel(props.item.published_end)
-  return {
-    first,
-    last,
-    collection: (props.library?.contents.length || props.item.episode_total || 0) > 1,
+const titleInput = ref<HTMLInputElement>(),
+  draft = ref(''),
+  renaming = ref(false)
+async function editTitle() {
+  draft.value = title.value
+  renaming.value = true
+  await nextTick()
+  titleInput.value?.select()
+}
+async function finishTitle() {
+  if (!renaming.value) return
+  renaming.value = false
+  const name = draft.value.trim()
+  if (!name) {
+    error(tr('标题不能为空'))
+    return
   }
-})
-
-const poster = computed(() => posterUrl(props.item.poster_path, props.item.updated_at))
-const posterFailed = ref(false)
-watch(poster, () => {
-  posterFailed.value = false
-})
-
-const visibleTags = computed(() =>
-  [...new Set([...(props.item.tags ?? []), ...(props.item.hanime_tags ?? [])])].filter(
-    (tag) => tag.trim() && !/^(add|remove)$/i.test(tag.trim())
-  )
+  if (name !== title.value) await props.save({ name_zh: name })
+}
+const groups = ref<string[]>([])
+const readGroups = latestOnly((category: string) => window.baoyi.video.counts({ category }))
+watch(
+  () => props.item.category,
+  async (category) => {
+    groups.value = []
+    try {
+      const result = await readGroups(category)
+      if (result !== STALE)
+        groups.value = (result.scoped_collections || []).map((r) => r.name).filter(Boolean)
+    } catch (cause) {
+      error(errorMessage(cause))
+    }
+  },
+  { immediate: true }
 )
-const tagsElement = ref<HTMLElement | null>(null)
-const tagsExpanded = ref(false)
-const tagsOverflow = ref(false)
-const tagsHeight = ref(80)
-const tagVisibleCount = ref(Infinity)
-let tagsObserver: ResizeObserver | undefined
-
-function measureTags(): void {
-  const element = tagsElement.value
-  if (!element) return
-  const boxes = Array.from(element.children).map((child) => (child as HTMLElement).getBoundingClientRect())
-  const rows = [...new Set(boxes.map((box) => Math.round(box.top)))].sort((a, b) => a - b)
-  tagsOverflow.value = rows.length > 3
-  tagVisibleCount.value = rows.length > 3 ? boxes.filter((box) => Math.round(box.top) < rows[3]).length : boxes.length
-  if (rows.length >= 3) {
-    tagsHeight.value = Math.ceil(
-      Math.max(...boxes.filter((box) => Math.round(box.top) === rows[2]).map((box) => box.bottom)) -
-        element.getBoundingClientRect().top
-    )
+const groupOptions = computed(() => [
+  ...new Set([...groups.value, props.item.collection_name || ''].filter(Boolean))
+])
+async function classify(event: Event, field: 'category' | 'collection_name') {
+  const input = event.target as HTMLSelectElement
+  let value = input.value
+  input.value = props.item[field] || ''
+  if (field === 'collection_name' && value === ':new:') {
+    value =
+      (await promptDialog({ title: tr('新建分组'), message: tr('填写分组名称') }))?.trim() || ''
+    if (!value) return
+    if (value.length > 80) {
+      error(tr('分组名称不能超过 80 个字'))
+      return
+    }
+  }
+  const updated = await props.save({ [field]: value })
+  if (updated && field === 'category' && updated.category !== value)
+    error(tr('该作品已关联里番来源，不能更改为普通类型'))
+  if (updated && field === 'collection_name' && value && !groups.value.includes(value))
+    groups.value.push(value)
+}
+const states = computed<Record<WatchStatus, string>>(() => ({
+  unwatched: tr('未看'),
+  watching: tr('在看'),
+  watched: tr('已看'),
+  dropped: tr('搁置')
+}))
+const art = computed(() =>
+  props.library?.contents.find((ep) => ep.thumbnail_path || ep.poster_path)
+)
+const fallback = computed(() =>
+  posterUrl(props.item.thumbnail_path || art.value?.thumbnail_path || art.value?.poster_path || '')
+)
+const remote = ref(''),
+  localBroken = ref(false),
+  failed = ref(false),
+  wide = ref(false)
+const proxy = latestOnly((id: string) =>
+  id ? window.baoyi.video.sources.proxyCover(id) : Promise.resolve('')
+)
+const hasRemoteCover = computed(
+  () => Boolean(props.item.remote_cover_url || /^https?:/i.test(props.item.poster_source || ''))
+)
+async function loadRemoteCover() {
+  if (!hasRemoteCover.value) return
+  try {
+    const url = await proxy(props.item.id)
+    if (url !== STALE) remote.value = url
+  } catch (cause) {
+    error(errorMessage(cause))
   }
 }
-
-watch(tagsElement, (element) => {
-  tagsObserver?.disconnect()
-  if (element) {
-    tagsObserver = new ResizeObserver(measureTags)
-    tagsObserver.observe(element)
-    void nextTick(measureTags)
+watch(
+  () => [props.item.id, props.item.poster_path, props.item.remote_cover_url, props.item.poster_source],
+  async () => {
+    localBroken.value = false
+    remote.value = ''
+    if (!props.item.poster_path && hasRemoteCover.value) {
+      await loadRemoteCover()
+    }
+  },
+  { immediate: true }
+)
+const localPoster = computed(() => (localBroken.value ? '' : posterUrl(props.item.poster_path, props.item.updated_at)))
+const poster = computed(() => localPoster.value || remote.value)
+watch(poster, () => {
+  failed.value = false
+  wide.value = false
+})
+async function handlePosterError() {
+  if (localPoster.value && !localBroken.value && hasRemoteCover.value) {
+    localBroken.value = true
+    await loadRemoteCover()
+    if (remote.value) return
   }
+  failed.value = true
+}
+const image = computed(() => (!failed.value && poster.value) || fallback.value)
+const metadata = computed(() => {
+  const v = props.item,
+    eps = props.library?.contents || []
+  return [
+    v.year || '',
+    eps.length > 1
+      ? tr('已看 {p0} / {p1} 集', {
+          p0: eps.filter((e) => e.watch_status === 'watched').length,
+          p1: eps.length
+        })
+      : formatPosition(v.duration_sec || eps[0]?.duration_sec || 0),
+    v.resolution,
+    v.rating > 0 ? tr('{p0} 分', { p0: v.rating }) : '',
+    props.presentCount ? tr('{p0} 个本地文件', { p0: props.presentCount }) : ''
+  ]
+    .filter(Boolean)
+    .join(' · ')
 })
-watch(visibleTags, () => {
-  tagsExpanded.value = false
-  void nextTick(measureTags)
-})
-onBeforeUnmount(() => tagsObserver?.disconnect())
+const tags = computed(() => [...new Set([...props.item.tags, ...props.item.hanime_tags])])
+const videoStore = useVideoStore()
+const tagSuggestions = computed(() => (videoStore.counts.scoped_tags || []).map((t) => t.name))
+const expanded = ref(false),
+  overflow = ref(false),
+  tagBox = ref<HTMLElement>(),
+  tagsDraft = ref<string[]>([]),
+  editingTags = ref(false)
+let observer: ResizeObserver | undefined
+function measure() {
+  const el = tagBox.value
+  if (el) overflow.value = el.scrollHeight > 54
+}
+watch(
+  tagBox,
+  (el) => {
+    observer?.disconnect()
+    if (el) {
+      observer = new ResizeObserver(measure)
+      observer.observe(el)
+      measure()
+    }
+  },
+  { flush: 'post' }
+)
+watch(tags, measure, { flush: 'post' })
+onBeforeUnmount(() => observer?.disconnect())
+function editTags() {
+  tagsDraft.value = [...props.item.tags]
+  editingTags.value = true
+}
+async function submitTags() {
+  if ((await props.saveTags([...tagsDraft.value])) !== null) editingTags.value = false
+}
 </script>
-
 <template>
-  <section class="hero panel">
-    <div class="hero__poster" :style="{ '--hue': hue }">
+  <section class="hero">
+    <div class="hero__cover" :class="{ wide: wide || (!!image && image === fallback) }">
       <img
-        v-if="poster && !posterFailed"
-        :src="poster"
+        v-if="image"
+        :src="image"
         :alt="title"
-        class="hero__img"
-        @error="posterFailed = true; emit('poster-missing')"
+        @error="handlePosterError"
+        @load="
+          wide =
+            ($event.target as HTMLImageElement).naturalWidth >
+            ($event.target as HTMLImageElement).naturalHeight
+        "
       />
-      <span v-else class="hero__initial">{{ initial }}</span>
-
-      <div class="hero__posterActs">
+      <Clapperboard v-else :size="38" :stroke-width="1.25" />
+      <div class="art-tools">
         <button
-          type="button"
-          class="hero__posterBtn"
           :disabled="posterBusy"
-          :title="$t('依次查找：同目录海报图 → 已记录的在线海报')"
+          :title="$t('查找海报')"
+          :aria-label="$t('查找海报')"
           @click="emit('fetch-poster')"
         >
-          <Loader2 v-if="posterBusy" :size="13" class="spin" />
-          <ImageDown v-else :size="13" />
-          {{ posterBusy ? $t('查找中') : $t('找海报') }}
+          <Search :size="15" />
         </button>
         <button
-          type="button"
-          class="hero__posterBtn"
-          :title="item.poster_path ? $t('更换海报') : $t('选择海报图片')"
+          :disabled="posterBusy"
+          :title="$t('从本地选择海报')"
+          :aria-label="$t('从本地选择海报')"
           @click="emit('pick-poster')"
         >
-          <Image :size="13" />
-          {{ item.poster_path ? $t('更换') : $t('选图') }}
+          <ImagePlus :size="15" />
+        </button>
+        <button
+          v-if="art"
+          :disabled="posterBusy"
+          :title="$t('从单集选择海报')"
+          :aria-label="$t('从单集选择海报')"
+          @click="emit('episode-artwork')"
+        >
+          <Images :size="15" />
         </button>
         <button
           v-if="item.poster_path"
-          type="button"
-          class="hero__posterBtn"
-          :title="$t('撤掉海报，恢复文字占位')"
-          :aria-label="$t('撤掉海报')"
+          :disabled="posterBusy"
+          :title="$t('移除海报')"
+          :aria-label="$t('移除海报')"
           @click="emit('clear-poster')"
         >
-          <ImageOff :size="13" />
+          <Trash2 :size="15" />
         </button>
-        <button
-          v-if="episodeArtworkAvailable"
-          type="button"
-          class="hero__posterBtn hero__posterBtn--wide"
-          :title="$t('从本作品的单集封面或预览图中选用一张作为主海报')"
-          @click="emit('open-episode-artwork')"
-        >
-          <Clapperboard :size="13" />{{ $t("从单集选") }}</button>
       </div>
     </div>
-
     <div class="hero__text">
-      <template v-if="editing">
-        <textarea
-          class="hero__name"
-          :aria-label="$t('片名')"
-          rows="2"
-          :value="item.name_zh"
-          :placeholder="$t('片名')"
-          @change="emit('save', { name_zh: ($event.target as HTMLTextAreaElement).value.trim() })"
-        />
+      <div class="title-row">
         <input
-          class="hero__en"
-          :aria-label="$t('原名 / 英文名')"
-          :value="item.name_en"
-          :placeholder="$t('原名 / 英文名')"
-          @change="emit('save', { name_en: ($event.target as HTMLInputElement).value.trim() })"
+          v-if="renaming"
+          ref="titleInput"
+          v-model="draft"
+          class="input"
+          :aria-label="$t('编辑标题')"
+          maxlength="300"
+          @keydown.enter.prevent="!$event.isComposing && finishTitle()"
+          @keydown.esc.stop="renaming = false"
+          @blur="finishTitle"
         />
-      </template>
-      <template v-else>
-        <div class="hero__title-line">
-          <h1 class="hero__title">{{ title }}</h1>
-          <span class="hero__badge">
-            <Clapperboard :size="12" />
-            {{
-              item.media_kind === 'other'
-                ? $t('其他')
-                : item.category === HENTAI_CATEGORY
-                  ? $t('里番')
-                  : VIDEO_TYPE_LABEL[item.video_type]
-            }}
-          </span>
-        </div>
-        <p v-if="item.name_en && item.name_en !== title" class="hero__original">{{ item.name_en }}</p>
-      </template>
-
-      <div class="hero__meta">
-        <span v-if="yearText">{{ yearText }}</span>
-        <span v-if="singleEpisode?.air_date">{{ $t("发行 {p0}", {p0: (videoDateLabel(singleEpisode.air_date))}) }}</span>
-        <span v-if="singleEpisode?.published_at">{{ $t("发布 {p0}", {p0: (videoDateLabel(singleEpisode.published_at))}) }}</span>
-        <span v-if="publicationRange.collection" class="hero__publication">{{ $t("发布时间：最早 {p0} · 最晚 {p1}", {p0: (publicationRange.first || $t('未知')), p1: (publicationRange.last || $t('未知'))}) }}
-        </span>
-        <span v-else-if="!singleEpisode?.published_at && !singleEpisode?.air_date" class="hero__publication">{{ $t("发布时间：{p0}", {p0: (publicationRange.first || $t('未知'))}) }}
-        </span>
-        <span v-if="item.resolution">{{ item.resolution }}</span>
-        <span>{{ $t("{p0} 个视频文件可用", {p0: (presentCount)}) }}</span>
-        <span v-if="!isSeries && item.duration_sec > 0">{{ formatDuration(item.duration_sec) }}</span>
-        <span v-if="item.rating > 0" class="hero__rating" :title="$t('TMDB 评分')">
-          <Star :size="11" />{{ item.rating.toFixed(1) }}
-        </span>
-        <span v-if="item.douban_rating > 0" class="hero__rating" :title="$t('豆瓣评分')">{{ $t("豆 {p0}", {p0: (item.douban_rating.toFixed(1))}) }}
-        </span>
+        <template v-else
+          ><h1>{{ title }}</h1>
+          <button :title="$t('编辑标题')" :aria-label="$t('编辑标题')" @click="editTitle">
+            <Pencil :size="15" /></button
+        ></template>
       </div>
-
-      <input
-        v-if="editing"
-        class="hero__summary"
-        :aria-label="$t('一句话说明')"
-        :value="item.summary"
-        :placeholder="$t('一句话说明')"
-        @change="emit('save', { summary: ($event.target as HTMLInputElement).value.trim() })"
-      />
-      <p v-else-if="item.summary" class="hero__summary-text">{{ item.summary }}</p>
-
-      <div class="statuses" role="group" :aria-label="$t('作品观看状态')">
+      <p v-if="item.name_en && item.name_en !== title" class="original">{{ item.name_en }}</p>
+      <div class="meta">
+        <span v-if="metadata">{{ metadata }}</span>
         <button
-          v-for="s in STATUSES"
-          :key="s"
-          type="button"
-          class="chip"
-          :class="{ on: item.watch_status === s }"
-          :aria-pressed="item.watch_status === s"
-          @click="emit('save', { watch_status: s })"
+          v-if="sourceName && sourceUrl"
+          :title="$t('打开来源页')"
+          :aria-label="$t('打开来源页')"
+          @click="emit('open-url', sourceUrl)"
         >
-          {{ WATCH_STATUS_LABEL[s] }}
+          {{ $t('来自：') }}{{ sourceName }} <ExternalLink :size="12" />
+        </button>
+        <span v-else-if="sourceName">{{ $t('来自：') }}{{ sourceName }}</span>
+        <button
+          v-if="tmdbUrl"
+          :title="$t('打开 TMDB 页面')"
+          :aria-label="$t('打开 TMDB 页面')"
+          @click="emit('open-url', tmdbUrl)"
+        >
+          TMDB <ExternalLink :size="12" />
         </button>
         <button
-          type="button"
-          class="btn btn--subtle hero__edit"
-          :aria-pressed="editing"
-          @click="emit('update:editing', !editing)"
+          v-if="doubanUrl"
+          :title="$t('打开豆瓣页面')"
+          :aria-label="$t('打开豆瓣页面')"
+          @click="emit('open-url', doubanUrl)"
         >
-          <Check v-if="editing" :size="13" />
-          <Pencil v-else :size="13" />
-          {{ editing ? $t('完成编辑') : $t('编辑资料') }}
+          {{ $t('豆瓣') }} <ExternalLink :size="12" />
         </button>
       </div>
-
-      <button
-        v-if="library?.directory?.path || item.path"
-        class="hero__location"
-        type="button"
-        :title="$t('复制作品位置：') + (library?.directory?.path || item.path)"
-        @click="emit('copy-path', library?.directory?.path || item.path)"
-      >
-        <FolderOpen :size="12" />
-        <span>{{ library?.directory?.path || item.path }}</span>
-      </button>
-    </div>
-
-    <aside class="hero__facts" :aria-label="$t('作品信息')">
-      <span v-if="item.category && item.category !== HENTAI_CATEGORY" class="hero__category">
-        {{ item.category }}
-      </span>
-      <label v-if="editing" class="hero__field">{{ $t("类型") }}<select
-          class="input"
-          :aria-label="$t('视频类型')"
-          :value="item.media_kind === 'other' ? item.media_kind : item.category === HENTAI_CATEGORY ? 'hentai' : item.video_type"
-          @change="emit('change-type', ($event.target as HTMLSelectElement).value)"
-        >
-          <option value="movie">{{ $t("电影") }}</option>
-          <option value="series">{{ $t("剧集") }}</option>
-          <option value="hentai">{{ $t("里番") }}</option>
-          <option value="other">{{ $t("其他") }}</option>
-          <option value="audio">{{ $t("音频") }}</option>
-        </select>
-      </label>
-      <label v-if="editing && item.category !== HENTAI_CATEGORY" class="hero__field">{{ $t("分类") }}<input
-          class="input"
+      <div class="classification">
+        <select
           :value="item.category"
-          list="video-category-options"
-          :aria-label="$t('视频分类')"
-          @change="emit('save', { category: ($event.target as HTMLInputElement).value.trim() })"
-        />
-      </label>
-      <datalist id="video-category-options">
-        <option
-          v-for="name in ['华语', '欧美', '日韩', '动画', '纪录片', '综艺', '其他']"
-          :key="name"
-          :value="name"
-        />
-      </datalist>
-
-      <div class="hero__tag-heading">{{ $t("作品标签") }}<span v-if="(library?.contents.length || 0) > 1">{{ $t("· 各集标签独立保存") }}</span>
-      </div>
-      <div v-if="visibleTags.length" class="hero__tag-area">
-        <div
-          id="video-work-tags"
-          ref="tagsElement"
-          class="tags hero__tags"
-          :style="{ maxHeight: tagsExpanded ? 'none' : tagsHeight + 'px' }"
+          :title="$t('更改类型')"
+          :aria-label="$t('类型')"
+          @change="classify($event, 'category')"
         >
+          <option v-for="type in types" :key="type.id" :value="type.name">{{ type.name }}</option>
+        </select>
+        <select
+          :value="item.collection_name || ''"
+          :title="$t('更改分组')"
+          :aria-label="$t('分组')"
+          @change="classify($event, 'collection_name')"
+        >
+          <option value="">{{ $t('未分组') }}</option>
+          <option v-for="name in groupOptions" :key="name" :value="name">{{ name }}</option>
+          <option value=":new:">{{ $t('＋ 新建分组…') }}</option>
+        </select>
+        <div class="states" role="group" :aria-label="$t('观看状态')">
+          <button
+            v-for="(label, status) in states"
+            :key="status"
+            :title="$t('标记为{p0}', { p0: label })"
+            :aria-label="label"
+            :aria-pressed="item.watch_status === status"
+            @click="emit('status', status)"
+          >
+            {{ label }}
+          </button>
+        </div>
+      </div>
+      <div v-if="editingTags" class="tag-editor-box" @keydown.esc="editingTags = false">
+        <TagEditor
+          v-model="tagsDraft"
+          compact
+          :suggestions="tagSuggestions"
+          :placeholder="$t('输入标签回车添加')"
+        />
+        <div class="tag-editor-box__actions">
+          <button
+            type="button"
+            class="btn btn--primary"
+            :title="$t('保存标签')"
+            :aria-label="$t('保存标签')"
+            @click="submitTags"
+          >
+            {{ $t('保存') }}
+          </button>
+          <button
+            type="button"
+            class="btn btn--ghost"
+            :title="$t('取消编辑')"
+            :aria-label="$t('取消编辑')"
+            @click="editingTags = false"
+          >
+            {{ $t('取消') }}
+          </button>
+        </div>
+      </div>
+      <div v-else class="tag-area">
+        <div ref="tagBox" class="tags" :class="{ expanded }">
           <TagBadge
-            v-for="(tag, index) in visibleTags"
+            v-for="tag in tags"
             :key="tag"
             :label="tag"
+            :aria-label="$t('按标签筛选：') + tag"
             clickable
-            :inert="!tagsExpanded && index >= tagVisibleCount"
-            :aria-hidden="!tagsExpanded && index >= tagVisibleCount ? true : undefined"
-            :title="$t('筛选含「{p0}」的作品', {p0: tag})"
+            tone="muted"
             @click="emit('filter-tag', tag)"
           />
         </div>
         <button
-          v-if="tagsOverflow"
-          class="hero__tags-more"
-          type="button"
-          :aria-expanded="tagsExpanded"
-          aria-controls="video-work-tags"
-          :aria-label="tagsExpanded ? $t('收起标签') : $t('展开全部标签')"
-          @click="tagsExpanded = !tagsExpanded"
+          v-if="overflow"
+          :title="expanded ? $t('收起') : $t('展开全部')"
+          :aria-label="expanded ? $t('收起') : $t('展开全部')"
+          @click="expanded = !expanded"
         >
-          {{ tagsExpanded ? $t('收起') : '...' }}
+          {{ expanded ? $t('收起') : $t('展开全部') }}
+        </button>
+        <button :title="$t('编辑标签')" :aria-label="$t('编辑标签')" @click="editTags">
+          <Plus :size="13" />{{ $t('编辑标签') }}
         </button>
       </div>
-      <p v-else class="hero__empty-tags">{{ $t("暂无标签") }}</p>
-      <EditableField
-        v-if="editing"
-        :model-value="item.tags.join('、')"
-        :placeholder="$t('用顿号隔开，最多 8 个')"
-        :save="saveTags"
-      />
-      <p v-if="library?.contents.length" class="hero__progress">{{ $t("已看 {p0} / {p1} 集", {p0: (library.contents.filter((episode) => episode.watch_status === 'watched').length), p1: (library.contents.length)}) }}</p>
-    </aside>
+    </div>
   </section>
 </template>
-
 <style scoped>
 .hero {
   display: grid;
-  grid-template-columns: 84px minmax(0, 1fr) minmax(180px, 23%);
-  gap: 16px;
+  grid-template-columns: auto minmax(0, 1fr);
   align-items: start;
-  padding: 16px;
+  gap: 26px;
 }
-.hero__poster {
+.hero__cover {
   position: relative;
-  flex: none;
-  width: 84px;
-  aspect-ratio: 2 / 3;
-  border-radius: var(--radius-card);
-  overflow: hidden;
+  width: 148px;
+  aspect-ratio: 2/3;
   display: grid;
   place-items: center;
-  background: linear-gradient(155deg, hsl(var(--hue) 26% 26%), hsl(calc(var(--hue) + 28) 22% 15%));
+  overflow: hidden;
+  background: var(--bg-card);
+  color: var(--text-faint);
+  box-shadow: var(--shadow-card);
+  border-radius: var(--radius-card);
 }
-.hero__initial {
-  font-family: var(--font-display);
-  font-size: 40px;
-  color: rgb(255 255 255 / 0.82);
+.hero__cover.wide {
+  width: 268px;
+  aspect-ratio: 16/10;
 }
-.hero__img {
+.hero__cover img {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
   object-fit: cover;
 }
-.hero__posterActs {
-  position: absolute;
-  inset: auto 0 0 0;
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 18px;
-  gap: 2px;
-  padding: 3px;
-  background: rgb(0 0 0 / 0.62);
-  backdrop-filter: blur(4px);
-  opacity: 0;
-  transition: opacity var(--t-fast) ease;
+.wide img {
+  object-fit: contain;
 }
-.hero__poster:hover .hero__posterActs,
-.hero__posterActs:focus-within {
-  opacity: 1;
-}
-.hero__posterBtn {
+.art-tools,
+.title-row,
+.meta,
+.classification,
+.states,
+.tags,
+.tag-area,
+form,
+button {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 3px;
-  font-size: 10px;
-  min-height: 22px;
-  white-space: nowrap;
-  color: rgb(255 255 255 / 0.86);
-}
-.hero__posterBtn:hover {
-  color: #fff;
-}
-.hero__posterBtn:first-child,
-.hero__posterBtn:nth-child(2):last-child,
-.hero__posterBtn--wide {
-  grid-column: 1 / -1;
-}
-.hero__text {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-.hero__name,
-.hero__en,
-.hero__summary {
-  width: 100%;
-  background: none;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  outline: none;
-  padding: 3px 6px;
-  margin-left: -6px;
-  color: inherit;
-  transition: border-color var(--t-fast) ease;
-}
-.hero__name:hover,
-.hero__en:hover,
-.hero__summary:hover {
-  border-color: var(--divider);
-}
-.hero__name:focus,
-.hero__en:focus,
-.hero__summary:focus {
-  border-color: var(--accent);
-}
-.hero__name {
-  resize: vertical;
-  min-height: 44px;
-  font-size: 18px;
-  font-weight: 500;
-  line-height: 1.4;
-}
-.hero__en {
-  font-size: var(--fs-body);
-  color: var(--text-faint);
-}
-.hero__summary {
-  font-size: var(--fs-body);
-  color: var(--text-sub);
-}
-.hero__title {
-  font-size: 19px;
-  font-weight: 500;
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-.hero__title-line {
-  display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
-.hero__title-line h1 {
-  min-width: 0;
-}
-.hero__badge {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  flex-shrink: 0;
-  white-space: nowrap;
-  font-size: 11px;
-  font-weight: 400;
-  padding: 3px 7px;
-  border-radius: var(--radius-tag);
-  background: var(--hover-surface);
-  color: var(--text-main);
-}
-.hero__original,
-.hero__summary-text {
-  font-size: var(--fs-tag);
-  color: var(--text-sub);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-.hero__summary-text {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
-}
-.hero__meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 4px 10px;
-  font-size: var(--fs-tag);
-  color: var(--text-faint);
-  font-variant-numeric: tabular-nums;
-}
-.hero__rating {
-  display: inline-flex;
-  align-items: center;
+.art-tools {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 6px 0;
   gap: 3px;
-  color: var(--warning);
+  background: var(--media-scrim);
+  color: var(--media-ink);
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.16s;
 }
-.statuses {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-top: 6px;
+.hero__cover:is(:hover, :focus-within) .art-tools {
+  opacity: 1;
 }
-.chip {
-  height: 26px;
-  padding: 0 12px;
-  border-radius: var(--radius-tag);
-  font-size: var(--fs-tag);
-  color: var(--text-sub);
-  border: 1px solid var(--divider);
-  transition: background var(--t-fast) ease, color var(--t-fast) ease, border-color var(--t-fast) ease;
-}
-.chip:hover {
-  color: var(--text-main);
-}
-.chip.on {
-  background: var(--active-surface);
-  border-color: transparent;
-  color: var(--text-main);
-}
-.hero__edit {
-  margin-left: auto;
-  min-height: 28px;
-}
-.hero__location {
-  display: flex;
-  gap: 6px;
-  align-items: flex-start;
-  text-align: left;
-  color: var(--text-sub);
-  font-size: 11px;
-  line-height: 1.5;
-}
-.hero__location svg {
+.art-tools button,
+.title-row button {
+  justify-content: center;
+  width: 30px;
+  height: 30px;
   flex: none;
-  margin-top: 2px;
+  border-radius: var(--radius-btn);
 }
-.hero__location span {
-  display: -webkit-box;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  overflow: hidden;
+.art-tools button:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+.hero__text {
+  min-width: 0;
+  padding: 4px 0;
   overflow-wrap: anywhere;
 }
-.hero__facts {
-  min-width: 0;
-  border-left: 1px solid var(--divider);
-  padding-left: 16px;
+.tag-editor-box {
   display: flex;
   flex-direction: column;
-  gap: 9px;
+  gap: 8px;
+  max-width: 540px;
 }
-.hero__category,
-.hero__tag-heading,
-.hero__empty-tags,
-.hero__progress {
-  font-size: 11px;
-  color: var(--text-sub);
-  line-height: 1.6;
-}
-.hero__tag-heading {
-  margin-top: 3px;
-}
-.tags {
+.tag-editor-box__actions {
   display: flex;
-  flex-wrap: wrap;
-  gap: 5px;
-  margin: 0;
-  overflow: hidden;
-  align-content: start;
+  align-items: center;
+  gap: 8px;
 }
-.hero__tag-area {
+.title-row {
+  min-height: 32px;
+}
+h1,
+.title-row input {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  line-height: 1.45;
+  margin: 0;
   min-width: 0;
 }
-.hero__tags-more {
+.original,
+.title-row button {
+  color: var(--text-faint);
+}
+.original {
+  margin: 3px 0 0;
+  font-size: var(--fs-tag);
+}
+.meta,
+.tag-area {
+  flex-wrap: wrap;
+  font-size: var(--fs-tag);
   color: var(--text-sub);
-  margin-top: 3px;
-  padding: 0 8px;
-  min-width: 28px;
-  min-height: 22px;
-  border-radius: 4px;
-  font-size: 12px;
+  margin-top: 12px;
 }
-.hero__tags-more:hover {
-  background: var(--hover-surface);
-  color: var(--accent);
-}
-.hero__progress {
-  padding-top: 8px;
-  border-top: 1px solid var(--divider);
+.meta {
   font-variant-numeric: tabular-nums;
 }
-.hero__field {
-  display: grid;
+.meta button {
+  padding: 4px 8px;
+  background: var(--bg-card);
+  border-radius: var(--radius-tag);
   gap: 5px;
+}
+.hero__text button:hover {
+  color: var(--accent-ink, var(--accent));
+}
+.classification,
+form {
+  margin-top: 18px;
+  flex-wrap: wrap;
+}
+.classification select {
+  height: 30px;
+  min-width: 94px;
+  max-width: 180px;
+  padding: 0 8px;
+  background: var(--bg-input);
+  color: var(--text-main);
+  border: 1px solid var(--divider-strong);
+  border-radius: var(--radius-input);
+  font-size: var(--fs-tag);
+}
+.states {
+  background: var(--bg-side);
+  border-radius: var(--radius-btn);
+  gap: 1px;
+  padding: 2px;
+}
+.states button {
+  padding: 0 12px;
+  height: 26px;
   color: var(--text-sub);
-  font-size: 11px;
+  border-radius: var(--radius-btn);
+  font-size: var(--fs-tag);
 }
-.spin {
-  animation: spin 900ms linear infinite;
+.states button[aria-pressed='true'] {
+  background: var(--bg-elevated);
+  color: var(--accent-ink, var(--accent));
+  box-shadow: var(--shadow-card);
 }
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
+.tags {
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 54px;
+  overflow: hidden;
+  min-width: 0;
 }
-@media (max-width: 1060px) {
+.tags.expanded {
+  max-height: none;
+}
+.tags:empty {
+  display: none;
+}
+.tags :deep(.tag) {
+  height: 24px;
+  max-width: 100%;
+  overflow: hidden;
+}
+.tag-area > button {
+  gap: 3px;
+  height: 26px;
+}
+form input {
+  flex: 1;
+  min-width: 160px;
+}
+@container (max-width:700px) {
   .hero {
-    grid-template-columns: 70px minmax(0, 1fr) 180px;
-    gap: 12px;
-    padding: 12px;
+    gap: 16px;
   }
-  .hero__poster {
-    width: 70px;
+  .hero__cover.wide {
+    width: 160px;
   }
-  .hero__facts {
-    padding-left: 12px;
+  .states button {
+    padding: 0 9px;
   }
-  .hero__title {
-    font-size: 17px;
+}
+@container (max-width:460px) {
+  .hero {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-height: 720px) {
+  .hero__cover:not(.wide) {
+    width: 136px;
+  }
+  .classification,
+  .meta,
+  .tag-area {
+    margin-top: 8px;
   }
   .hero__text {
-    gap: 5px;
-  }
-}
-@media (max-width: 720px) {
-  .hero {
-    grid-template-columns: 70px minmax(0, 1fr);
-  }
-  .hero__facts {
-    grid-column: 1 / -1;
-    padding: 10px 0 0;
-    border-left: 0;
-    border-top: 1px solid var(--divider);
+    padding: 0;
   }
 }
 </style>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { isWindowsGameEntry } from '@/utils/game-entry'
 import { computed, ref } from 'vue'
-import { BookOpen, Clock, Unlink, Wrench, Play } from 'lucide-vue-next'
+import { BookOpen, Clock, Heart, Play, Star, Unlink, Wrench } from 'lucide-vue-next'
 import type { GameItem } from '@/types'
 import { formatPlaytime, formatRelative, gameTitle, errorMessage } from '@/utils'
 import { PLAY_STATUS_LABEL, useGameStore } from '@/stores/game'
@@ -79,13 +79,22 @@ function onContextMenu(event: MouseEvent) {
         <i :class="'dot--' + item.play_status" />{{ PLAY_STATUS_LABEL[item.play_status] }}
       </span>
       <span v-else-if="isAndroid" class="card__platform">Android</span>
-      <span
-        v-if="unavailable || stale.length"
-        class="card__stale"
-        :title="unavailable ? $t('程序路径不可用') : $t('存档路径找不到了：{p0}', {p0: stale.join('、')})"
-      >
-        <Unlink :size="12" />
-      </span>
+      <div v-if="(item.rating && item.rating > 0) || unavailable || stale.length" class="card__tr">
+        <span
+          v-if="item.rating && item.rating > 0"
+          class="card__rating"
+          :title="$t('评分 {p0} / 5', { p0: item.rating.toFixed(1) })"
+        >
+          <Star :size="11" fill="currentColor" />{{ item.rating.toFixed(1) }}
+        </span>
+        <span
+          v-if="unavailable || stale.length"
+          class="card__stale"
+          :title="unavailable ? $t('程序路径不可用') : $t('存档路径找不到了：{p0}', {p0: stale.join('、')})"
+        >
+          <Unlink :size="12" />
+        </span>
+      </div>
       <button
         v-if="!selectable && !unavailable && isWindowsGameEntry(item.path)"
         class="card__launch"
@@ -119,9 +128,12 @@ function onContextMenu(event: MouseEvent) {
                 : formatRelative(item.last_played_at)
         }}
       </span>
-      <span class="card__resources">
-        <span v-if="tools" :title="$t('{p0} 个修改器', {p0: tools})"><Wrench :size="11" />{{ tools }}</span>
-        <span v-if="guides" :title="$t('{p0} 份攻略', {p0: guides})"><BookOpen :size="11" />{{ guides }}</span>
+      <span class="card__meta-right">
+        <span v-if="item.favorite" class="card__fav" :title="$t('已收藏')"><Heart :size="11" fill="currentColor" /></span>
+        <span v-if="tools || guides" class="card__resources">
+          <span v-if="tools" :title="$t('{p0} 个修改器', {p0: tools})"><Wrench :size="11" />{{ tools }}</span>
+          <span v-if="guides" :title="$t('{p0} 份攻略', {p0: guides})"><BookOpen :size="11" />{{ guides }}</span>
+        </span>
       </span>
     </div>
   </article>
@@ -170,8 +182,8 @@ function onContextMenu(event: MouseEvent) {
   display: flex;
   align-items: center;
   gap: 5px;
-  background: #111c;
-  color: #fff;
+  background: var(--media-scrim);
+  color: var(--media-ink);
   padding: 3px 8px;
   border-radius: 999px;
   font-size: 11px;
@@ -185,22 +197,52 @@ function onContextMenu(event: MouseEvent) {
   background: var(--accent);
 }
 .card__status .dot--completed {
-  background: #70c58e;
+  background: var(--success);
 }
 .card__status .dot--shelved {
   background: var(--warning);
 }
-.card__stale {
+.card__tr {
   position: absolute;
   right: 8px;
   top: 8px;
   z-index: 3;
-  background: #111c;
-  color: var(--warning);
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  pointer-events: none;
+}
+.card__rating {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: var(--media-scrim);
+  color: var(--media-warning);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+}
+.card__stale {
+  background: var(--media-scrim);
+  color: var(--media-warning);
   padding: 5px;
   border-radius: 6px;
   display: flex;
-  pointer-events: none;
+  backdrop-filter: blur(8px);
+  pointer-events: auto;
+}
+.card__meta-right {
+  flex: none;
+  gap: 7px !important;
+}
+.card__fav {
+  display: inline-flex;
+  align-items: center;
+  color: var(--accent-ink, var(--accent));
 }
 .card__launch {
   position: absolute;
@@ -262,11 +304,23 @@ function onContextMenu(event: MouseEvent) {
   display: flex;
   align-items: center;
   gap: 4px;
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
   font-size: 11px;
 }
 .card__missing button {
   text-decoration: underline;
+}
+@container (max-width: 145px) {
+  .card__tr {
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 4px;
+  }
+  .card__status,
+  .card__platform {
+    padding: 2px 6px;
+    font-size: 10px;
+  }
 }
 @container (max-width: 139px) {
   .card__resources {

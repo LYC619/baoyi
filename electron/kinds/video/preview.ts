@@ -4,6 +4,7 @@ import {Readable} from 'node:stream'
 import {createHash,randomUUID} from 'node:crypto'
 import type {SqlDb} from '../../services/storage/schema.ts'
 import {getVideo,listEpisodes} from './db.ts'
+import {isRemoteVideoPath} from './remote-path.ts'
 import type {VideoPreviewAsset,VideoPreviewSelection,VideoPreviewSession} from '../../../src/types/video-preview.ts'
 
 interface Options {db:()=>SqlDb;hidden:()=>boolean;blocked:()=>boolean;now?:()=>number}
@@ -35,7 +36,7 @@ export class VideoPreviewService {
   private item(id:string){
     if(this.options.blocked())throw new Error('资料库正在恢复，请稍后试看')
     const item=getVideo(this.options.db(),id)
-    if(!item||item.media_kind!=='video'||this.options.hidden()&&item.category==='里番')throw new Error('此视频在当前范围不可用')
+    if(!item||item.media_kind==='audio'||this.options.hidden()&&item.category==='里番')throw new Error('此视频在当前范围不可用')
     return item
   }
   private assets(id:string):Asset[]{
@@ -43,7 +44,7 @@ export class VideoPreviewService {
     const rows=db.prepare(`SELECT a.*,ea.episode_id FROM video_assets a LEFT JOIN video_episode_assets ea ON ea.asset_id=a.id WHERE a.resource_id=? AND a.role='video' ORDER BY a.created_at,a.id`).all(id) as any[]
     const result:Asset[]=[],seen=new Set<string>()
     const add=(file:string,episodeId='',quality='',key='')=>{
-      if(!file||!media.test(file))return
+      if(!file||isRemoteVideoPath(file)||!media.test(file))return
       if(!key&&!episodeId&&result.some(asset=>normalized(asset.file)===normalized(file)))return
       const identity=normalized(file)+'|'+episodeId;if(seen.has(identity))return;seen.add(identity)
       const episode=episodes.find(episode=>episode.id===episodeId)

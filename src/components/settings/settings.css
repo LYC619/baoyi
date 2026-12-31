@@ -72,7 +72,7 @@
 }
 
 .datadir__path:hover {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .hint {
@@ -125,7 +125,7 @@
 }
 
 .sec-head--btn:hover {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .result {
@@ -175,7 +175,7 @@
 
 .segmented button.on {
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .provider-hint {

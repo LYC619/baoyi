@@ -58,6 +58,13 @@ export class ComicIngestService {
     }finally{if(this.resolving===controller)this.resolving=null}
   }
   cancelPreview(){this.resolving?.abort(new Error('已取消解析'));this.previews.clear()}
+  peekPreview(token:string):{workId:string;existingRoot:string;existingGroupId:string|null}{
+    this.check()
+    const preview=this.previews.get(token)
+    if(!preview||Date.now()-preview.at>1800000)throw new Error('作品预览已过期，请重新解析')
+    const existing=this.existing(preview.catalog.workId)
+    return {workId:preview.catalog.workId,existingRoot:existing?path.dirname(existing.path):'',existingGroupId:existing?.groupId??null}
+  }
   async enqueue(token:string,selected:string[],rootPath:string,directory:string,groupId:string|null):Promise<string>{
     if(this.creating)throw new Error('正在添加漫画任务，请稍候')
     this.creating=true

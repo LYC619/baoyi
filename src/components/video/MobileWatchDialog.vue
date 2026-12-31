@@ -100,8 +100,9 @@ async function updateIpOrPrivacy(): Promise<void> {
   }
 }
 
-async function savePin(): Promise<void> {
+async function savePin(clear = false): Promise<void> {
   if (busy.value) return
+  if (!clear && !pinInput.value.trim()) { error(tr('请填写新口令，或选择清除口令')); return }
   busy.value = true
   try {
     const clean = pinInput.value.trim()
@@ -118,7 +119,7 @@ async function savePin(): Promise<void> {
 
 async function clearPin(): Promise<void> {
   pinInput.value = ''
-  await savePin()
+  await savePin(true)
 }
 
 async function rotateLink(): Promise<void> {
@@ -280,11 +281,11 @@ onMounted(() => {
               maxlength="16"
               :placeholder="status.hasPin ? $t('输入 6–16 位新口令可更换') : $t('留空为无口令；可设 6–16 位')"
             />
-            <button type="button" class="btn btn--subtle" :disabled="busy" @click="savePin">
+            <button type="button" class="btn btn--subtle" :disabled="busy" @click="savePin()">
               {{ $t('更新口令') }}
             </button>
             <button v-if="status.hasPin" type="button" class="btn btn--ghost" :disabled="busy" @click="clearPin">
-              {{ $t('取消口令') }}
+              {{ $t('清除口令') }}
             </button>
           </div>
         </div>
@@ -320,7 +321,7 @@ onMounted(() => {
   overscroll-behavior: contain;
 }
 .mobile-watch-dialog::backdrop {
-  background: rgba(8, 10, 15, 0.62);
+  background: var(--overlay);
   backdrop-filter: blur(3px);
   overflow: hidden;
   overscroll-behavior: contain;
@@ -345,7 +346,7 @@ onMounted(() => {
   font-weight: 600;
 }
 .mw-icon {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .mw-pill {
   font-size: 12px;

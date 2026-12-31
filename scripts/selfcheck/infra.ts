@@ -1630,12 +1630,13 @@ export async function portableSection(): Promise<void> {
     for (const bad of ['process.env.APPDATA', 'process.env.LOCALAPPDATA', 'process.env.USERPROFILE']) {
       assert.ok(!src.includes(bad), `database.ts 里出现了 ${bad}，绿色版会从这儿漏数据`)
     }
-    // 五个数据位置必须都在 getPath('userData') 上。数一下：少于 5 说明有人
-    // 把某一处挪走了，这条断言就该重看（而不是把数字调小）
-    const hits = src.match(/app\.getPath\(['"]userData['"]\)/g) ?? []
+    // 五个数据位置（库/icons/covers/posters/save-backups）统一从 vaultDir() 派生，
+    // 而 vaultDir() 在默认/绿色版/隔离模式下直接源自 app.getPath('userData')
+    assert.ok(src.includes("resolveVaultDirectory(app.getPath('userData')"), 'vaultDir() 必须从 app.getPath(userData) 派生')
+    const hits = src.match(/(?:vaultDir\(\)|app\.getPath\(['"]userData['"]\))/g) ?? []
     assert.ok(
-      hits.length >= 5,
-      `database.ts 里只有 ${hits.length} 处 getPath('userData')，原本是 5 处（库/icons/covers/posters/save-backups）`
+      hits.length >= 6,
+      `database.ts 里只有 ${hits.length} 处单一数据根引用，期望覆盖库/icons/covers/posters/save-backups`
     )
   })
 

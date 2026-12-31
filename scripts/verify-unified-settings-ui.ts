@@ -56,7 +56,7 @@ try {
       await page.waitForFunction(label => document.querySelector('.settings .nav__item.on')?.textContent?.trim() === label, label.trim())
       await page.waitForFunction(() => !document.querySelector('.page-enter-active,.page-leave-active'))
       if (['software', 'game', 'video'].includes(module)) {
-        const heading = ({ '扫描与识别': '扫描目录', '目录整理': module === 'video' ? '影视整理目录' : '整理目标目录', '分类': '分类', '标签': module === 'video' ? '影视标签' : '标签', '存档与备份': '存档备份目录', '影视刮削': 'TMDB 刮削（影视）', '里番区基础设置': '隐藏里番', '网络与出站代理': '通用在线来源', '下载与缓存': '视频更新检查' } as Record<string, string>)[label.trim()]
+        const heading = ({ '扫描与识别': '扫描目录', '目录整理': module === 'video' ? '影视整理目录' : module === 'game' ? '游戏整理目标目录' : '整理目标目录', '分类': '分类', '标签': module === 'video' ? '影视标签' : '标签', '存档与备份': '存档备份目录', '影视刮削': 'TMDB 刮削（影视）', '里番区基础设置': '隐藏里番', '网络与出站代理': '通用在线来源', '下载与缓存': '视频更新检查' } as Record<string, string>)[label.trim()]
         if (heading) await page.getByRole('heading', { name: heading, exact: true }).waitFor()
       }
       assert.ok((await page.locator('.settings .body').innerText()).trim(), module + ': ' + label)
@@ -73,7 +73,7 @@ try {
   await page.waitForFunction(async () => (await window.baoyi.settings.getAll()).ai.model === 'saved-fixture-model')
   await modelInput.fill('unsaved-fixture-model')
   await page.locator('.dirty').filter({ hasText: '有未保存的改动' }).waitFor()
-  for (const label of ['外观', '联网搜索', '数据管理', '关于', 'AI 配置']) {
+  for (const label of ['外观', '隐私内容显示', '联网搜索', '数据管理', '关于', 'AI 配置']) {
     await page.locator('.settings .nav').getByRole('button', { name: label, exact: true }).click()
     assert.ok((await page.locator('.settings .body').innerText()).trim())
   }
@@ -90,23 +90,31 @@ try {
   for (const module of ['software', 'game', 'video']) {
     await navigate('/settings?scope=module&module=' + module + '&tab=categories')
     await page.locator('.taxonomy-fields').waitFor()
+    const picker=page.locator('.cats .icon-pick').first()
+    await picker.click()
+    const icons=page.locator('.category-icons[open]')
+    assert.ok(await icons.getByRole('button').count()>=17)
+    assert.equal(await icons.getByRole('button',{name:'闪电'}).count(),1)
+    await page.keyboard.press('Escape')
     assert.equal(await page.locator('.taxonomy-fields').getByRole('heading', { name: '标签', exact: true }).count(), 0)
     await page.locator('.settings .nav').getByRole('button', { name: '标签', exact: true }).click()
     await page.getByRole('heading', { name: module === 'video' ? '影视标签' : '标签', exact: true }).waitFor()
   }
-  const pool = page.locator('.panel').filter({ has: page.getByRole('heading', { name: '识别标签池（影视通用）', exact: true }) })
-  await pool.getByPlaceholder('新标签名').fill('池预设')
-  await pool.getByRole('button', { name: '添加', exact: true }).click()
-  await page.waitForFunction(async () => (await window.baoyi.tags.list('video')).some(tag => tag.name === '池预设' && tag.source === 'user'))
-  checks.push('video-preset-tag-pool-preserved')
+  const scope=page.getByRole('combobox',{name:'管理范围'})
+  await scope.selectOption('audio')
+  await page.getByRole('heading',{name:'音频标签',exact:true}).waitFor()
+  await scope.selectOption('video')
+  await page.getByRole('heading',{name:'影视标签',exact:true}).waitFor()
+  checks.push('category-icons-and-video-tag-scopes')
   await navigate('/settings?scope=global&module=video&tab=appearance')
   await page.getByRole('heading', { name: '主题', exact: true }).waitFor()
-  assert.equal(await page.getByRole('heading', { name: '隐藏里番', exact: true }).count(), 0)
+  assert.equal(await page.locator('.settings .nav .nav__group-title').count(), 1)
+  await page.locator('.settings .nav').getByRole('button', { name: '隐私内容显示', exact: true }).click()
+  await page.getByRole('heading', { name: '隐私内容显示', exact: true }).waitFor()
   await page.locator('.scope-nav').getByRole('button', { name: '影视', exact: true }).click()
-  await page.locator('.settings .nav').getByRole('button', { name: '里番区基础设置', exact: true }).click()
-  await page.getByRole('heading', { name: '隐藏里番', exact: true }).waitFor()
-  assert.equal(await page.locator('.nav__divider').count(), 1)
-  checks.push('independent-category-and-tag-pages-and-hentai-section')
+  assert.equal(await page.locator('.settings .nav .nav__group-title').count(), 1)
+  assert.equal(await page.locator('.nav__divider').count(), 0)
+  checks.push('independent-category-and-tag-pages-and-global-privacy-section')
   for (const module of ['image', 'document']) {
     await navigate(`/settings?scope=module&module=${module}&tab=organize`)
     await page.getByRole('heading', { name: module === 'image' ? '目录整理' : '文库归档整理', exact: true }).waitFor()
@@ -256,7 +264,7 @@ try {
     await page.locator(marker).waitFor({ state: 'visible' })
     await page.waitForFunction(() => !document.querySelector('.page-enter-active,.page-leave-active'))
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth), false, 'English page fits: ' + module)
-    const allLabel = { software: 'All', game: 'All games', video: 'All video' }[module]
+    const allLabel = { software: 'All software', game: 'All games', video: 'All video' }[module]
     if (allLabel) assert.equal(await page.locator('.sidebar .row__label').first().textContent(), allLabel)
     if (module === 'document') {
       assert.equal(await page.locator('.document-sidebar').evaluate(element => element.scrollWidth > element.clientWidth), false, 'English document navigation fits its sidebar')

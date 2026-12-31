@@ -325,7 +325,9 @@ async function main(): Promise<void> {
   /* ---------- 8. 界面读得到 ---------- */
   await step('8 侧栏那一格出现了，点它筛得出这一条', () => {
     const cats = videoCounts(d as any).categories
-    assert.ok(!cats.some(c => c.name === HENTAI_CATEGORY))
+    assert.equal(cats.find(c => c.name === HENTAI_CATEGORY)?.count, 1)
+    assert.ok(!videoCounts(d as any, true).categories.some(c => c.name === HENTAI_CATEGORY))
+    assert.equal(videoCounts(d as any, true).hentai, 0)
     assert.equal(videoCounts(d as any).hentai, 1)
     assert.equal(listVideos(d as any, { type: 'hentai' }).length, 1)
     assert.equal(listVideos(d as any).length, 0)

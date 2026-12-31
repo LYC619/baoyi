@@ -15,6 +15,8 @@ import { numberedEpisode, cleanEpisodeTitle } from './episode-identity.ts'
 import { readVideoLocalMetadata } from './local-metadata.ts'
 import { referencedVideoFiles, videoFileKey } from './file-references.ts'
 import { ignoredVideoFile } from './scan-ignores.ts'
+import { parseVideoName } from './filename.ts'
+import type { EpisodeEntry, VideoCandidate, VideoFile } from './scanner.ts'
 
 const inside = (root: string, file: string) => {
   const rel = path.relative(root, file)
@@ -196,4 +198,71 @@ export function syncVideoWorkFiles(d: SqlDb, resourceId: string, options: { root
   const message = `检查完成：新增 ${registered.filesAdded} 个视频，修复 ${registered.pathsRepaired || 0} 处目录，合并 ${registered.duplicatesMerged || 0} 个重复条目` + (missing ? `，${missing} 个文件不可用` : '')
   return { library, itemsAdded: registered.itemsAdded, filesAdded: registered.filesAdded, pathsRepaired: registered.pathsRepaired || 0,
     duplicatesMerged: registered.duplicatesMerged || 0, warnings, message }
+}
+
+/**
+ * 为受管作品目录或已有明确分集/目录结构的合集构造单一候选，避免 reidentify 时被 scanVideoRoot 按单文件拆分送 AI，
+ * 既避免改乱 season/episode 或把合集拆成几十部新电影，也避免重复消耗 token（VF-03）。
+ */
+export function buildManagedReidentifyCandidate(d: SqlDb, resourceId: string): VideoCandidate | null {
+  const item = getVideo(d, resourceId)
+  if (!item) return null
+  const isManagedDir = Boolean(d.prepare('SELECT resource_id FROM video_directories WHERE resource_id = ?').get(resourceId))
+  const library = getVideoWorkLibrary(d, resourceId)
+  const isMultiEpisodeOrDir = isManagedDir || library.contents.length > 1 || item.video_type === 'series' || isDirectory(item.path)
+  if (!isMultiEpisodeOrDir) return null
+  const episodes: EpisodeEntry[] = []
+  const toVideoFile = (filePath: string, size: number): VideoFile => {
+    const name = path.basename(filePath)
+    const parsed = parseVideoName(name)
+    return { path: filePath, name, size, parsed, part: parsed.part ?? null }
+  }
+  for (const ep of library.contents) {
+    const presentVideos = ep.assets.filter((a) => a.role === 'video' && a.state === 'present' && fs.existsSync(a.path))
+    const files = presentVideos.length
+      ? presentVideos.map((a) => toVideoFile(a.path, a.file_size || fs.statSync(a.path).size))
+      : ep.path && fs.existsSync(ep.path) && !isDirectory(ep.path)
+        ? [toVideoFile(ep.path, ep.file_size || fs.statSync(ep.path).size)]
+        : []
+    if (!files.length) continue
+    episodes.push({
+      season: ep.season,
+      episode: ep.episode,
+      title: ep.title || ep.original_title || '',
+      files
+    })
+  }
+  if (!episodes.length) return null
+  const dir = library.directory?.path || (isDirectory(item.path) ? item.path : path.dirname(episodes[0].files[0].path))
+  const dirKey = path.resolve(dir).toLowerCase()
+  const otherSameDir = !isManagedDir && (d.prepare("SELECT id, path FROM resource WHERE kind = 'video' AND is_archived = 0 AND id != ?").all(resourceId) as Array<{ id: string; path: string }>)
+    .some(r => r.path && !r.path.startsWith('remote://') && path.resolve(isDirectory(r.path) ? r.path : path.dirname(r.path)).toLowerCase() === dirKey)
+  const sidecars: { nfo: string[]; images: string[]; subtitles: string[] } = { nfo: [], images: [], subtitles: [] }
+  if (!otherSameDir && isDirectory(dir)) {
+    try {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        if (!entry.isFile()) continue
+        const full = path.join(dir, entry.name)
+        const ext = path.extname(entry.name).toLowerCase()
+        if (ext === '.nfo') sidecars.nfo.push(full)
+        else if (['.srt', '.ass', '.ssa', '.vtt', '.sub'].includes(ext)) sidecars.subtitles.push(full)
+        else if (['.jpg', '.jpeg', '.png', '.webp'].includes(ext)) sidecars.images.push(full)
+      }
+    } catch { /* best-effort */ }
+  }
+  const isSeries = item.video_type === 'series' || episodes.length > 1
+  return {
+    video_type: isSeries ? 'series' : 'movie',
+    path: library.directory?.path || item.path,
+    directory: dir,
+    shared_directory: otherSameDir,
+    title_zh: item.name_zh || item.file_name,
+    title_en: item.name_en || '',
+    year: item.year || 0,
+    files: isSeries ? [] : episodes[0].files,
+    episodes: isSeries ? episodes.sort((a, b) => a.season - b.season || a.episode - b.episode) : [],
+    sidecars,
+    extras: [],
+    evidence: ['已登记受管作品目录，保持单作品与既有分集编号结构']
+  }
 }

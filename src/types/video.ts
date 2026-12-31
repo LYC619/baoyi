@@ -11,6 +11,8 @@ import type { LinkedFile } from './game'
  */
 export type VideoType = 'movie' | 'series'
 
+export type VideoStorageState = 'local' | 'partial' | 'remote'
+
 export type VideoFilterType = VideoType | 'hentai' | 'other' | 'audio'
 
 /**
@@ -168,6 +170,16 @@ export interface VideoMeta {
   original_description: string
   /** Hanime 页面全部站方标签，不受普通 tags 的数量限制。 */
   hanime_tags: string[]
+  /** 同体双态存储状态：local（全部落盘）/ partial（剧集部分落盘）/ remote（纯在线收藏）。 */
+  storage_state?: VideoStorageState
+  /** 主远端来源 ID（如 hanime、javdb、自定义插件/订阅源 ID）。 */
+  remote_source_id?: string
+  /** 主远端来源内的稳定作品 ID。 */
+  remote_id?: string
+  /** 远端封面地址（无本地海报时经宿主媒体代理加载）。 */
+  remote_cover_url?: string
+  /** 远端播放页或直链地址。 */
+  remote_play_url?: string
 }
 
 /**
@@ -185,6 +197,7 @@ export interface VideoItem extends VideoMeta {
   available_files?: number
   missing_files?: number
   pending_reasons?: string[]
+  matched_episode_count?: number
   matched_content?: string
   id: string
   created_at: number
@@ -225,17 +238,37 @@ export interface VideoItem extends VideoMeta {
   episode_present: number
 }
 
+export interface VideoWatchHistoryEntry {
+  id: string
+  entry_kind: 'library' | 'discover'
+  resource_id: string
+  episode_id: string
+  source_id: string
+  remote_id: string
+  title: string
+  episode_title: string
+  cover_url: string
+  poster_path: string
+  category: string
+  content_rating: 'general' | 'adult'
+  position_sec: number
+  duration_sec: number
+  watched_at: number
+}
+
 export interface VideoLibraryFilters {
   publishedFrom: string
   publishedTo: string
   status: WatchStatus | ''
   local: 'available' | 'missing' | 'none' | ''
+  storage?: 'all' | 'local' | 'remote'
 }
 
 export interface VideoQuery {
   publishedFrom?: string
   publishedTo?: string
   local?: 'available' | 'missing' | 'none'
+  storage?: 'all' | 'local' | 'remote'
   issue?: 'any' | 'poster' | 'files' | 'metadata' | 'metadata:description' | 'metadata:poster' | 'metadata:review'
   keyword?: string
   type?: VideoFilterType
@@ -249,11 +282,15 @@ export interface VideoQuery {
 }
 
 export interface VideoCounts {
+  scoped_archived?: number
+  scoped_tags?: Array<{ name: string; count: number }>
+  scoped_collections?: Array<{ name: string; count: number }>
   audio?: number
   audio_archived?: number
   other?: number
   all: number
   archived: number
+  storage?: { all: number; local: number; partial: number; remote: number }
   /** 电影 / 剧集各有几部。闭集 */
   type: Record<VideoType, number>
   hentai?: number

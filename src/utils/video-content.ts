@@ -24,6 +24,8 @@ export function videoSeasonLabel(season: number, withoutSeason = false): string 
 }
 
 /** Site catalogue entries have neither a recorded video path nor a video asset. */
-export function registeredVideoContent(content: { path?: string; assets?: { role: string }[] }): boolean {
+export function registeredVideoContent(content: { path?: string; assets?: { role: string }[]; sources?: { scope?: string }[]; storage_state?: string }): boolean {
   return !!content.path || !!content.assets?.some(asset => asset.role === 'video')
+    || !!content.sources?.some(source => source.scope === 'episode')
+    || (!!content.storage_state && content.storage_state !== 'local')
 }

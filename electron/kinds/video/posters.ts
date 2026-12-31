@@ -8,7 +8,7 @@
  * ## 为什么海报不复用游戏的 covers/
  *
  * 游戏封面几乎全是用户一张张挑的，属于**用户资产**，清缓存不能碰。影视海报
- * 绝大多数是刮削下来的，丢了重刮一次就有 —— 更接近缓存。分开放，将来「清理
+ * 绝大多数是补全资料下来的，丢了重刮一次就有 —— 更接近缓存。分开放，将来「清理
  * 图片缓存」那个功能才有个明确的边界可以下手，不至于连带把用户挑的图删掉。
  *
  * ## 为什么白名单是算出来的，不是写死的
@@ -42,7 +42,7 @@ export function isPosterExt(file: string): boolean {
  * 海报在海报目录里叫什么。
  *
  * 用条目 id 而不是片名，和游戏封面同一个理由：片名会改（详情页上就能改，
- * 刮削也会改），文件名跟着改就得同步挪文件，不挪就是一堆对不上的孤儿。
+ * 补全资料也会改），文件名跟着改就得同步挪文件，不挪就是一堆对不上的孤儿。
  */
 export function posterFileName(id: string, source: string): string {
   const ext = path.extname(source).toLowerCase()
@@ -57,7 +57,7 @@ export function posterSiblings(id: string): string[] {
 /**
  * `poster_path` 里存的这个值是不是本地文件。
  *
- * 这一列有两种值：刮削时先落 TMDB 的相对路径（`/abc123.jpg`），下载完覆盖成
+ * 这一列有两种值：补全资料时先落 TMDB 的相对路径（`/abc123.jpg`），下载完覆盖成
  * 本机绝对路径。两者都以分隔符开头，光看第一个字符分不出来 —— 判据是
  * **有没有盘符或 UNC 前缀**（Windows），以及路径里有没有目录层级。
  *
@@ -78,7 +78,7 @@ export function isLocalPoster(value: string): boolean {
 /**
  * 从同目录的图片里挑一张当海报，挑不到返回空串。
  *
- * 优先级按 Kodi/tinyMediaManager 那套约定来 —— 这些名字不是我们定的，是刮削器
+ * 优先级按 Kodi/tinyMediaManager 那套约定来 —— 这些名字不是我们定的，是补全资料器
  * 十几年下来的既成事实，用户目录里已经躺着的就是这些文件名：
  *   `poster.jpg` / `folder.jpg` / `<片名>-poster.jpg` 是竖版海报；
  *   `fanart.jpg` / `backdrop.jpg` 是横版剧照 —— 塞进 2:3 的框里会被裁掉两边，
@@ -115,7 +115,7 @@ function posterRank(name: string, base: string): number {
 
   if (name === 'poster' || name === 'cover') return 0
   if (base && (name === `${base}-poster` || name === `${base}poster`)) return 1
-  // folder.jpg 是 Windows 资源管理器的目录缩略图约定，多数刮削器会顺手写一份
+  // folder.jpg 是 Windows 资源管理器的目录缩略图约定，多数补全资料器会顺手写一份
   if (name === 'folder' || name === 'default') return 2
   if (name.endsWith('-poster') || name.endsWith('_poster')) return 3
   // 季海报：`season01-poster`。整部剧的海报缺席时它比横版剧照像样

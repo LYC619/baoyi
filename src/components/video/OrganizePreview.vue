@@ -81,7 +81,7 @@ p, li { font-size: 12px; line-height: 1.65; overflow-wrap: anywhere; }
 .organize-preview__impact, .organize-hint { color: var(--text-sub); }
 .organize-preview__capabilities { display: flex; flex-wrap: wrap; gap: 8px; font-size: 12px; }
 .organize-preview__capabilities span { padding: 4px 8px; border: 1px solid var(--divider); border-radius: 4px; color: var(--text-main); }
-.organize-preview__capabilities .blocked { color: var(--warning); }
+.organize-preview__capabilities .blocked { color: var(--warning-ink, var(--warning)); }
 .organize-path { font-family: var(--font-mono); font-size: 11px; overflow-wrap: anywhere; }
 .organize-preview__target { padding-block: 8px; border-block: 1px solid var(--divider); }
 .organize-works, .organize-files, .organize-episodes ul, .organize-collisions ul { padding: 0; margin: 0; list-style: none; }
@@ -99,7 +99,7 @@ small { color: var(--text-sub); font-size: 11px; }
 .organize-warnings { margin: 0; padding-left: 18px; color: var(--text-sub); }
 .organize-collisions { display: grid; gap: 8px; border-left: 3px solid var(--warning); padding: 8px 12px; background: var(--bg-card); }
 .organize-collisions li { display: flex; flex-wrap: wrap; gap: 4px 8px; padding-block: 4px; }
-.organize-collisions strong { color: var(--warning); }
+.organize-collisions strong { color: var(--warning-ink, var(--warning)); }
 .organize-collisions small { flex-basis: 100%; }
 .organize-files > li > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .organize-files .organize-path { display: grid; grid-template-columns: 16px minmax(0, 1fr); gap: 4px; }

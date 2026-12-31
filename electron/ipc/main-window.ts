@@ -28,7 +28,22 @@ export class IpcActivity {
       })
     }
   }
-  stop() { this.stopped = true; return Promise.allSettled(this.pending) }
+  stop(timeoutMs = 8000): Promise<unknown> {
+    this.stopped = true
+    if (!this.pending.size) return Promise.resolve([])
+    const draining = Promise.allSettled(this.pending)
+    if (timeoutMs <= 0 || this.resetting) return draining
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => {
+        if (this.resetting) return
+        resolve([])
+      }, timeoutMs)
+      void draining.then((result) => {
+        clearTimeout(timer)
+        resolve(result)
+      })
+    })
+  }
   async reset<T>(action: () => Promise<T>): Promise<T> {
     if (this.pending.size || this.resetting) throw new IpcError('CONFLICT', '还有操作正在进行，请稍后再重置资料库')
     this.resetting = true

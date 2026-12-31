@@ -4,8 +4,12 @@ import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { getDb } from '../services/storage/database.ts'
+import { assertResourceVisible, getPrivacyPolicy, isResourceVisible } from '../services/privacy/policy.ts'
 import { getSettings } from '../services/storage/settings-store.ts'
-import { assertLibraryIdle } from './library-backup.ts'
+import { assertLibraryIdle, libraryRestoreInProgress } from './library-backup.ts'
+const assertNotRestoring = () => {
+  if (libraryRestoreInProgress()) throw new Error('资料库正在恢复，请等待重启')
+}
 import { restoreWindowFocus } from '../services/system/window-focus.ts'
 import { DocumentLibrary } from '../workspace/documents.ts'
 import { DocumentCovers } from '../workspace/document-covers.ts'
@@ -39,13 +43,14 @@ export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null, ipc:
     return action(...args)
   })
   const write = (name: string, action: (...args: any[]) => unknown) => handle(name, (...args) => { assertLibraryIdle(); const result = action(...args); changed(); return result })
+  const lightWrite = (name: string, action: (...args: any[]) => unknown) => handle(name, (...args) => { assertNotRestoring(); const result = action(...args); changed(); return result })
   const operation = <T>(action: () => Promise<T>) => { assertLibraryIdle(); return workspaceOperation(action) }
   const dataDirectory=()=>{const row=getDb().prepare("SELECT value FROM settings WHERE key='document_data_dir'").get() as {value:string}|undefined;return row?JSON.parse(row.value):''}
   const recycle=()=>new DocumentRecycle(getDb(),dataDirectory)
   const lastDirectory=()=>{const row=getDb().prepare("SELECT value FROM settings WHERE key='document_last_browse_dir'").get() as {value:string}|undefined;return row?JSON.parse(row.value):undefined}
   const rememberDirectory=(directory:string)=>getDb().prepare("INSERT INTO settings(key,value) VALUES('document_last_browse_dir',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(JSON.stringify(directory))
   handle('preferences:get',module=>preferences().get(reqString(module,'module',{max:64}) as any))
-  write('preferences:save',(module,value)=>preferences().save(reqString(module,'module',{max:64}) as any,reqRecord(value,'value') as any))
+  lightWrite('preferences:save',(module,value)=>preferences().save(reqString(module,'module',{max:64}) as any,reqRecord(value,'value') as any))
   handle('preferences:data-directory',dataDirectory)
   handle('preferences:choose-data-directory',()=>operation(async()=>{
     const result=await dialog.showOpenDialog(getWindow()!,{title:tr("选择资料数据目录"),defaultPath:dataDirectory()||lastDirectory(),properties:['openDirectory','createDirectory']});restoreWindowFocus(getWindow())
@@ -145,7 +150,16 @@ export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null, ipc:
     if (obsidian) await shell.openExternal('obsidian://open?path=' + encodeURIComponent(result.filePath))
     return result.filePath
   }
-  handle('documents:list', (options?: { submodule?: any; uncategorized?: boolean; customGroupId?: string }) => docs().list(optRecord(options,'options') as any)); handle('documents:get', id => docs().get(reqId(id)))
+  const requireVisibleDoc = (id: string) => {
+    const db = getDb()
+    assertResourceVisible(db, getPrivacyPolicy(db), id)
+  }
+  handle('documents:list', (options?: { submodule?: any; uncategorized?: boolean; customGroupId?: string }) => docs().list(optRecord(options,'options') as any));
+  handle('documents:get', id => {
+    const safeId = reqId(id), db = getDb()
+    if (!isResourceVisible(db, getPrivacyPolicy(db), safeId)) return null
+    return docs().get(safeId)
+  })
   handle('documents:covers:get',id=>covers.get(reqId(id)))
   handle('documents:covers:source',(id,token)=>covers.source(reqId(id),reqString(token,'token',{max:256})))
   handle('documents:covers:range',(id,token,offset,length)=>covers.range(reqId(id),reqString(token,'token',{max:256}),reqNumber(offset,'offset',{min:0,integer:true}),reqNumber(length,'length',{min:1,max:16*1024*1024,integer:true})))
@@ -157,8 +171,8 @@ export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null, ipc:
   write('documents:add-group-members',(id,items)=>docs().addGroupMembers(reqId(id),reqStringArray(items,'itemIds',{itemMax:256})))
   write('documents:remove-custom-group',id=>docs().removeCustomGroup(reqId(id)))
   write('documents:move-to-submodule',(id: string, targetSubmodule: any, targetCategoryId?: string)=>docs().moveToSubmodule(reqId(id), targetSubmodule, optId(targetCategoryId,'targetCategoryId')))
-  write('documents:update', (id, patch) => docs().update(reqId(id), reqRecord(patch,'patch') as any))
-  handle('documents:remove',id=>operation(async()=>{await recycle().remove(await recycle().plan(reqId(id),[]));changed()}))
+  write('documents:update', (id, patch) => { const safeId = reqId(id); requireVisibleDoc(safeId); return docs().update(safeId, reqRecord(patch,'patch') as any) })
+  handle('documents:remove',id=>operation(async()=>{const safeId = reqId(id); requireVisibleDoc(safeId); await recycle().remove(await recycle().plan(safeId,[]));changed()}))
   handle('documents:prepare-import', (directory: boolean,categoryId='',droppedPaths?: string[]) => operation(async () => {
     if (typeof directory !== 'boolean') throw new Error('导入方式无效')
     const provided=optStringArray(droppedPaths,'droppedPaths',{max:500})
@@ -235,18 +249,22 @@ export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null, ipc:
     const value = await docs().relocate(id,result.filePaths[0]); changed(); return value
   }))
   // content captures its metadata before awaiting file reads and never writes the DB.
-  handle('documents:content', (id, encoding?: string) => docs().content(reqId(id), optString(encoding,'encoding',{max:64})))
-  handle('documents:text:index', (id: string, encoding?: string) => docs().textIndex(reqId(id), optString(encoding,'encoding',{max:64})))
-  handle('documents:text:search', (id:string,query:string,page?:number,start?:number,encoding?:string)=>docs().searchText(reqId(id),reqString(query,'query',{max:1000}),optNumber(page,'page',{min:1,integer:true}),optNumber(start,'start',{min:0,integer:true}),optString(encoding,'encoding',{max:64})))
-  handle('documents:text:slice', (id: string, byteOffset: number, byteLength: number, encoding?: string) => docs().textSlice(reqId(id), reqNumber(byteOffset,'byteOffset',{min:0,integer:true}), reqNumber(byteLength,'byteLength',{min:1,max:16*1024*1024,integer:true}), optString(encoding,'encoding',{max:64})))
-  handle('documents:pdf:range', (id: string, offset: number, length: number) => docs().pdfRange(reqId(id), reqNumber(offset,'offset',{min:0,integer:true}), reqNumber(length,'length',{min:1,max:16*1024*1024,integer:true})))
-  handle('documents:open', async id => { const item=docs().require(reqId(id)); await docs().inspect(item.path,true); const error=await shell.openPath(item.path); if(error)throw new Error(error) })
-  handle('documents:reveal', async id => { const item=docs().require(reqId(id)); await docs().inspect(item.path,true); shell.showItemInFolder(item.path) })
-  write('documents:position', (id,loc,count) => docs().savePosition(reqId(id),reqRecord(loc,'loc') as any,optNumber(count,'count',{min:0,integer:true})??0))
-  handle('documents:annotations', id=>docs().annotations(reqId(id))); write('documents:annotate',(id,input)=>docs().annotate(reqId(id),reqRecord(input,'input') as any))
-  write('documents:remove-annotation',(id,annotation)=>docs().removeAnnotation(reqId(id),reqId(annotation,'annotation')))
-  handle('documents:export',(id,ids,obsidian)=>{const safeId=reqId(id),safeIds=optStringArray(ids,'ids',{max:5000})??[];return operation(()=>exportFile(docs().require(safeId).name+'-摘录',docs().export(safeId,safeIds),optBool(obsidian,'obsidian')??false))})
-  handle('documents:markdown',(id,ids)=>docs().export(reqId(id),optStringArray(ids,'ids',{max:5000})??[]))
+  handle('documents:content', (id, encoding?: string) => { const safeId = reqId(id); requireVisibleDoc(safeId); return docs().content(safeId, optString(encoding,'encoding',{max:64})) })
+  handle('documents:text:index', (id: string, encoding?: string) => { const safeId = reqId(id); requireVisibleDoc(safeId); return docs().textIndex(safeId, optString(encoding,'encoding',{max:64})) })
+  handle('documents:text:search', (id:string,query:string,page?:number,start?:number,encoding?:string)=>{ const safeId = reqId(id); requireVisibleDoc(safeId); return docs().searchText(safeId,reqString(query,'query',{max:1000}),optNumber(page,'page',{min:1,integer:true}),optNumber(start,'start',{min:0,integer:true}),optString(encoding,'encoding',{max:64})) })
+  handle('documents:text:slice', (id: string, byteOffset: number, byteLength: number, encoding?: string) => { const safeId = reqId(id); requireVisibleDoc(safeId); return docs().textSlice(safeId, reqNumber(byteOffset,'byteOffset',{min:0,integer:true}), reqNumber(byteLength,'byteLength',{min:1,max:16*1024*1024,integer:true}), optString(encoding,'encoding',{max:64})) })
+  handle('documents:pdf:range', (id: string, offset: number, length: number) => { const safeId = reqId(id); requireVisibleDoc(safeId); return docs().pdfRange(safeId, reqNumber(offset,'offset',{min:0,integer:true}), reqNumber(length,'length',{min:1,max:16*1024*1024,integer:true})) })
+  handle('documents:open', async id => { const safeId = reqId(id); requireVisibleDoc(safeId); const item=docs().require(safeId); await docs().inspect(item.path,true); const error=await shell.openPath(item.path); if(error)throw new Error(error) })
+  handle('documents:reveal', async id => { const safeId = reqId(id); requireVisibleDoc(safeId); const item=docs().require(safeId); await docs().inspect(item.path,true); shell.showItemInFolder(item.path) })
+  lightWrite('documents:position', (id,loc,count) => { const safeId = reqId(id); requireVisibleDoc(safeId); return docs().savePosition(safeId,reqRecord(loc,'loc') as any,optNumber(count,'count',{min:0,integer:true})??0) })
+  handle('documents:annotations', id=>{ const safeId = reqId(id); requireVisibleDoc(safeId); return docs().annotations(safeId) })
+  handle('documents:all-annotations', query=>docs().allAnnotations(optString(query,'query',{max:500})??''))
+  lightWrite('documents:annotate',(id,input)=>{ const safeId = reqId(id); requireVisibleDoc(safeId); return docs().annotate(safeId,reqRecord(input,'input') as any) })
+  lightWrite('documents:remove-annotation',(id,annotation)=>{ const safeId = reqId(id); requireVisibleDoc(safeId); return docs().removeAnnotation(safeId,reqId(annotation,'annotation')) })
+  handle('documents:export',(id,ids,obsidian)=>{const safeId=reqId(id),safeIds=optStringArray(ids,'ids',{max:5000})??[];requireVisibleDoc(safeId);return operation(()=>exportFile(docs().require(safeId).name+'-摘录',docs().export(safeId,safeIds),optBool(obsidian,'obsidian')??false))})
+  handle('documents:markdown',(id,ids)=>{const safeId = reqId(id); requireVisibleDoc(safeId); return docs().export(safeId,optStringArray(ids,'ids',{max:5000})??[])})
+  handle('documents:export-all-annotations',(ids,obsidian)=>{const safeIds=optStringArray(ids,'ids',{max:5000})??[];return operation(()=>exportFile(tr('文库摘录汇总'),docs().exportMultiple(safeIds),optBool(obsidian,'obsidian')??false))})
+  handle('documents:markdown-all-annotations',ids=>docs().exportMultiple(optStringArray(ids,'ids',{max:5000})??[]))
   handle('documents:organize:pick-directory', async () => {
     const win = getWindow()
     if (!win) return null

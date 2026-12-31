@@ -87,6 +87,7 @@ try {
   checks.push('all-three-native-web-profiles-retain-cookies-and-local-storage')
   await page.screenshot({ path: path.join(output, packaged ? 'packaged-storage.png' : 'native-storage.png') })
 
+  await page.getByRole('tab', { name: '备份、快照与重置', exact: true }).click()
   await page.getByRole('button', { name: '压缩旧升级快照', exact: true }).click()
   await expect(page.locator('.library-safety [role=status]')).toContainText('全部恢复点保留')
   const info = await page.evaluate(() => window.baoyi.data.snapshotInfo())

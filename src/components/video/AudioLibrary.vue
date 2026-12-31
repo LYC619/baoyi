@@ -6,7 +6,8 @@ import { ArrowUpRight, Check, ChevronDown, ChevronUp, ListPlus, Loader2, Music2,
 import { useAudioStore } from '@/stores/audio'
 import { useToast } from '@/composables/useToast'
 import { audioTracks, type AudioTrack } from '@/utils/audio'
-import { formatPosition, posterUrl } from '@/utils'
+import { errorMessage, formatPosition, posterUrl } from '@/utils'
+import CardContextMenu, { type ContextMenuItem } from '@/components/ui/CardContextMenu.vue'
 import type { VideoItem } from '@/types'
 
 const props = withDefaults(
@@ -14,16 +15,20 @@ const props = withDefaults(
     items: VideoItem[]
     view: 'cards' | 'list'
     selecting?: boolean
+    selectedTrackIds?: string[]
     selectedIds?: string[]
   }>(),
   {
     selecting: false,
-    selectedIds: () => []
+    selectedIds: () => [],selectedTrackIds:()=>[]
   }
 )
 const emit = defineEmits<{
   open: [item: VideoItem, episode?: string]
   select: [id: string, event?: MouseEvent]
+  trackSelect:[track:AudioTrack,event?:MouseEvent]
+  tracks:[tracks:AudioTrack[]]
+  visibleWorks: [ids: string[]]
 }>()
 
 const audio = useAudioStore()
@@ -95,6 +100,8 @@ const filteredItems = computed(() => {
 
 const filteredIds = computed(() => new Set(filteredItems.value.map(item => item.id)))
 const filteredTracks = computed(() => tracks.value.filter(t => filteredIds.value.has(t.resource.id)))
+watch(filteredTracks, rows => emit('tracks', rows), { immediate: true })
+watch(filteredIds, ids => emit('visibleWorks', [...ids]), { immediate: true })
 
 watch(filteredItems, rows => {
   if (expandedId.value && !rows.some(r => r.id === expandedId.value)) expandedId.value = ''
@@ -137,6 +144,65 @@ function playAllVisible() {
 
 function toggleExpand(id: string) {
   expandedId.value = expandedId.value === id ? '' : id
+}
+
+const audioCtx = ref<InstanceType<typeof CardContextMenu> | null>(null)
+const audioCtxLabel = ref('')
+const audioCtxItems = ref<ContextMenuItem[]>([])
+
+async function revealAudio(resourceId: string) {
+  try {
+    const ok = await window.baoyi.video.revealInFolder(resourceId)
+    if (!ok) useToast().error(tr('找不到本地文件'))
+  } catch (cause) {
+    useToast().error(errorMessage(cause))
+  }
+}
+
+async function systemPlayAudio(resourceId: string, episodeId?: string) {
+  try {
+    const r = episodeId
+      ? await window.baoyi.video.playEpisode(episodeId)
+      : await window.baoyi.video.play(resourceId)
+    if (!r.ok) useToast().error(r.message || tr('打不开这个文件'))
+  } catch (cause) {
+    useToast().error(errorMessage(cause))
+  }
+}
+
+function openAudioCardContext(item: VideoItem, event: MouseEvent) {
+  if (props.selecting) return
+  const playable = ownTracks(item).some((t) => t.available !== false)
+  audioCtxLabel.value = title(item)
+  audioCtxItems.value = [
+    { id: 'play', label: tr('播放'), disabled: !playable, onSelect: () => playAlbum(item) },
+    { id: 'enqueue', label: tr('加入播放清单'), disabled: !playable, onSelect: () => enqueueItem(item) },
+    { id: 'system', label: tr('系统播放器'), disabled: !playable, onSelect: () => void systemPlayAudio(item.id) },
+    { id: 'detail', label: tr('查看详情与歌词'), separatorBefore: true, onSelect: () => emit('open', item) },
+    { id: 'reveal', label: tr('打开所在文件夹'), onSelect: () => void revealAudio(item.id) }
+  ]
+  audioCtx.value?.openAt(event)
+}
+
+function openTrackRowContext(track: AudioTrack, event: MouseEvent) {
+  if (props.selecting) return
+  audioCtxLabel.value = track.title
+  audioCtxItems.value = [
+    { id: 'play', label: tr('播放'), disabled: track.available === false, onSelect: () => play(track) },
+    {
+      id: 'enqueue',
+      label: tr('加入播放清单'),
+      disabled: track.available === false,
+      onSelect: () => {
+        const added = audio.enqueue([track])
+        if (added > 0) success(tr('已加入播放清单（{p0} 首）', { p0: added }))
+      }
+    },
+    { id: 'system', label: tr('系统播放器'), disabled: track.available === false, onSelect: () => void systemPlayAudio(track.resource.id, track.episode) },
+    { id: 'detail', label: tr('查看详情与歌词'), separatorBefore: true, onSelect: () => emit('open', track.resource, track.episode) },
+    { id: 'reveal', label: tr('打开所在文件夹'), onSelect: () => void revealAudio(track.resource.id) }
+  ]
+  audioCtx.value?.openAt(event)
 }
 </script>
 
@@ -207,6 +273,7 @@ function toggleExpand(id: string) {
             v-for="(track, idx) in ownTracks(expandedItem)"
             :key="track.id"
             :class="{ current: audio.current?.id === track.id }"
+            @contextmenu.prevent="openTrackRowContext(track, $event)"
           >
             <button
               type="button"
@@ -243,6 +310,7 @@ function toggleExpand(id: string) {
             selected: selecting && selectedIds.includes(item.id),
             expanded: expandedId === item.id
           }"
+          @contextmenu="openAudioCardContext(item, $event)"
         >
           <div class="audio-card-art">
             <button
@@ -323,9 +391,10 @@ function toggleExpand(id: string) {
         class="audio-row"
         :class="{
           current: audio.current?.id === track.id,
-          selected: selecting && selectedIds.includes(track.resource.id)
+          selected: selecting && selectedTrackIds.includes(track.id)
         }"
-        @click="selecting ? emit('select', track.resource.id, $event) : undefined"
+        @click="selecting ? emit('trackSelect', track, $event) : undefined"
+        @contextmenu="openTrackRowContext(track, $event)"
       >
         <button
           v-if="!selecting"
@@ -337,13 +406,13 @@ function toggleExpand(id: string) {
           <Play v-else-if="audio.current?.id === track.id" :size="15" />
           <span v-else>{{ i + 1 }}</span>
         </button>
-        <span v-else class="audio-row-check" :class="{ checked: selectedIds.includes(track.resource.id) }">
-          <Check v-if="selectedIds.includes(track.resource.id)" :size="13" />
+        <span v-else class="audio-row-check" :class="{ checked: selectedTrackIds.includes(track.id) }">
+          <Check v-if="selectedTrackIds.includes(track.id)" :size="13" />
         </span>
-        <button class="audio-name" @click.stop="selecting ? emit('select', track.resource.id, $event) : emit('open', track.resource, track.episode)">
+        <button class="audio-name" @click.stop="selecting ? emit('trackSelect', track, $event) : emit('open', track.resource, track.episode)">
           {{ track.title }}<small v-if="track.available === false">{{ $t("文件缺失") }}</small>
         </button>
-        <button class="audio-album" @click.stop="selecting ? emit('select', track.resource.id, $event) : emit('open', track.resource)">
+        <button class="audio-album" @click.stop="selecting ? emit('trackSelect', track, $event) : emit('open', track.resource)">
           {{ title(track.resource) }}
         </button>
         <span>{{ formatPosition(track.duration) || '—' }}</span>
@@ -367,6 +436,7 @@ function toggleExpand(id: string) {
         </div>
       </div>
     </div>
+    <CardContextMenu ref="audioCtx" :label="audioCtxLabel || $t('音频操作')" :items="audioCtxItems" />
   </section>
 </template>
 
@@ -407,7 +477,7 @@ function toggleExpand(id: string) {
 }
 .audio-kind-pills button.active {
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-weight: 500;
 }
 .audio-disc {
@@ -418,7 +488,7 @@ function toggleExpand(id: string) {
   place-items: center;
   border: 10px double var(--divider);
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink);
   flex-shrink: 0;
 }
 .audio-eyebrow {
@@ -483,7 +553,7 @@ function toggleExpand(id: string) {
 }
 .audio-drawer-tracks li.current {
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .audio-drawer-play {
   flex: 1;
@@ -538,7 +608,7 @@ function toggleExpand(id: string) {
 }
 .audio-card.selected .audio-card-art,
 .audio-card.expanded .audio-card-art {
-  border-color: var(--accent);
+  border-color: var(--accent-ink);
 }
 .audio-card-open {
   width: 100%;
@@ -561,7 +631,7 @@ function toggleExpand(id: string) {
   justify-content: center;
   gap: 14px;
   height: 100%;
-  color: var(--accent);
+  color: var(--accent-ink);
   background: radial-gradient(
     circle at 50% 44%,
     transparent 27%,
@@ -591,7 +661,7 @@ function toggleExpand(id: string) {
 }
 .audio-card-check.checked {
   background: var(--accent);
-  border-color: var(--accent);
+  border-color: var(--accent-ink);
 }
 .audio-card-enqueue {
   position: absolute;
@@ -620,7 +690,7 @@ function toggleExpand(id: string) {
   width: 40px;
   height: 40px;
   background: var(--bg-card);
-  color: var(--accent);
+  color: var(--accent-ink);
   display: grid;
   place-items: center;
   box-shadow: 0 3px 12px #0002;
@@ -665,11 +735,11 @@ function toggleExpand(id: string) {
   font-size: 11px;
 }
 .audio-card-tracks-btn:hover {
-  border-color: var(--accent);
-  color: var(--accent);
+  border-color: var(--accent-ink);
+  color: var(--accent-ink);
 }
 .audio-card.current .audio-card-title {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .audio-table {
   border-top: 1px solid var(--divider);
@@ -685,7 +755,7 @@ function toggleExpand(id: string) {
 }
 .audio-row.current {
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .audio-row.selected {
   background: var(--active-surface);
@@ -701,7 +771,7 @@ function toggleExpand(id: string) {
 }
 .audio-row-check.checked {
   background: var(--accent);
-  border-color: var(--accent);
+  border-color: var(--accent-ink);
 }
 .audio-row > button {
   text-align: left;

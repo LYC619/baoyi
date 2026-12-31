@@ -100,14 +100,14 @@ await test('视频本体搬不过去（文件缺失 / 目录本身装不下）�
 })
 
 await test('日志随目录改名对齐：「配置搬了、视频留在原地」的作品再统一移动一次，视频会顺着原日志收进新目录', async f => {
-  const libraryRoot = path.join(f.root, 'lib'); fs.mkdirSync(path.join(libraryRoot, '3D'), { recursive: true })
+  const libraryRoot = path.join(f.root, 'lib'); fs.mkdirSync(path.join(libraryRoot, '里番', '3D'), { recursive: true })
   const id = f.loose(LONG_TITLE, '154773', '0913/154773/' + LONG_STEM + '_720P.mp4')
   const source = videosOf(f, id)[0].path
   f.file('0913/154773/.nomedia', '')
   updateVideo(f.db, id, { collection_name: '3D' })
   // 1. 复现第三轮留下的状态：目录名截到 90 字、视频「路径过长」没搬成、.nomedia 搬成了、作品绑到长目录、日志停在部分完成。
   //    现在的代码会把文件名截短，所以先把视频挪开让它失败，再把日志改写成当时那种记录（目标是长文件名 + unsafe-path 冲突）
-  const longDir = path.join(libraryRoot, '3D', safeWorkFolderName(LONG_TITLE))
+  const longDir = path.join(libraryRoot, '里番', '3D', safeWorkFolderName(LONG_TITLE))
   fs.renameSync(source, source + '.away')
   const first = await applyVideoOrganize(f.db, { preview: previewVideoOrganize(f.db, { resourceIds: [id], survivorId: id, targetDirectory: longDir, root: libraryRoot, transfer: 'move' }), mode: 'physical' })
   fs.renameSync(source + '.away', source)
@@ -124,7 +124,7 @@ await test('日志随目录改名对齐：「配置搬了、视频留在原地�
   assert.equal(getVideoWorkLibrary(f.db, id).directory?.path, longDir)
   assert.ok(fs.existsSync(source), '视频还在原地')
   // 2. 用户改短名字后统一移动（第三轮的整目录改名）：目录搬走了，日志还指着已经不存在的长目录
-  const shortDir = path.join(libraryRoot, '3D', SHORT_TITLE)
+  const shortDir = path.join(libraryRoot, '里番', '3D', SHORT_TITLE)
   fs.renameSync(longDir, shortDir)
   rebaseMovedVideoDirectory(f.db, id, longDir, shortDir, libraryRoot)
   persistVideoWorkBundle(f.db, id, shortDir)
@@ -158,8 +158,8 @@ await test('日志随目录改名对齐：「配置搬了、视频留在原地�
 
 await test('绑定了目录但视频在外面：已就位的把视频收进来，要改名的改完名再收', async f => {
   const libraryRoot = path.join(f.root, 'lib'); fs.mkdirSync(libraryRoot)
-  // 已就位：目录在 lib/催眠/女友催眠，视频却在 loose/ 里
-  const placedDir = path.join(libraryRoot, '催眠', '女友催眠'); fs.mkdirSync(placedDir, { recursive: true })
+  // 已就位：目录在 lib/里番/催眠/女友催眠，视频却在 loose/ 里
+  const placedDir = path.join(libraryRoot, '里番', '催眠', '女友催眠'); fs.mkdirSync(placedDir, { recursive: true })
   const placed = registerVideoContent(f.db, { title: '女友催眠', directory: placedDir, root: libraryRoot, items: [{ title: '女友催眠', number: 1, order: 1, sources: [f.source('801')], files: [{ path: f.file('loose/女友催眠 1.mp4') }] }] }).resourceId
   updateVideo(f.db, placed, { collection_name: '催眠' })
   // 要改名：目录在 old/呼吸，视频在 loose2/ 里，分组「纯Z爱」
@@ -169,7 +169,7 @@ await test('绑定了目录但视频在外面：已就位的把视频收进来�
   const preview = previewVideoLayout(f.db, [placed, renamed], libraryRoot)
   const by = (id: string) => preview.entries.find(entry => entry.resourceId === id)!
   assert.equal(by(placed).action, 'move-files', by(placed).reason); assert.match(by(placed).reason, /1 个视频在作品目录外/); assert.equal(by(placed).to, placedDir)
-  assert.equal(by(renamed).action, 'move-directory', by(renamed).reason); assert.match(by(renamed).reason, /1 个视频在作品目录外/); assert.equal(by(renamed).to, path.join(libraryRoot, '纯Z爱', '呼吸'))
+  assert.equal(by(renamed).action, 'move-directory', by(renamed).reason); assert.match(by(renamed).reason, /1 个视频在作品目录外/); assert.equal(by(renamed).to, path.join(libraryRoot, '里番', '纯Z爱', '呼吸'))
   const result = await applyVideoLayout(f.db, [placed, renamed], libraryRoot, f.records)
   assert.deepEqual(result.outcomes.map(o => o.ok), [true, true], JSON.stringify(result.outcomes))
   assert.match(result.outcomes[1].message, /已移动整个作品目录.*搬进新目录/)

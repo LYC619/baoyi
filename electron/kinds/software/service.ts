@@ -7,9 +7,12 @@ import { getDb } from '../../services/storage/database'
  */
 
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import path from 'node:path'
 import type { SoftwareItem } from '../../../src/types'
-import { getSoftware, listSoftware, updateSoftware } from './db.ts'
+import { getSoftware, listSoftware, listSoftwareActivityTargets, updateSoftware, updateSoftwareExternalActivity } from './db.ts'
+import { readExternalActiveAtAsync } from '../../services/storage/activity.ts'
+import { collectWindowsActivitySignals, computeExternalActivityUpdates } from './external-activity.ts'
 import { iconsDir } from '../../services/storage/database'
 import { extractIcon } from '../../services/media/iconExtractor'
 import { ICON_EXTS, iconFileName, iconSiblings, isIconExt, isManualIcon } from './icons.ts'
@@ -224,4 +227,86 @@ export function appendSoftwareLauncher(id: string, targetPath: string): Software
   const updated = updateSoftware(db, id, { launchers })
   if (!updated) throw new Error('添加启动项失败')
   return updated
+}
+
+/**
+ * 异步分批检查所有未归档软件的默认启动路径是否仍可访问。
+ * 使用 fs.promises.access（跟随 junction/symlink 检查真实目标是否存在），不阻塞主进程事件循环。
+ */
+export async function checkSoftwareAvailability(): Promise<string[]> {
+  const targets = listSoftwareActivityTargets(getDb())
+  const missing: string[] = []
+  const BATCH = 32
+  for (let i = 0; i < targets.length; i += BATCH) {
+    const batch = targets.slice(i, i + BATCH)
+    const results = await Promise.all(
+      batch.map(async (item) => {
+        if (!item.exe_path || !path.isAbsolute(item.exe_path)) return true
+        try {
+          await fsp.access(item.exe_path)
+          return false
+        } catch {
+          return true
+        }
+      })
+    )
+    for (let j = 0; j < batch.length; j++) {
+      if (results[j]) missing.push(batch[j].id)
+    }
+  }
+  return missing
+}
+
+const ACTIVITY_REFRESH_COOLDOWN_MS = 90_000
+let lastActivityRefreshAt = 0
+let activityRefreshInflight: Promise<{ updated: number; checked: number }> | null = null
+
+/**
+ * 异步刷新外部启动/活跃时间：
+ * 结合 Windows UserAssist 注册表、当前运行中的进程、以及软件目录配置文件 mtime。
+ * 自动调用默认带 90 秒冷却；手动刷新传 force=true 立即执行。
+ */
+export async function refreshSoftwareExternalActivity(
+  force = false
+): Promise<{ updated: number; checked: number }> {
+  const now = Date.now()
+  if (!force && now - lastActivityRefreshAt < ACTIVITY_REFRESH_COOLDOWN_MS) {
+    return { updated: 0, checked: 0 }
+  }
+  if (activityRefreshInflight) return activityRefreshInflight
+
+  activityRefreshInflight = (async () => {
+    try {
+      const db = getDb()
+      const targets = listSoftwareActivityTargets(db)
+      if (targets.length === 0) {
+        lastActivityRefreshAt = Date.now()
+        return { updated: 0, checked: 0 }
+      }
+      const signals = await collectWindowsActivitySignals(Date.now())
+      const configMtimes = new Map<string, number>()
+      const BATCH = 24
+      for (let i = 0; i < targets.length; i += BATCH) {
+        const batch = targets.slice(i, i + BATCH)
+        const mtimes = await Promise.all(
+          batch.map((item) => (item.exe_path ? readExternalActiveAtAsync(item.exe_path) : Promise.resolve(0)))
+        )
+        for (let j = 0; j < batch.length; j++) {
+          if (mtimes[j] > 0) configMtimes.set(batch[j].id, mtimes[j])
+        }
+      }
+      const updates = computeExternalActivityUpdates(
+        targets,
+        { ...signals, configMtimes },
+        Date.now()
+      )
+      const updated = updateSoftwareExternalActivity(db, updates)
+      lastActivityRefreshAt = Date.now()
+      return { updated, checked: targets.length }
+    } finally {
+      activityRefreshInflight = null
+    }
+  })()
+
+  return activityRefreshInflight
 }

@@ -95,18 +95,18 @@ try {
   await expect(modal).toHaveCount(0)
   checks.push('group-centered-modal-open-and-esc-dismiss')
 
-  // 验证顶栏「分组」切换与「新建分组」弹窗
-  await page.locator('.shelf-mode-pills').getByRole('button', { name: /^分组/ }).click()
+  // 验证侧栏「分组视图」切换与「新建分组」弹窗
+  await page.getByRole('button', { name: '分组视图', exact: true }).click()
   await expect(page.locator('.document-group-card')).toHaveCount(2)
-  await page.locator('.shelf-mode-pills').getByRole('button', { name: '全部', exact: true }).click()
+  await page.getByRole('button', { name: '分组视图', exact: true }).click()
   checks.push('shelf-mode-group-pill-switch')
 
   const paperCard = page.locator('.document-row--grid').filter({ hasText: '分类边界论文' })
   await paperCard.click({ button: 'right' })
-  const contextMenu = page.locator('.doc-context-menu')
-  await expect(contextMenu.getByRole('button', { name: groupName, exact: true })).toHaveCount(0)
-  await expect(contextMenu.getByRole('button', { name: '归档专组', exact: true })).toHaveCount(0)
-  await contextMenu.getByRole('button', { name: '通用阅读组', exact: true }).click()
+  const contextMenu = page.locator('.ctx-popover:popover-open .ctx-menu')
+  await expect(contextMenu.getByRole('menuitemcheckbox', { name: `归入：${groupName}`, exact: true })).toHaveCount(0)
+  await expect(contextMenu.getByRole('menuitemcheckbox', { name: '归入：归档专组', exact: true })).toHaveCount(0)
+  await contextMenu.getByRole('menuitemcheckbox', { name: '归入：通用阅读组', exact: true }).click()
   await expect(paperCard).toHaveCount(0)
   checks.push('context-menu-filters-category-and-keeps-unscoped-group')
 
@@ -148,7 +148,7 @@ try {
   checks.push('failed-add-retains-selection-and-retry-saves-membership')
 
   await page.getByRole('button', { name: '批量管理', exact: true }).click()
-  await page.getByRole('button', { name: '退出批量', exact: true }).click()
+  await page.getByRole('button', { name: '完成', exact: true }).click()
   await expect(page.getByRole('button', { name: '批量管理', exact: true })).toBeVisible()
   checks.push('bulk-toggle-label')
   await page.getByRole('button', { name: '当前', exact: true }).click()
@@ -156,9 +156,10 @@ try {
   await search.fill('跨分栏搜索验收')
   await expect(page.locator('.document-row--grid').filter({ hasText: '跨分栏搜索验收' })).toBeVisible()
   await page.locator('.document-row--grid').filter({ hasText: '跨分栏搜索验收' }).click({ button: 'right' })
-  await expect(contextMenu.getByRole('button', { name: '归档专组', exact: true })).toBeVisible()
-  await expect(contextMenu.getByRole('button', { name: '通用阅读组', exact: true })).toHaveCount(0)
-  await expect(contextMenu.getByRole('button', { name: groupName, exact: true })).toHaveCount(0)
+  await expect(contextMenu.getByRole('menuitemcheckbox', { name: /归入：归档专组/ })).toBeVisible()
+  await expect(contextMenu.getByRole('menuitemcheckbox', { name: /归入：通用阅读组/ })).toHaveCount(0)
+  await expect(contextMenu.getByRole('menuitemcheckbox', { name: new RegExp(`归入：${groupName}`) })).toHaveCount(0)
+  await page.keyboard.press('Escape')
   await search.fill('')
   await search.click()
   checks.push('cross-module-search-shows-grouped-archive-document')

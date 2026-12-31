@@ -1,7 +1,7 @@
 import { tr } from '../services/system/language.ts'
-import { app, dialog, nativeImage, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { dialog, nativeImage, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import path from 'node:path'
-import { coversDir, getDb } from '../services/storage/database.ts'
+import { coversDir, getDb, vaultDir } from '../services/storage/database.ts'
 import { getGame } from '../kinds/game/db.ts'
 import { previewGameProjects, importGameProjects, checkGameProjects } from '../kinds/game/project-catalog.ts'
 import { gameLinkStates, readGameLink } from '../kinds/game/link-reader.ts'
@@ -13,7 +13,7 @@ import { optRecord, reqId, reqString, reqStringArray } from './validate.ts'
 
 export function registerGameProjectIpc(getWindow: () => BrowserWindow | null, ipcMain: Pick<Electron.IpcMain, 'handle'>): void {
   let preview: { value: GameProjectPreview; at: number } | null = null
-  const artworkContext = () => ({coversDir: coversDir(), recoveryDir: path.join(app.getPath('userData'), 'project-artwork-recovery'), validate: validateCoverFile})
+  const artworkContext = () => ({coversDir: coversDir(), recoveryDir: path.join(vaultDir(), 'project-artwork-recovery'), validate: validateCoverFile})
   const assertMain = (event: IpcMainInvokeEvent) => {
     const win = getWindow()
     if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) throw new Error('只允许主窗口操作游戏项目')

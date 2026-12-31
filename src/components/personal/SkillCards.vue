@@ -544,7 +544,7 @@ defineExpose({ openCreate });
   margin-top: 12px;
 }
 .skill-value strong {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .skill-draft,
 .skill-detail {

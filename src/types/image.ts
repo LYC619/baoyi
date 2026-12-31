@@ -71,9 +71,26 @@ export interface ImageDownloadJob {
   retryNotBefore?: number;
   repairPages?: Record<string, string[]>;
 }
+export interface ImageRemovalPreviewItem {
+  id: string
+  name: string
+  path: string
+  pageCount: number
+  isArchive: boolean
+  canDeleteFiles: boolean
+  blockedReason: string
+}
+export interface ImageRemovalPreview {
+  token: string
+  items: ImageRemovalPreviewItem[]
+  canDeleteAnyFiles: boolean
+}
+
 export interface ImageApi {
   tagCounts(): Promise<Array<{ name: string; count: number }>>;
-  renameTag(from: string, to: string | null): Promise<number>;
+  renameTag(from: string, to: string | null, type?: ImageType): Promise<number>;
+  removeTagsBatch(names: string[], type?: ImageType): Promise<{ removedTags: number; affectedWorks: number }>;
+  pickRoot(type: ImageType | 'all'): Promise<string | null>;
   list(query?: ImageQuery): Promise<ImageItem[]>; get(id: string): Promise<ImageItem | null>;
   pages(id: string, chapterId?: string): Promise<ImagePage[]>;
   pageInfo(pageId: string): Promise<ImagePageInfo>; audit(id: string): Promise<ImageAudit>;
@@ -82,6 +99,10 @@ export interface ImageApi {
   downloadUpdates(id: string, chapters: string[]): Promise<ImageDownloadJob>;
   saveChapter(id: string, chapterId: string, title: string, move: number): Promise<void>;
   update(id: string, patch: ImagePatch): Promise<ImageItem>; remove(id: string, deleteFiles?:boolean): Promise<boolean | void>;
+  removePreview(ids: string[]): Promise<ImageRemovalPreview>;
+  removeBatch(token: string, deleteFiles?: boolean): Promise<{ removed: number; trashed: number; warnings: string[] }>;
+  revealPage(pageId: string): Promise<boolean>;
+  pagePath(pageId: string): Promise<string>;
   collections():Promise<ImageCollection[]>; saveCollection(name:string,members:string[],id?:string):Promise<ImageCollection>; removeCollection(id:string):Promise<void>;
   move(ids:string[],byCategory?:boolean,chooseTarget?:boolean):Promise<ImageMoveResult|null>;
   gallery(ids:string[],offset:number,limit:number,sort?:string):Promise<{ pages: Array<ImagePage & { name:string; folder:string }>; total:number }>;

@@ -1,3 +1,4 @@
+import { tr } from '@/i18n'
 import { nextTick, shallowRef } from 'vue'
 import type { ImageItem, ImagePage } from '@/types/image'
 import { latestOnly, STALE } from '@/composables/latestOnly'
@@ -45,7 +46,10 @@ export function useImageReader() {
       try {
         const result = await task
         if (result === STALE || !result || session.value !== cur) return false
-        if (!result.nextPages.length) return false
+        if (!result.nextPages.length) {
+          useToast().error(tr('相邻册暂无可读页面'))
+          return false
+        }
         const targetStart = delta < 0 ? result.nextPages.at(-1)!.id : result.nextPages[0].id
         session.value = { item: result.fresh, pages: result.nextPages, startId: targetStart, siblings: cur.siblings, openSeq: ++openSeq }
         return true

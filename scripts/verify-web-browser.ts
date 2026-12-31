@@ -69,4 +69,47 @@ try {
     sources.remove(saved.id)
   })
 } finally { db.close() }
-console.log(`Web browser URL and sources: ${passed} passed`)
+
+const snifferMod = await import('../electron/services/network/web-media-sniffer.ts')
+test('media sniffer detects m3u8, mpd and direct mp4 while filtering ts segments and tiny ads', () => {
+  assert.equal(snifferMod.classifySniffedStream('https://cdn.example.org/hls/index.m3u8?token=abc'), 'hls')
+  assert.equal(snifferMod.classifySniffedStream('https://cdn.example.org/stream/manifest.mpd'), 'dash')
+  assert.equal(snifferMod.classifySniffedStream('https://cdn.example.org/v/movie.mp4', 'video/mp4', 5 * 1024 * 1024), 'mp4')
+  assert.equal(snifferMod.classifySniffedStream('https://cdn.example.org/hls/seg001.ts', 'video/mp2t', 2 * 1024 * 1024), null)
+  assert.equal(snifferMod.classifySniffedStream('https://cdn.example.org/ad.mp4', 'video/mp4', 80 * 1024), null)
+  assert.equal(snifferMod.classifySniffedStream('blob:https://example.org/123'), null)
+  assert.equal(snifferMod.classifySniffedStream('https://cdn.example.org/dynamic/stream', 'application/vnd.apple.mpegurl'), 'hls')
+})
+
+test('media sniffer captures sanitized headers, deduplicates URLs and builds page sample snapshot', () => {
+  const sniffer = snifferMod.createWebMediaSniffer()
+  sniffer.setPageContext({ pageUrl: 'https://video.example.org/watch/42', pageTitle: '示例影片', coverUrl: 'https://video.example.org/cover.jpg' })
+  sniffer.recordRequestHeaders('https://cdn.example.org/play/master.m3u8', {
+    Referer: 'https://video.example.org/watch/42',
+    Cookie: 'sid=test123',
+    'X-Secret-Ignored': 'nope'
+  })
+  sniffer.recordResponseHeaders('https://cdn.example.org/play/master.m3u8', {
+    'content-type': ['application/vnd.apple.mpegurl']
+  })
+  sniffer.recordResponseHeaders('https://video.example.org/api/episodes.json', {
+    'content-type': 'application/json'
+  })
+  const list = sniffer.list()
+  assert.equal(list.length, 1)
+  assert.equal(list[0].streamType, 'hls')
+  assert.equal(list[0].headers.Referer, 'https://video.example.org/watch/42')
+  assert.equal(list[0].headers.Cookie, undefined, 'Cookie must be redacted from renderer list')
+  assert.equal(sniffer.getStreamHeaders(list[0].id).Cookie, 'sid=test123', 'main-process lookup keeps Cookie')
+  assert.equal(list[0].headers['X-Secret-Ignored'], undefined)
+  assert.equal(list[0].coverUrl, 'https://video.example.org/cover.jpg')
+  const sample = sniffer.snapshot('<html><body>ok</body></html>')
+  assert.ok(sample && sample.streams.length === 1)
+  assert.equal(sample.streams[0].headers.Cookie, undefined, 'Cookie must be redacted from page sample snapshot')
+  assert.deepEqual(sample.jsonEndpoints, ['https://video.example.org/api/episodes.json'])
+  sniffer.clear()
+  assert.equal(sniffer.list().length, 0)
+  assert.deepEqual(sniffer.getStreamHeaders('https://cdn.example.org/play/master.m3u8'), {}, 'clear() must purge pendingHeaders too')
+})
+
+console.log(`Web browser URL, sources and media sniffer: ${passed} passed`)

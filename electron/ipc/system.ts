@@ -1,5 +1,5 @@
 import { tr, setNativeLanguage } from '../services/system/language.ts'
-import { app, clipboard, dialog, shell, type BrowserWindow } from 'electron'
+import { app, clipboard, dialog, nativeTheme, shell, type BrowserWindow } from 'electron'
 import { validateLanguageSetting } from './validate.ts'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -26,12 +26,16 @@ import {
   renameTag,
   upsertCategory
 } from '../services/taxonomy/taxonomy-store.ts'
-import { dataStats, getDb, resetData, resolveSaveBackupRoot } from '../services/storage/database'
+import { dataStats, getDb, resetData, resolveSaveBackupRoot, vaultDir } from '../services/storage/database'
 import { getSettings, patchSettings } from '../services/storage/settings-store.ts'
+import { buildPrivacyPolicy, getPrivacyPolicy, isAdultVideoSourcesHidden, isOnlineComicsHidden } from '../services/privacy/policy.ts'
 import { clearTaskRecords, listTaskRecords, saveTaskRecord } from '../services/storage/task-records.ts'
 import { isPortable } from '../services/storage/portable'
 import { clearTmdbCache, testTmdb } from '../kinds/video/tmdb'
 import { clearSearchCache, testSearch } from '../services/network/searchService'
+import { clearImageThumbnailCache } from '../kinds/image/protocol.ts'
+import { validateDownloadRoot } from '../kinds/image/download-target.ts'
+import { validateGameOrganizeRoot } from '../kinds/game/organize.ts'
 import {
   getHanimeNetworkStatus,
   getHanimeSession,
@@ -73,7 +77,7 @@ export function registerSystemIpc(
   const hanimeBrowser = createHanimeBrowser({
     getSession: getHanimeSession,
     getMainWindow: getWindow,
-    isHidden: () => getSettings(getDb()).hide_hentai === true
+    isHidden: () => isAdultVideoSourcesHidden(getPrivacyPolicy(getDb()))
   })
 
   ipcMain.handle('hanime-browser:open', async (_event, url?: string) => {
@@ -160,13 +164,17 @@ export function registerSystemIpc(
   ipcMain.handle('categories:list', (_e, kind?: string) =>
     listCategories(getDb(), optString(kind, 'kind', { max: 64 }))
   )
-  ipcMain.handle('categories:upsert', (_e, category: Category, kind?: string) =>
-    upsertCategory(
+  ipcMain.handle('categories:upsert', (_e, category: Category, kind?: string) => {
+    const raw = reqRecord(category, 'category') as unknown as Category
+    if ('show_in_all' in raw && raw.show_in_all !== undefined) {
+      raw.show_in_all = optBool(raw.show_in_all, 'category.show_in_all')
+    }
+    return upsertCategory(
       getDb(),
-      reqRecord(category, 'category') as unknown as Category,
+      raw,
       optString(kind, 'kind', { max: 64 })
     )
-  )
+  })
   ipcMain.handle('categories:remove', (_e, id: string) => removeCategory(getDb(), reqId(id)))
   ipcMain.handle('categories:move', (_e, id: string, delta: number) =>
     moveCategory(getDb(), reqId(id), reqNumber(delta, 'delta', { min: -1000, max: 1000, integer: true }))
@@ -207,17 +215,50 @@ export function registerSystemIpc(
     }
     if ('builtin_cloudflare_ips' in patch) patch.builtin_cloudflare_ips = optStringArray(patch.builtin_cloudflare_ips, 'builtin_cloudflare_ips', { max: 32, itemMax: 64 })
     if ('jm_api_hosts' in patch) patch.jm_api_hosts = optStringArray(patch.jm_api_hosts, 'jm_api_hosts', { max: 32, itemMax: 128 })
-    const previousPrivacy = getSettings(getDb()).hide_hentai
+    for (const [key, label] of [
+      ['image_library_root', '图库总根目录'],
+      ['image_photo_root', '照片库根目录'],
+      ['image_misc_root', '杂图库根目录'],
+      ['image_comic_root', '漫画库根目录']
+    ] as const) {
+      if (key in patch && patch[key] !== undefined) {
+        const raw = reqString(patch[key], key, { allowEmpty: true, max: 4096 })
+        const trimmed = raw.trim()
+        patch[key] = trimmed ? await validateDownloadRoot(trimmed, [app.getPath('userData'), vaultDir()], label, true) : ''
+      }
+    }
+    if ('game_organize_root' in patch && patch.game_organize_root !== undefined) {
+      const raw = reqString(patch.game_organize_root, 'game_organize_root', { allowEmpty: true, max: 4096 })
+      const trimmed = raw.trim()
+      const exeDir = (() => { try { return path.dirname(app.getPath('exe')) } catch { return '' } })()
+      patch.game_organize_root = trimmed
+        ? await validateGameOrganizeRoot(trimmed, [app.getPath('userData'), vaultDir(), app.getAppPath(), exeDir].filter(Boolean))
+        : ''
+    }
+    const prev = getSettings(getDb())
+    const previousPolicy = buildPrivacyPolicy(prev.hide_hentai === true, prev.privacy_rules)
     const next = patchSettings(getDb(), patch)
+    const nextPolicy = buildPrivacyPolicy(next.hide_hentai === true, next.privacy_rules)
+    if ('theme' in patch) {
+      const bg = next.theme === 'light' ? '#fbfbfd' : next.theme === 'ink-light' ? '#f4f0e6' : next.theme === 'ink-dark' ? '#15181a' : '#15151c'
+      if (nativeTheme) nativeTheme.themeSource = (next.theme === 'light' || next.theme === 'ink-light') ? 'light' : 'dark'
+      const win = getWindow()
+      if (win && !win.isDestroyed?.()) win.setBackgroundColor?.(bg)
+    }
     if ('search' in patch) clearSearchCache()
     if ('tmdb' in patch) clearTmdbCache()
     if ('language' in patch) setNativeLanguage(next.language, app.getPreferredSystemLanguages())
-    if (previousPrivacy !== next.hide_hentai) {
+    if (previousPolicy.fingerprint !== nextPolicy.fingerprint) {
       deps.refreshLanPrivacy()
-      await Promise.all([closeVideoPreview(), closeArchiveAssistant(), stopComicIngest()])
-      if (!next.hide_hentai) reopenComicIngest()
+      await Promise.all([
+        closeVideoPreview(false, 'privacy'),
+        closeArchiveAssistant(),
+        stopComicIngest(),
+        ...(isOnlineComicsHidden(nextPolicy) ? [Promise.resolve(imageSource.stop())] : [])
+      ])
+      if (!isOnlineComicsHidden(nextPolicy)) reopenComicIngest()
     }
-    if (next.hide_hentai) hanimeBrowser.close()
+    if (isAdultVideoSourcesHidden(nextPolicy)) hanimeBrowser.close()
     if ('proxy' in patch) {
       const applied = await reapplyProxy(next.proxy)
       if (!applied.ok) throw new Error(applied.message)
@@ -255,9 +296,12 @@ export function registerSystemIpc(
       url: targetUrl
     }
   })
-  ipcMain.handle('settings:hanime-verify', async (_e, url?: string) =>
-    openHanimeVerification(optString(url, 'url', { max: 2048, trim: true }) || 'https://hanime1.me/')
-  )
+  ipcMain.handle('settings:hanime-verify', async (_e, url?: string) => {
+    if (isAdultVideoSourcesHidden(getPrivacyPolicy(getDb()))) {
+      throw new Error('当前处于隐私保护范围，已禁用此验证窗口')
+    }
+    return openHanimeVerification(optString(url, 'url', { max: 2048, trim: true }) || 'https://hanime1.me/')
+  })
 
   ipcMain.handle('ai:complete', async (_e, ids?: string[]) =>
     completeWithAi(optStringArray(ids, 'ids', { max: 5000 }), (p) => send('ai:progress', p))
@@ -343,22 +387,38 @@ export function registerSystemIpc(
       assertLibraryIdle()
       const all = mode === 'all'
       const profile = app.getPath('userData')
+      const activeVault = vaultDir()
       try {
         await stopServices(closeArchiveAssistant, () => closeVideoPreview(true), stopComicIngest, imageSource.stop)
         assertLibraryIdle()
-        const entries = [
+        const cacheEntries = [
           'cache/comic-covers',
           'cache/document-covers',
+          'cache/image-thumbs',
           'cache/novel-index',
           'comic-logs',
-          ...(all
-            ? ['archive-assistant', 'comic-preferences.json', 'comic-download-targets.json', 'comic-authorizations']
-            : [])
+          ...(all ? ['comic-authorizations'] : [])
         ]
-        for (const entry of entries) await removeProfileEntry(profile, entry)
+        await clearImageThumbnailCache()
+        for (const entry of cacheEntries) await removeProfileEntry(profile, entry)
+        await removeProfileEntry(activeVault, 'library-layout/game-organize-history.json')
+        if (activeVault.toLowerCase() !== profile.toLowerCase()) {
+          await removeProfileEntry(profile, 'library-layout/game-organize-history.json')
+        }
+        if (all) {
+          for (const entry of ['archive-assistant', 'comic-preferences.json', 'comic-download-targets.json', 'music-downloads.json']) {
+            await removeProfileEntry(activeVault, entry)
+            if (activeVault.toLowerCase() !== profile.toLowerCase()) await removeProfileEntry(profile, entry)
+          }
+        }
         const summary = resetData(all ? 'all' : 'library')
         const settings = getSettings(getDb())
         setNativeLanguage(settings.language, app.getPreferredSystemLanguages())
+        if (nativeTheme) nativeTheme.themeSource = (settings.theme === 'light' || settings.theme === 'ink-light') ? 'light' : 'dark'
+        const win = getWindow()
+        if (win && !win.isDestroyed?.()) {
+          win.setBackgroundColor?.(settings.theme === 'light' ? '#fbfbfd' : settings.theme === 'ink-light' ? '#f4f0e6' : settings.theme === 'ink-dark' ? '#15181a' : '#15151c')
+        }
         resetVideoHistory()
         clearSearchCache()
         clearTmdbCache()

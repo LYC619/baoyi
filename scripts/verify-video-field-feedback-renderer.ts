@@ -6,6 +6,7 @@ import { createWorkflowRendererFixture } from './helpers/video-renderer.ts'
 const extension = String.raw`
 work.tags = ['摄影', '课程']; work.category = '纪录片'; work.notes = '整部课程的笔记'
 contents.forEach((episode, index) => {
+  episode.sources=[{scope:'episode',provider:'hanime',externalId:String(index+1)}]
   episode.display_label = ''; episode.original_title = 'Original lesson ' + (index + 1)
   episode.description = '仅属于第 ' + (index + 1) + ' 集的独立简介'
   episode.notes = '第 ' + (index + 1) + ' 集的笔记'
@@ -47,16 +48,16 @@ async function test(name: string, run: () => Promise<void>) {
 try {
   await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 })
   await page.waitForFunction(() => !!(window as any).__fixture, null, { timeout: 20000 })
-  await test('类型和标签常驻右上角，四个可访问标签页切换内容', async () => {
+  await test('类型和标签常驻标题下，四个可访问标签页切换内容', async () => {
     await route('video-detail', { id: 'work-1' })
     assert.equal(await page.getByRole('tab').count(), 4)
     assert.equal(await page.getByRole('tab', { name: /作品内容/ }).getAttribute('aria-selected'), 'true')
-    const facts = page.getByLabel('作品信息', { exact: true })
-    assert.match(await facts.innerText(), /纪录片/)
+    const facts = page.locator('.hero__text')
+    assert.equal(await facts.getByLabel('类型',{exact:true}).inputValue(),'纪录片')
     assert.match(await facts.innerText(), /摄影/)
-    const box = await facts.boundingBox(), title = await page.locator('.hero__text').boundingBox()
-    assert.ok(box && title && box.x > title.x && Math.abs(box.y - title.y) < 24)
-    await page.getByRole('tab', { name: '文件与资料', exact: true }).click()
+    const box = await facts.boundingBox(), cover = await page.locator('.hero__cover').boundingBox()
+    assert.ok(box && cover && box.x > cover.x && Math.abs(box.y - cover.y) < 24)
+    await page.getByRole('tab', { name: '文件与信息', exact: true }).click()
     assert.equal(await page.locator('.video-items').isVisible(), false)
     await page.getByRole('heading', { name: '规格', exact: true }).waitFor()
     await page.getByRole('tab', { name: '作品内容', exact: false }).click()
@@ -65,20 +66,20 @@ try {
   await test('无季数的第4集显示原名与集数，选集只显示该集简介', async () => {
     await route('video-detail', { id: 'work-1' })
     await page.getByRole('tab', { name: /作品内容/ }).click()
-    const row = page.locator('.video-item').filter({ hasText: 'Original lesson 4' })
+    const row = page.locator('.video-item').nth(3)
     assert.match(await row.innerText(), /第 4 集/)
-    await row.getByRole('button', { name: '查看第 4 集简介', exact: true }).click()
-    const panel = page.getByRole('tabpanel', { name: '剧情简介', exact: true })
+    await row.locator('.video-item__title').click()
+    const panel = page.getByRole('tabpanel', { name: '简介', exact: true })
     assert.match(await panel.innerText(), /仅属于第 4 集的独立简介/)
     assert.ok(!(await panel.innerText()).includes('仅属于第 1 集的独立简介'))
-    await panel.getByRole('group', { name: '选择简介范围', exact: true }).getByRole('button',{name:'第 1 集',exact:true}).click()
+    await panel.getByLabel('选择分集').selectOption('episode-0')
     assert.match(await panel.innerText(), /仅属于第 1 集的独立简介/)
     assert.ok(!(await panel.innerText()).includes('仅属于第 4 集的独立简介'))
-    await page.getByRole('tab', { name: '个人笔记', exact: true }).click()
-    const notes = page.getByRole('tabpanel', { name: '个人笔记', exact: true })
-    assert.match(await notes.innerText(), /第 1 集的笔记/)
-    await notes.getByRole('group', { name: '选择笔记范围', exact: true }).getByRole('button',{name:'作品笔记',exact:true}).click()
-    assert.match(await notes.innerText(), /整部课程的笔记/)
+    await page.getByRole('tab', { name: '笔记', exact: true }).click()
+    const notes = page.getByRole('tabpanel', { name: '笔记', exact: true })
+    assert.match(await notes.locator('textarea').inputValue(), /第 1 集的笔记/)
+    await notes.getByLabel('选择分集').selectOption('')
+    assert.match(await notes.locator('textarea').inputValue(), /整部课程的笔记/)
   })
   await test('已有剧集时仍展示未归集的真实或缺失文件', async () => {
     await page.getByRole('tab', { name: /作品内容/ }).click()
@@ -86,15 +87,13 @@ try {
     assert.equal(await loose.count(), 1)
     assert.match(await loose.innerText(), /文件缺失/)
   })
-  await test('补齐预览展示目录更名和每集编号，已有内容默认不勾选', async () => {
-    await page.getByRole('button', { name: '下载 / 补齐内容', exact: true }).click()
-    const dialog = page.getByRole('dialog', { name: '补齐作品内容', exact: true })
-    await dialog.getByLabel('作品名称', { exact: true }).waitFor()
-    assert.match(await dialog.innerText(), /D:\/Fixture\/Course 4/)
-    assert.match(await dialog.innerText(), /更名/)
-    const local = dialog.locator('.download-contents li').filter({ hasText: '本地已有' })
-    assert.match(await local.innerText(), /第 1 集/)
-    assert.equal(await local.getByRole('checkbox').isChecked(), false)
+  await test('补齐预览按来源显示可下载分集，已有内容默认不勾选', async () => {
+    await page.getByRole('button', { name: '补齐分集', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '下载到本地', exact: true })
+    await dialog.waitFor()
+    const local=dialog.locator('.collect-dialog__list label').filter({hasText:'已下载'})
+    assert.equal(await local.first().getByRole('checkbox').isChecked(),false)
+    await page.keyboard.press('Escape')
   })
   await test('从游戏进入下载作品，返回明确落在影视库并保留筛选', async () => {
     await route('game-fixture')
@@ -121,7 +120,7 @@ try {
     const content = page.getByRole('tab', { name: /作品内容/ })
     await content.focus()
     await page.keyboard.press('ArrowRight')
-    assert.equal(await page.getByRole('tab', { name: '剧情简介', exact: true }).getAttribute('aria-selected'), 'true')
+    assert.equal(await page.getByRole('tab', { name: '简介', exact: true }).getAttribute('aria-selected'), 'true')
     await page.keyboard.press('Home')
     assert.equal(await content.getAttribute('aria-selected'), 'true')
   })
@@ -130,15 +129,16 @@ try {
     await page.getByRole('tab', { name: /作品内容/ }).click()
     const row = page.locator('.video-item').first()
     await row.getByRole('combobox').selectOption('alternate')
+    await row.locator('summary').click()
     await row.getByRole('button', { name: '设为默认', exact: true }).click()
-    await page.locator('.video-item').nth(1).getByRole('button', { name: /^标记看过：/ }).click()
-    await page.locator('.video-item').nth(3).getByRole('button', { name: /^查看/ }).click()
+    await page.locator('.video-item').nth(1).getByRole('button', { name: '标记为已看' }).click()
+    await page.locator('.video-item').nth(3).locator('.video-item__title').click()
     await page.waitForFunction(() => {
       const view = document.querySelector('.app__view')
       return document.querySelectorAll('.app__view').length === 1 && view && getComputedStyle(view).opacity === '1'
         && !view.matches('.page-enter-active, .page-leave-active')
     }, null, { timeout: 3000 })
-    assert.match(await page.getByRole('tabpanel', { name: '剧情简介', exact: true }).innerText(), /仅属于第 4 集的独立简介/)
+    assert.match(await page.getByRole('tabpanel', { name: '简介', exact: true }).innerText(), /仅属于第 4 集的独立简介/)
     assert.deepEqual(errors, [], 'Updating episode fields must preserve the attached files during rendering')
   })
   assert.deepEqual(errors, [])

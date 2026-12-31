@@ -1,7 +1,8 @@
 import {app,type BrowserWindow,type IpcMain} from 'electron'
 import path from 'node:path'
-import { getDb } from '../services/storage/database.ts'
+import { getDb, vaultDir } from '../services/storage/database.ts'
 import { getSettings } from '../services/storage/settings-store.ts'
+import { getPrivacyPolicy } from '../services/privacy/policy.ts'
 import { updateSoftware } from '../kinds/software/db.ts'
 import {updateGameItem} from '../kinds/game/service.ts'
 import {updateVideoItem} from '../kinds/video/service.ts'
@@ -25,20 +26,20 @@ export const archiveAssistantBusy=()=>!!activeAssistant?.running||!!insightServi
 export function closeArchiveAssistant(){const previous=activeAssistant,background=insightAssistant,service=insightService;activeAssistant=undefined;insightAssistant=undefined;insightService=undefined;closing=Promise.all([closing,previous?.dispose(),background?.dispose(),service?.close()]).then(()=>{});return closing}
 
 export function registerArchiveIpc(getWindow:()=>BrowserWindow|null,ipc:Pick<IpcMain,'handle'>){
-  let instanceDb:ReturnType<typeof getDb>|undefined,privacy:boolean|undefined
+  let instanceDb:ReturnType<typeof getDb>|undefined,privacyStamp:string|undefined
   const changed=()=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('workspace:changed')}
   async function assistant():Promise<ArchiveAssistant>{
     await closing
     if(libraryRestoreInProgress())throw new Error('资料库正在恢复，请等待重启')
-    const db=getDb(),hidden=getSettings(getDb()).hide_hentai
-    if(activeAssistant&&(db!==instanceDb||privacy!==hidden)){await closeArchiveAssistant();return assistant()}
+    const db=getDb(),policy=getPrivacyPolicy(db),stamp=policy.fingerprint,hidden=policy.enabled
+    if(activeAssistant&&(db!==instanceDb||privacyStamp!==stamp)){await closeArchiveAssistant();return assistant()}
     if(!activeAssistant){
-      instanceDb=db;privacy=hidden
-      const home=path.join(app.getPath('userData'),'archive-assistant',hidden?'public':'all')
+      instanceDb=db;privacyStamp=stamp
+      const home=path.join(vaultDir(),'archive-assistant',stamp==='all'?'all':'public-'+stamp)
       const instance:ArchiveAssistant=new ArchiveAssistant({db,home,assets:path.join(app.getAppPath(),'dist/pdfjs'),
         runtime:app.isPackaged?path.join(process.resourcesPath,'hermes-runtime'):path.join(app.getAppPath(),'output/hermes-runtime'),
         bridge:app.isPackaged?path.join(process.resourcesPath,'hermes/bridge.py'):path.join(app.getAppPath(),'resources/hermes/bridge.py'),
-        hideHentai:()=>hidden,current:()=>activeAssistant===instance&&db===getDb()&&hidden===getSettings(getDb()).hide_hentai,
+        hideHentai:()=>hidden,current:()=>activeAssistant===instance&&db===getDb()&&stamp===getPrivacyPolicy(getDb()).fingerprint,
         config:id=>{const settings=getSettings(getDb());if(!id)return settings.ai;const profile=settings.ai_profiles.find(x=>x.id===id);if(!profile)throw new Error('模型配置已不存在，请重新选择');return profile},
         searchConfig:()=>getSettings(getDb()).search,
         operation:action=>{assertLibraryIdle(true);return workspaceOperation(action)},
@@ -59,16 +60,16 @@ export function registerArchiveIpc(getWindow:()=>BrowserWindow|null,ipc:Pick<Ipc
   const insightChanged=()=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('archive:insights-changed');if(!insightService?.busy)changed()}
   const insights=()=>{
     if(!insightService){
-      const db=getDb(),hidden=getSettings(getDb()).hide_hentai,home=path.join(app.getPath('userData'),'archive-assistant',hidden?'public':'all')
+      const db=getDb(),policy=getPrivacyPolicy(db),stamp=policy.fingerprint,hidden=policy.enabled,home=path.join(vaultDir(),'archive-assistant',stamp==='all'?'all':'public-'+stamp)
       const background:ArchiveAssistant=new ArchiveAssistant({db,home,assets:path.join(app.getAppPath(),'dist/pdfjs'),recoverRuns:false,
         runtime:app.isPackaged?path.join(process.resourcesPath,'hermes-runtime'):path.join(app.getAppPath(),'output/hermes-runtime'),
         bridge:app.isPackaged?path.join(process.resourcesPath,'hermes/bridge.py'):path.join(app.getAppPath(),'resources/hermes/bridge.py'),
-        hideHentai:()=>hidden,current:()=>insightAssistant===background&&db===getDb()&&hidden===getSettings(getDb()).hide_hentai,
+        hideHentai:()=>hidden,current:()=>insightAssistant===background&&db===getDb()&&stamp===getPrivacyPolicy(getDb()).fingerprint,
         config:()=>new ModulePreferences(db,() => getSettings(getDb())).config('document'),operation:action=>workspaceOperation(action),
         updateResource:()=>{throw new Error('精读工作流不允许直接修改资料')},changed,event:()=>{}})
       insightAssistant=background
-      insightService=new DocumentInsightService({db,assets:path.join(app.getAppPath(),'dist/pdfjs'),scope:hidden?'public':'all',
-        current:()=>insightAssistant===background&&db===getDb()&&hidden===getSettings(getDb()).hide_hentai&&!libraryRestoreInProgress(),
+      insightService=new DocumentInsightService({db,assets:path.join(app.getAppPath(),'dist/pdfjs'),scope:stamp==='all'?'all':'public-'+stamp,
+        current:()=>insightAssistant===background&&db===getDb()&&stamp===getPrivacyPolicy(getDb()).fingerprint&&!libraryRestoreInProgress(),
         config:()=>new ModulePreferences(db,() => getSettings(getDb())).config('document'),run:input=>background.runWorkflow(input),budget:(config,text)=>background.runtime.request('insight_budget',{config,text}),changed:insightChanged})
     }
     return insightService

@@ -9,7 +9,7 @@ import { str } from '../../services/agent/values.ts'
  *
  * 不 import `services/database.ts`：那条链路依赖 electron 和 better-sqlite3，
  * 一旦引进来整套识别就只能在应用跑起来之后才验证得了。落库走 `ctx.db`
- * 这个最小 SQL 句柄 —— 和 game/tools.ts 同一个理由。
+ * 这个最小 SQL 运行信息 —— 和 game/tools.ts 同一个理由。
  *
  * ## 这里没有 list_directory 和 read_text_file
  *
@@ -59,7 +59,7 @@ import type { SourceEpisodeDetails } from './episode-details.ts'
 /** 一次识别最多搜几次 TMDB。上限在 prompt 里也写了一遍，这里是执行它的那一半 */
 const MAX_TMDB_SEARCHES = 4
 /**
- * 一次刮削最多取几季的集表。
+ * 一次补全资料最多取几季的集表。
  *
  * 一部 10 季的美剧全取是 10 次 API 往返，而用户手上通常只有一两季。
  * 所以只取「用户手上有的那些季」，见 `fetchEpisodes`。这个上限是兜底，
@@ -87,7 +87,7 @@ const MAX_WEB_SEARCHES = 3
 export interface VideoToolContext {
   /** 本次负责的条目，事实已经凑齐 */
   facts: VideoFacts
-  /** 落库句柄 */
+  /** 落库运行信息 */
   db: SqlDb
   /** Existing mixed-series owner, supplied only by the local scan planner. */
   splitFromId?: string
@@ -128,7 +128,7 @@ function int(raw: unknown): number {
  * 参数表里 `tmdb_id` 声明的是 number，所以守规矩的模型交上来的是 JSON 数字
  * `438631`；但也有模型交 `"438631"`，甚至 `"tmdb:438631"`。
  * 用 `str()` 读会把前者变成空串 —— **越守规矩的模型越拿不到 id**，
- * 而表现是「刮削静默失效」：不报错、不落 id、日志里什么都看不出来。
+ * 而表现是「补全资料静默失效」：不报错、不落 id、日志里什么都看不出来。
  */
 function idOf(raw: unknown): string {
   if (typeof raw === 'number') return Number.isFinite(raw) && raw > 0 ? String(Math.round(raw)) : ''
@@ -225,7 +225,7 @@ async function doSearch(
       `TMDB 上没搜到「${query}」${year > 0 ? `（${year}）` : ''}。\n` +
       '换个写法再试：去掉副标题、换英文原名、或者去掉年份放宽一点。' +
       '剧集要用剧名搜，不要带季号。\n' +
-      '**都搜不到就不填 tmdb_id 直接注册** —— 条目照样能用，用户之后可以自己刮削。'
+      '**都搜不到就不填 tmdb_id 直接注册** —— 条目照样能用，用户之后可以自己补全资料。'
     )
   }
 
@@ -537,7 +537,7 @@ async function register(
     }
   }
 
-  /* -------- 拼 payload：本地事实是底，刮削结果补空 -------- */
+  /* -------- 拼 payload：本地事实是底，补全资料结果补空 -------- */
   // 技术字段一律用本地读到的，**不接受模型填**（参数表里也没有它们）：
   // 那些是确定值，让模型经手只会引入错误
   const payload: VideoPayload = {
@@ -560,7 +560,7 @@ async function register(
     file_size: f.parts.reduce((a, p) => a + p.file_size, 0) ||
       f.episodes.reduce((a, e) => a + e.file_size, 0),
 
-    // 年份：刮削结果压过本地 —— TMDB 的上映年是权威的，
+    // 年份：补全资料结果压过本地 —— TMDB 的上映年是权威的，
     // 而文件名里的年份可能是发布年
     year: detail?.year || f.year || (hanimeSource?.releaseDate ? new Date(hanimeSource.releaseDate).getUTCFullYear() : 0),
     end_year: detail?.end_year ?? 0,
@@ -586,7 +586,7 @@ async function register(
     original_description: hanimeSource?.introduction ?? '',
     hanime_tags: hanimeSource?.tags ?? [],
     // 相对路径，不是本地文件。注册完成后服务层会立即尝试下载；这两个值在
-    // 这次刮削的详情响应里白拿，失败时也能留给详情页稍后重试。
+    // 这次补全资料的详情响应里白拿，失败时也能留给详情页稍后重试。
     //
     // 里番走 hanime 的封面（一个完整的 https 地址，见 posters.ts 的
     // isRemotePoster），优先保留搜索页上的正式封面，缺失才用详情缩略图兜底。
@@ -622,7 +622,7 @@ async function register(
   const lines = [
     `${outcome.created ? '已注册' : '已更新'}${f.video_type === 'series' ? '剧集' : '电影'}「${nameZh}」`,
     `分类：${payload.category}　标签：${payload.tags.join('、') || '（无）'}`,
-    payload.tmdb_id ? `TMDB id：${payload.tmdb_id}` : 'TMDB id：未填（用户之后可以自己刮削）'
+    payload.tmdb_id ? `TMDB id：${payload.tmdb_id}` : 'TMDB id：未填（用户之后可以自己补全资料）'
   ]
   if (douban) {
     lines.push(
@@ -1010,7 +1010,7 @@ export function buildVideoTools(
           },
           category: {
             type: 'string',
-            description: `按地区和形态分类，只能从以下选择：${categoryNames.join('、')}`,
+            description: `按作品形态和类型说明单选，地区和题材请用标签。可选类型：${categoryNames.join('、')}`,
             enum: categoryNames
           },
           tags: {

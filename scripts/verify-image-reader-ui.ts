@@ -189,7 +189,7 @@ try {
   assert.equal(await page.locator('.reader-tools').evaluate((el: HTMLElement) => el.scrollWidth > el.clientWidth), false)
   const overlap = await page.evaluate(() => { const a = document.querySelector('.reader-viewport')!.getBoundingClientRect(), b = document.querySelector('.reader-panel')!.getBoundingClientRect(); return a.right > b.left + 1 }); assert.equal(overlap, false)
   await page.getByLabel('关闭阅读器', { exact: true }).click()
-  assert.equal(await page.getByLabel('已读', { exact: true }).isChecked(), true)
+  assert.equal(await page.getByRole('button', { name: '已读', exact: true }).getAttribute('aria-pressed'), 'true')
   const state = await page.evaluate(async (id: string) => window.baoyi.image.readerPreferences(id), ids[0]); assert.equal(state.customized, true); assert.equal(state.preferences.mode, 'single')
   const other = await page.evaluate(async (id: string) => window.baoyi.image.readerPreferences(id), ids[1]); assert.equal(other.customized, false); assert.equal(other.preferences.mode, 'scroll')
   await page.getByRole('button', { name: '继续阅读', exact: true }).click(); await page.getByLabel('阅读设置', { exact: true }).click()

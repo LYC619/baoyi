@@ -7,6 +7,7 @@ import { initSchema } from '../electron/services/storage/schema.ts'
 import { KINDS } from '../electron/kinds/index.ts'
 import { registerVideoContent, registerVideoBundle } from '../electron/kinds/video/registration.ts'
 import { writeBundleFiles } from '../electron/kinds/video/bundle.ts'
+import { formatVideoNfo, parseNfo, readDirectoryNfo, writeVideoNfo } from '../electron/kinds/video/nfo.ts'
 import { getVideo, listEpisodes, updateEpisode } from '../electron/kinds/video/db.ts'
 import { listVideoAssets } from '../electron/kinds/video/library.ts'
 
@@ -42,20 +43,37 @@ try {
     assert.throws(() => registerVideoContent(db, { directory: f.dir, title: 'Rollback', items: [{ title: 'Bad source', order: 1, files: [{ path: f.file }], sources: [{ ...source('bad'), scope: 'invalid' as any }] }] }))
     assert.equal((db.prepare('SELECT COUNT(*) AS n FROM resource').get() as { n: number }).n, before)
   })
-  test('incremental bundles retain UUID, all versions, full description and managed revisions', () => {
+  test('incremental bundles retain UUID, all versions, clean root layout (Plan A) and .nfo interop', () => {
     const f = fixture('incremental')
-    const a = writeBundleFiles({ directory: f.dir, title: 'Course', description: 'Description', files: [{ path: f.file, title: 'First', order: 1, sourceId: '1', quality: '1080p' }] })
+    const posterSrc = path.join(root, 'source-poster.png')
+    fs.writeFileSync(posterSrc, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+    const a = writeBundleFiles({ directory: f.dir, title: 'Course', description: 'Description', poster: { path: posterSrc }, files: [{ path: f.file, title: 'First', order: 1, sourceId: '1', quality: '1080p' }] })
     const second = path.join(f.dir, 'alternate.mp4'); fs.writeFileSync(second, 'alternate-video')
     const b = writeBundleFiles({ directory: f.dir, title: 'Course', files: [{ path: second, title: 'First', order: 1, sourceId: '1', quality: '1080p' }] })
     assert.equal(b.bundle.bundle_id, a.bundle.bundle_id)
     assert.equal(b.bundle.revision, a.bundle.revision + 1)
     assert.equal(b.bundle.items.length, 1)
     assert.equal(b.bundle.items[0].files.length, 2, 'same quality does not imply same file')
-    assert.match(fs.readFileSync(path.join(f.dir, '简介.md'), 'utf8'), /Description/)
+    assert.equal(b.bundle.work.poster, 'poster.png', 'main poster lives directly at work root')
+    assert.ok(fs.existsSync(path.join(f.dir, 'poster.png')))
+    assert.ok(fs.existsSync(path.join(f.dir, '.baoyi', 'baoyi.json.bak')), 'backup moves into hidden .baoyi/')
+    assert.equal(fs.existsSync(path.join(f.dir, 'baoyi.json.bak')), false, 'root must not clutter with baoyi.json.bak')
+    assert.equal(fs.existsSync(path.join(f.dir, '简介.md')), false, 'root must not clutter with 简介.md')
+    assert.equal(fs.existsSync(path.join(f.dir, 'one.baoyi.json')), false, 'root must not clutter with per-episode sidecars')
+    // Existing user-written files stay untouched
     fs.writeFileSync(path.join(f.dir, '简介.md'), 'User written notes')
-    const c = writeBundleFiles({ directory: f.dir, title: 'Course', files: [] })
+    writeBundleFiles({ directory: f.dir, title: 'Course', files: [] })
     assert.equal(fs.readFileSync(path.join(f.dir, '简介.md'), 'utf8'), 'User written notes')
-    assert.ok(c.warnings.some(w => /简介|用户/.test(w)))
+    // Standard Kodi/Emby/Jellyfin .nfo round-trip
+    const nfoFile = writeVideoNfo(f.dir, b.bundle)
+    assert.ok(nfoFile && nfoFile.endsWith('movie.nfo'))
+    const parsed = readDirectoryNfo(f.dir)
+    assert.ok(parsed && parsed.title === 'Course' && parsed.plot === 'Description')
+    const formatted = formatVideoNfo({ ...b.bundle, work: { ...b.bundle.work, video_type: 'series', tags: ['教学', '物理'] } })
+    assert.equal(formatted.fileName, 'tvshow.nfo')
+    const reparsed = parseNfo(formatted.content)
+    assert.ok(reparsed && reparsed.kind === 'tvshow')
+    assert.deepEqual([...reparsed.genres, ...reparsed.tags], ['其他', '教学', '物理'])
   })
   test('corrupt and foreign manifests remain intact', () => {
     const f = fixture('corrupt'); const manifest = path.join(f.dir, 'baoyi.json'); fs.writeFileSync(manifest, '{broken')

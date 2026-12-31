@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted } from 'vue'
+import { tr } from '@/i18n/index.ts'
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { RouterView, useRoute, useRouter } from 'vue-router'
 import AudioMiniPlayer from '@/components/video/AudioMiniPlayer.vue'
 import MusicSearchPanel from '@/components/video/MusicSearchPanel.vue'
@@ -13,11 +14,12 @@ import { useComicIngest } from '@/composables/useComicIngest'
 import ProjectLauncher from '@/components/project/ProjectLauncher.vue'
 import VideoPreviewDrawer from '@/components/video/VideoPreviewDrawer.vue'
 import { useVideoPreview } from '@/composables/useVideoPreview'
-import { activeModule, lastNonSettingsPath, moduleTarget } from '@/composables/useModules'
+import { activeModule, lastNonSettingsPath, MODULE_TABS, moduleTarget } from '@/composables/useModules'
 import ReturnToSource from '@/components/workspace/ReturnToSource.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import AppDialogHost from '@/components/ui/AppDialogHost.vue'
 import GlobalSearchDialog from '@/components/ui/GlobalSearchDialog.vue'
+import ShortcutsHelpDialog from '@/components/ui/ShortcutsHelpDialog.vue'
 import { useGlobalSearch } from '@/composables/useGlobalSearch'
 import { drawerWidth, viewportWidth } from '@/composables/useFloatingDock'
 import VideoImportPanel from '@/components/video/VideoImportPanel.vue'
@@ -25,13 +27,19 @@ import AgentOrganizePanel from '@/components/video/AgentOrganizePanel.vue'
 import ImageReader from '@/components/image/ImageReader.vue'
 import { useImageReader } from '@/composables/useImageReader'
 import { useImageStore } from '@/stores/image'
+import { useVideoStore } from '@/stores/video'
+import { useGameStore } from '@/stores/game'
+import { useSoftwareStore } from '@/stores/software'
+import { useDocumentsStore } from '@/stores/documents'
 import { useVideoAgentOrganize } from '@/composables/useVideoAgentOrganize'
 import { useVideoImport } from '@/composables/useVideoImport'
-import { useVideoWorkflow } from '@/composables/useVideoWorkflow'
 import { watch } from 'vue'
 import ArchiveAssistantPanel from '@/components/archive/ArchiveAssistantPanel.vue'
 import { useArchiveAssistant } from '@/composables/useArchiveAssistant'
 import { useToast } from '@/composables/useToast'
+import { useSettingsStore } from '@/stores/settings'
+import { getThemeOption } from '@/utils/themes'
+import { errorMessage } from '@/utils'
 import { BLOCKING_OVERLAY_SELECTOR, hasBlockingOverlay } from '@/utils'
 
 const route = useRoute()
@@ -46,10 +54,15 @@ const comicIngest = useComicIngest()
 const videoPreview = useVideoPreview()
 watch(activeModule, () => videoPreview.close())
 const videoImport = useVideoImport()
-const workflow = useVideoWorkflow()
 const videoAgent = useVideoAgentOrganize()
 const imageReader = useImageReader()
 const images = useImageStore()
+const videoStore = useVideoStore()
+const gameStore = useGameStore()
+const softwareStore = useSoftwareStore()
+const documentsStore = useDocumentsStore()
+const settingsStore = useSettingsStore()
+const shortcutsOpen = ref(false)
 
 const splitRightPx = computed(() =>
   archiveAssistant.open.value && !archiveAssistant.wide.value && viewportWidth.value >= 1080 && drawerWidth.value > 0
@@ -84,6 +97,25 @@ function onGlobalKeydown(e: KeyboardEvent): void {
   if (e.isComposing) return
   const mod = e.ctrlKey || e.metaKey
   const openModal = hasBlockingOverlay()
+
+  if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'l') {
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    void settingsStore.toggleTheme().then(() => {
+      toast.toast(tr('已切换主题：{p0}', { p0: getThemeOption(settingsStore.settings.theme).label }))
+    }).catch((cause) => toast.error(errorMessage(cause)))
+    return
+  }
+
+  if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 'h') {
+    e.preventDefault()
+    e.stopImmediatePropagation()
+    const next = !settingsStore.settings.hide_hentai
+    void settingsStore.patch({ hide_hentai: next }).then(() => {
+      toast.toast(next ? tr('隐私保护已开启') : tr('隐私保护已关闭'))
+    }).catch((cause) => toast.error(errorMessage(cause)))
+    return
+  }
 
   if (mod && e.shiftKey && e.key.toLowerCase() === 'k') {
     if (openModal && !globalSearch.open.value) return
@@ -122,6 +154,23 @@ function onGlobalKeydown(e: KeyboardEvent): void {
       void router.push(lastNonSettingsPath.value || moduleTarget(activeModule.value))
     } else {
       void router.push({ name: 'settings', query: { module: activeModule.value, scope: 'module' } })
+    }
+    return
+  }
+
+  if (mod && !e.shiftKey && !e.altKey && e.key === '/') {
+    e.preventDefault()
+    shortcutsOpen.value = !shortcutsOpen.value
+    return
+  }
+
+  if (mod && !e.shiftKey && !e.altKey && /^[1-5]$/.test(e.key) && route.name !== 'onboarding') {
+    const hidden = new Set<string>(settingsStore.settings.hide_hentai ? (settingsStore.settings.privacy_rules?.hidden_modules ?? []) : [])
+    const visibleTabs = MODULE_TABS.filter((t) => !hidden.has(t.key))
+    const targetTab = visibleTabs[Number(e.key) - 1]
+    if (targetTab) {
+      e.preventDefault()
+      void router.push(moduleTarget(targetTab.key))
     }
     return
   }
@@ -182,15 +231,42 @@ watch(
     if (current && !items.some((item) => item.id === current.item.id)) void imageReader.close()
   }
 )
-watch(workflow.hideHentai, (hidden) => {
-  videoImport.setPrivacy(hidden)
-  if (hidden) {
-    videoAgent.hide()
-    audio.close()
+watch(
+  () => [settingsStore.settings.hide_hentai, JSON.stringify(settingsStore.settings.privacy_rules ?? {})] as const,
+  ([hidden]) => {
+    const rules = settingsStore.settings.privacy_rules
+    const hiddenModules = new Set<string>(hidden ? (rules?.hidden_modules ?? []) : [])
+    const hideVideoAll = hidden && hiddenModules.has('video')
+    const hideVideoCats = new Set(hidden ? (rules?.video_categories ?? ['里番']) : [])
+    const hideVideoCols = new Set(hidden ? (rules?.video_collections ?? []) : [])
+    const hideOnlineComics = hidden && (hiddenModules.has('image') || (rules?.image_types ?? []).includes('comic') || rules?.hide_online_comics !== false)
+
+    videoImport.setPrivacy(hidden)
+    if (hidden) {
+      videoAgent.hide()
+      if (hideOnlineComics && comicIngest.open.value) comicIngest.open.value = false
+      const curAudio = audio.current?.resource
+      if (curAudio && (hideVideoAll || hideVideoCats.has(curAudio.category) || (curAudio.collection_name && hideVideoCols.has(curAudio.collection_name)))) {
+        audio.close()
+      }
+    }
+    archiveAssistant.privacyReset()
+    videoPreview.close()
+    if (route.name !== 'onboarding') {
+      void Promise.all([
+        videoStore.reload().catch(() => {}),
+        images.refresh().catch(() => {}),
+        gameStore.reload().catch(() => {}),
+        softwareStore.reload().catch(() => {}),
+        documentsStore.refresh().catch(() => {})
+      ])
+    }
+    if (hidden && route.name !== 'settings' && route.name !== 'onboarding' && hiddenModules.has(activeModule.value)) {
+      const firstVisible = MODULE_TABS.find((t) => !hiddenModules.has(t.key))
+      if (firstVisible) void router.replace({ name: firstVisible.home })
+    }
   }
-  archiveAssistant.privacyReset()
-  videoPreview.close()
-})
+)
 </script>
 
 <template>
@@ -211,6 +287,7 @@ watch(workflow.hideHentai, (hidden) => {
     <VideoUpdatesPanel />
     <MusicSearchPanel v-if="music.open.value" />
     <GlobalSearchDialog />
+    <ShortcutsHelpDialog :open="shortcutsOpen" @close="shortcutsOpen = false" />
     <AppDialogHost /><ToastHost />
     <SourceDialog v-if="comicIngest.open.value && comicIngest.visible.value" />
     <ProjectLauncher />
@@ -220,9 +297,8 @@ watch(workflow.hideHentai, (hidden) => {
     <AgentOrganizePanel v-if="videoAgent.open.value" />
     <ImageReader
       v-if="imageReader.session.value"
-      :key="imageReader.session.value.item.id + ':' + imageReader.session.value.startId"
       v-bind="imageReader.session.value"
-      @close="imageReader.close"
+      @close="imageReader.close(); void images.refresh()"
     />
   </div>
 </template>
@@ -232,7 +308,7 @@ watch(workflow.hideHentai, (hidden) => {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--bg-main);
+  background: var(--app-bg);
 }
 
 .app__view,

@@ -55,7 +55,7 @@ function harness() {
   const store = { reload: async () => {}, merge: () => {}, load: async () => {}, counts: { all: 0 }, items: [], get currentItems() { return this.items }, selection: {} }
   const load = createRendererLoader({
     vue: { ...Vue, onMounted: () => {}, onBeforeUnmount: (cb: () => void) => unmount.push(cb) },
-    'vue-router': { useRouter: () => ({ push: () => {}, replace: () => {}, currentRoute: Vue.ref({ query: {} }) }) },
+    'vue-router': { useRoute: () => ({ query: {} }), useRouter: () => ({ push: () => {}, replace: () => {}, currentRoute: Vue.ref({ query: {} }) }) },
     '@/composables/useModules': { recallScroll: () => 0, rememberScroll: () => {} },
     '@/composables/useToast': { useToast: () => ({ toast: (m: string) => notices.push(m), error: (m: string) => notices.push(m), success: (m: string) => notices.push(m) }) },
     './useToast.ts': { useToast: () => ({ error: (m: string) => notices.push(m) }) },

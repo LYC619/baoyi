@@ -24,14 +24,14 @@ try{
  assert.equal(path.resolve(await app.evaluate(({app}:any)=>app.getPath('userData'))),profile)
  await page.waitForFunction(()=>!!window.baoyi?.video?.preview);await page.getByRole('button',{name:/^影视\s/}).click()
  for(const [title] of samples.slice(0,4)){
-  const card=page.locator('article.card').filter({hasText:title});await card.getByRole('button',{name:'试看视频',exact:true}).click()
+  const card=page.locator('article.card').filter({hasText:title});await card.hover();await card.getByRole('button',{name:'试看视频',exact:true}).click()
   if(title==='Unsupported FFV1'){await page.locator('.preview-error').waitFor();assert.ok(await page.getByRole('button',{name:'系统播放器',exact:true}).isVisible());playback.push({title,status:'external fallback'})}
   else {await page.waitForFunction(()=>document.querySelector('video')!.readyState>=2);await page.locator('video').evaluate((video:HTMLVideoElement)=>video.play());await page.waitForFunction(()=>document.querySelector('video')!.currentTime>.1);playback.push(await page.locator('video').evaluate((video:HTMLVideoElement)=>({width:video.videoWidth,height:video.videoHeight,currentTime:video.currentTime})));checks.push(title+' 原生播放通过')}
   await page.keyboard.press('Escape');await page.locator('video').waitFor({state:'detached'})
  }
  checks.push('不支持的FFV1显示系统播放器降级入口')
  await page.evaluate(()=>{(window as any).__frames=[];window.baoyi.video.preview.onFrames(value=>(window as any).__frames.push({at:performance.now(),...value}))})
- const long=page.locator('article.card').filter({hasText:'Long GOP'});await long.getByRole('button',{name:'试看视频',exact:true}).click();await page.getByRole('button',{name:'展开代表帧',exact:true}).click()
+ const long=page.locator('article.card').filter({hasText:'Long GOP'});await long.hover();await long.getByRole('button',{name:'试看视频',exact:true}).click();await page.getByRole('button',{name:'展开预览截图',exact:true}).click()
  await page.waitForFunction(()=>(window as any).__frames.some((s:any)=>s.status==='running'&&s.times.length===8&&s.url))
  await page.locator('.frame-contact button').first().waitFor();await page.screenshot({path:path.join(output,'first-eight.png')})
  await page.waitForFunction(()=>(window as any).__frames.some((s:any)=>s.status==='ready'&&s.times.length===24))

@@ -1,15 +1,31 @@
 import { tr } from '../services/system/language.ts'
-import { dialog, shell, type BrowserWindow } from 'electron'
+import { app, dialog, shell, type BrowserWindow } from 'electron'
+import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import path from 'node:path'
 import type { mainWindowIpc } from './main-window.ts'
-import { optEnum, optRecord, optString, optStringArray, reqId, reqRecord, reqString, reqStringArray } from './validate.ts'
+import { gamePatch, gameQuery, optBool, optEnum, optRecord, optString, optStringArray, reqId, reqString, reqStringArray } from './validate.ts'
 import type { GameItem, GameQuery, LinkedFile } from '../../src/types'
+import type { GameOrganizeScope } from '../../src/types/game'
 import type { GameLaunchOptions } from '../../src/types/game-workspace'
 import { relocateGame } from '../kinds/game/files'
-import { getDb } from '../services/storage/database'
-import { assertLibraryIdle } from './library-backup.ts'
+import {
+  applyGameOrganize,
+  applyGameRemovalBatch,
+  previewGameOrganize,
+  previewGameRemoval,
+  readGameOrganizePlans,
+  undoGameOrganize,
+  validateGameOrganizeRoot,
+  withGameFsMutation
+} from '../kinds/game/organize'
+import { IMAGE_TYPE_FOLDER } from '../kinds/image/download-target.ts'
+import { getDb, vaultDir } from '../services/storage/database'
+import { assertResourceVisible, getPrivacyPolicy, isResourceVisible } from '../services/privacy/policy.ts'
+import { getSettings } from '../services/storage/settings-store'
+import { assertLibraryIdle, libraryRestoreInProgress } from './library-backup.ts'
+import { restoreWindowFocus } from '../services/system/window-focus.ts'
 import { COVER_EXTS } from '../kinds/game/links'
 import {
   addGameLinks,
@@ -51,9 +67,14 @@ export function registerGameIpc(
   ipcMain: MainIpc,
   send: (channel: string, payload: unknown) => void
 ): void {
+  const requireVisibleGame = (id: string) => {
+    const db = getDb()
+    assertResourceVisible(db, getPrivacyPolicy(db), id)
+  }
   ipcMain.handle('game:relocate', async (_event, id: string, mode: 'directory' | 'file' = 'directory') => {
     mode = optEnum(mode, ['directory', 'file'] as const, 'mode') ?? 'directory'
     id = reqId(id)
+    requireVisibleGame(id)
     const win = getWindow()
     if (!win || win.isDestroyed()) return null
     const game = getGameItem(id)
@@ -97,13 +118,24 @@ export function registerGameIpc(
   })
 
   ipcMain.handle('game:list', (_e, query: GameQuery = {}) =>
-    listGameItems((optRecord(query, 'query') ?? {}) as GameQuery)
+    listGameItems(gameQuery(query))
   )
-  ipcMain.handle('game:get', (_e, id: string) => getGameItem(reqId(id)))
-  ipcMain.handle('game:update', (_e, id: string, patch: Partial<GameItem>) =>
-    updateGameItem(reqId(id), reqRecord(patch, 'patch') as Partial<GameItem>)
-  )
-  ipcMain.handle('game:remove', (_e, id: string) => removeGame(reqId(id)))
+  ipcMain.handle('game:get', (_e, id: string) => {
+    const safeId = reqId(id)
+    const db = getDb()
+    if (!isResourceVisible(db, getPrivacyPolicy(db), safeId)) return null
+    return getGameItem(safeId)
+  })
+  ipcMain.handle('game:update', (_e, id: string, patch: Partial<GameItem>) => {
+    const safeId = reqId(id)
+    requireVisibleGame(safeId)
+    return updateGameItem(safeId, gamePatch(patch))
+  })
+  ipcMain.handle('game:remove', (_e, id: string) => {
+    const safeId = reqId(id)
+    requireVisibleGame(safeId)
+    return removeGame(safeId)
+  })
   ipcMain.handle('game:counts', () => gameCountsOf())
   ipcMain.handle('game:scan', (_e, dirs: string[]) =>
     scanGames(reqStringArray(dirs, 'dirs', { min: 1, max: 500 }), (p) => send('game:progress', p))
@@ -112,6 +144,7 @@ export function registerGameIpc(
 
   ipcMain.handle('game:reveal', (_e, id: string) => {
     id = reqId(id)
+    requireVisibleGame(id)
     const game = getGameItem(id)
     if (!game?.path || !existsSync(game.path)) {
       throw new Error('未找到游戏启动文件，请先连接所在磁盘或重新定位目录')
@@ -167,9 +200,11 @@ export function registerGameIpc(
   )
   ipcMain.handle('game:check-save-paths', () => checkAllSavePaths())
 
-  ipcMain.handle('game:launch', (_e, id: string, options?: GameLaunchOptions) =>
-    launchGame(reqId(id), optRecord(options, 'options') as any)
-  )
+  ipcMain.handle('game:launch', (_e, id: string, options?: GameLaunchOptions) => {
+    const safeId = reqId(id)
+    requireVisibleGame(safeId)
+    return launchGame(safeId, optRecord(options, 'options') as any)
+  })
   ipcMain.handle('game:running', (_e, id: string) => isGameRunning(reqId(id)))
   onGameSession((id, outcome) => send('game:session', { id, ...outcome }))
 
@@ -254,4 +289,146 @@ export function registerGameIpc(
       send('game:cover-progress', progress)
     )
   )
+
+  const REMOVAL_PREVIEW_TTL_MS = 10 * 60 * 1000
+  const removalPreviews = new Map<string, { at: number; db: ReturnType<typeof getDb>; ids: string[]; targets: Map<string, { path: string; scope: GameOrganizeScope }> }>()
+  const pruneRemovalPreviews = () => {
+    const now = Date.now()
+    for (const [key, item] of removalPreviews) {
+      if (now - item.at > REMOVAL_PREVIEW_TTL_MS) removalPreviews.delete(key)
+    }
+  }
+  const safePath = (name: Parameters<typeof app.getPath>[0]) => { try { return app.getPath(name) } catch { return '' } }
+  const internalProtectedDirs = () =>
+    [app.getPath('userData'), vaultDir(), app.getAppPath(), path.dirname(safePath('exe') || '')].filter(Boolean)
+  const gameProtectedPaths = () => {
+    const db = getDb()
+    const s = getSettings(db)
+    const libraryRoot = (s.image_library_root || '').trim()
+    const docDirRow = db.prepare("SELECT value FROM settings WHERE key = 'document_data_dir'").get() as { value?: string } | undefined
+    let docDataDir = ''
+    if (docDirRow?.value) {
+      try { const parsed = JSON.parse(docDirRow.value); if (typeof parsed === 'string') docDataDir = parsed } catch { /* ignore */ }
+    }
+    return [
+      safePath('home'),
+      safePath('userData'),
+      vaultDir(),
+      safePath('desktop'),
+      safePath('downloads'),
+      safePath('documents'),
+      safePath('pictures'),
+      safePath('videos'),
+      safePath('music'),
+      app.getAppPath(),
+      path.dirname(safePath('exe') || ''),
+      s.organize_root,
+      s.game_organize_root,
+      s.save_backup_root,
+      s.video_organize_root,
+      s.video_download_root,
+      s.music_download_root,
+      libraryRoot,
+      ...(libraryRoot
+        ? [
+            path.join(libraryRoot, IMAGE_TYPE_FOLDER.photo),
+            path.join(libraryRoot, IMAGE_TYPE_FOLDER.misc),
+            path.join(libraryRoot, IMAGE_TYPE_FOLDER.comic)
+          ]
+        : []),
+      s.image_photo_root,
+      s.image_misc_root,
+      s.image_comic_root,
+      docDataDir,
+      ...s.software_scan_dirs,
+      ...s.game_scan_dirs,
+      ...s.video_scan_dirs
+    ].filter((v): v is string => typeof v === 'string' && Boolean(v))
+  }
+  const gameHistoryFile = () => path.join(vaultDir(), 'library-layout', 'game-organize-history.json')
+
+  ipcMain.handle('game:pick-organize-root', async () => {
+    const win = getWindow()
+    if (!win || win.isDestroyed()) return null
+    const current = getSettings(getDb()).game_organize_root || ''
+    const result = await dialog.showOpenDialog(win, {
+      title: tr('选择游戏整理目标根目录'),
+      defaultPath: current || undefined,
+      properties: ['openDirectory', 'createDirectory']
+    })
+    restoreWindowFocus(getWindow())
+    if (result.canceled || !result.filePaths[0]) return null
+    return await validateGameOrganizeRoot(result.filePaths[0], internalProtectedDirs())
+  })
+
+  ipcMain.handle('game:organize-preview', (_e, ids?: string[], rootDir?: string) => {
+    const safeIds = optStringArray(ids, 'ids', { max: 5000 })
+    const rawRoot = optString(rootDir, 'rootDir', { max: 4096, trim: true }) || getSettings(getDb()).game_organize_root || ''
+    return previewGameOrganize(getDb(), rawRoot, {
+      ids: safeIds && safeIds.length ? safeIds : undefined,
+      protectedPaths: gameProtectedPaths(),
+      internalProtectedDirs: internalProtectedDirs(),
+      isRunning: isGameRunning
+    })
+  })
+
+  ipcMain.handle('game:organize-apply', (_e, ids: string[], rootDir?: string) => {
+    if (libraryRestoreInProgress()) throw new Error('资料库正在恢复，请等待重启')
+    const safeIds = reqStringArray(ids, 'ids', { min: 1, max: 5000 })
+    const rawRoot = optString(rootDir, 'rootDir', { max: 4096, trim: true }) || getSettings(getDb()).game_organize_root || ''
+    return withGameFsMutation(() =>
+      applyGameOrganize(getDb(), safeIds, rawRoot, gameHistoryFile(), {
+        protectedPaths: gameProtectedPaths(),
+        internalProtectedDirs: internalProtectedDirs(),
+        isRunning: isGameRunning
+      })
+    )
+  })
+
+  ipcMain.handle('game:organize-plans', () => readGameOrganizePlans(gameHistoryFile()))
+
+  ipcMain.handle('game:organize-undo', (_e, planId: string) => {
+    if (libraryRestoreInProgress()) throw new Error('资料库正在恢复，请等待重启')
+    const safePlanId = reqId(planId, 'planId')
+    return withGameFsMutation(() => undoGameOrganize(getDb(), safePlanId, gameHistoryFile(), isGameRunning))
+  })
+
+  ipcMain.handle('game:remove-preview', async (_e, ids: string[]) => {
+    const safeIds = reqStringArray(ids, 'ids', { min: 1, max: 5000 })
+    pruneRemovalPreviews()
+    const db = getDb()
+    const preview = await previewGameRemoval(db, safeIds, {
+      protectedPaths: gameProtectedPaths(),
+      internalProtectedDirs: internalProtectedDirs(),
+      isRunning: isGameRunning
+    })
+    const token = randomUUID()
+    removalPreviews.set(token, { at: Date.now(), db, ids: preview.items.map((item) => item.id), targets: preview.targets })
+    while (removalPreviews.size > 32) {
+      const oldest = removalPreviews.keys().next().value
+      if (!oldest) break
+      removalPreviews.delete(oldest)
+    }
+    return { token, items: preview.items, canDeleteAnyFiles: preview.canDeleteAnyFiles }
+  })
+
+  ipcMain.handle('game:remove-batch', (_e, token: string, deleteFiles = false) => {
+    if (libraryRestoreInProgress()) throw new Error('资料库正在恢复，请等待重启')
+    const safeToken = reqString(token, 'token', { max: 256 })
+    const safeDeleteFiles = optBool(deleteFiles, 'deleteFiles') ?? false
+    pruneRemovalPreviews()
+    const snapshot = removalPreviews.get(safeToken)
+    if (!snapshot || snapshot.db !== getDb()) throw new Error('删除预览已过期，请关闭弹窗后重新操作')
+    removalPreviews.delete(safeToken)
+    return withGameFsMutation(() =>
+      applyGameRemovalBatch(getDb(), snapshot.ids, safeDeleteFiles, {
+        expectedTargets: safeDeleteFiles ? snapshot.targets : undefined,
+        protectedPaths: gameProtectedPaths(),
+        internalProtectedDirs: internalProtectedDirs(),
+        isRunning: isGameRunning,
+        trash: (target) => shell.trashItem(target),
+        removeRecord: (id) => removeGame(id)
+      })
+    )
+  })
 }

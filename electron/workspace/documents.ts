@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { SqlDb } from '../services/storage/schema.ts'
+import { getPrivacyPolicy, documentPrivacySql } from '../services/privacy/policy.ts'
 import { TextStreamService, type NovelIndexResult } from './text-stream.ts'
 import {
   type DocumentCategory,
@@ -13,6 +14,7 @@ import {
   type DocumentPatch,
   type DocumentScan,
   type DocumentAnnotation,
+  type DocumentAnnotationSummary,
   type AnnotationInput,
   type ReadingLocation,
 } from '../../src/types/workspace.ts'
@@ -84,6 +86,16 @@ export class DocumentLibrary {
     let c = all.find(c => c.id === id)
     if (!c && id === 'other') {
       c = all.find(c => c.id === 'reading_other') || all.find(c => c.id === 'archive_other')
+    } else if (!c && (id === 'reading_other' || id === 'archive_other')) {
+      const targetSub: DocumentSubmodule = id === 'archive_other' ? 'archive' : 'reading'
+      c = all.find(c => c.id === 'other' && c.submodule === targetSub)
+      if (!c) {
+        const fallbackBehavior = targetSub === 'archive' ? 'other' : 'reading'
+        this.db.prepare(
+          'INSERT OR IGNORE INTO document_categories(id,submodule,name,description,behavior,sort_order) VALUES(?,?,?,?,?,?)'
+        ).run(id, targetSub, '其他', '', fallbackBehavior, 99)
+        c = this.categories().find(x => x.id === id)
+      }
     }
     if (!c) throw new Error('资料分类不存在，请重新选择')
     return c
@@ -99,7 +111,7 @@ export class DocumentLibrary {
     if (!['archive', 'reading'].includes(submodule) || !Number.isInteger(order) || !['reading', 'contract', 'certificate', 'other'].includes(input.behavior)) {
       throw new Error('分类参数无效')
     }
-    if (input.id) this.category(id)
+    if (input.id && !this.categories().some(c => c.id === id)) throw new Error('资料分类不存在，请重新选择')
     if (this.categories(submodule).some(c => c.id !== id && c.name === name)) {
       throw new Error(`该子模块下已存在“${name}”分类`)
     }
@@ -116,14 +128,17 @@ export class DocumentLibrary {
     }
     const count = (this.db.prepare('SELECT COUNT(*) AS n FROM document_meta WHERE COALESCE(category_id,document_type)=?').get(id) as { n: number }).n
     if (count && !target) throw new Error('此分类包含资料，请选择转移分类')
+    let resolvedTarget: string | undefined
     if (target) {
-      const tgt = this.category(target)
+      const normalizedTarget = target === 'other' ? (current.submodule === 'archive' ? 'archive_other' : 'reading_other') : target
+      const tgt = this.category(normalizedTarget)
       if (tgt.id === id) throw new Error('不能转移到同一分类')
       if (tgt.submodule !== current.submodule) throw new Error('目标分类必须属于同一子模块')
+      resolvedTarget = tgt.id
     }
     v.transaction(this.db, () => {
-      if (target) {
-        this.db.prepare('UPDATE document_meta SET category_id=?,document_type=? WHERE COALESCE(category_id,document_type)=?').run(target, this.legacyType(target), id)
+      if (resolvedTarget) {
+        this.db.prepare('UPDATE document_meta SET category_id=?,document_type=? WHERE COALESCE(category_id,document_type)=?').run(resolvedTarget, this.legacyType(resolvedTarget), id)
       }
       this.db.prepare('DELETE FROM document_categories WHERE id=?').run(id)
     })
@@ -194,11 +209,14 @@ export class DocumentLibrary {
     return cat ? (cat.behavior === 'reading' ? 'book' : cat.behavior) : 'other'
   }
 
-  private item(r: Row): DocumentItem {
-    const category = this.category(r.category_id || r.document_type)
-    const file = existsSync(r.path)
+  private item(r: Row, categoryMap?: Map<string, DocumentCategory>): DocumentItem {
+    const rawCatId = r.category_id || r.document_type
+    const category = categoryMap?.get(rawCatId) ?? this.category(rawCatId)
+    const primaryExists = existsSync(r.path)
+    const file = primaryExists
       ? r.path
       : (this.db.prepare('SELECT path FROM document_files WHERE resource_id=? ORDER BY created_at').all(r.id) as { path: string }[]).find(f => existsSync(f.path))?.path || r.path
+    const available = primaryExists || (file !== r.path && existsSync(file))
     const submodule: DocumentSubmodule = r.submodule || category.submodule
     const editedFields: string[] = JSON.parse(r.edited_fields || '[]')
     const tags: string[] = JSON.parse(r.tags || '[]')
@@ -226,7 +244,7 @@ export class DocumentLibrary {
       notes: r.notes || '',
       tags: [...new Set(tags)],
       size: r.file_size || 0,
-      available: existsSync(file),
+      available,
       readable: submodule === 'reading' && category.behavior === 'reading',
       readState: r.read_state,
       position: { page: r.page, offset: r.scroll_offset },
@@ -238,8 +256,9 @@ export class DocumentLibrary {
   }
 
   list(options?: { submodule?: DocumentSubmodule; uncategorized?: boolean; customGroupId?: string }): DocumentItem[] {
-    let sql = "SELECT r.*,d.*,i.core_value AS insight_core,i.user_edited AS insight_edited,i.revision AS insight_revision,json_extract(i.conclusions,'$[0].text') AS insight_first,json_extract(i.conclusions,'$[1].text') AS insight_second,json_extract(i.conclusions,'$[2].text') AS insight_third FROM resource r JOIN document_meta d ON r.id=d.resource_id LEFT JOIN document_insights i ON i.resource_id=r.id AND i.active=1 WHERE r.kind='document' AND NOT EXISTS(SELECT 1 FROM document_recycle x WHERE x.resource_id=r.id AND x.state!='restored')"
-    const params: unknown[] = []
+    const vis = documentPrivacySql(getPrivacyPolicy(this.db), 'd')
+    let sql = `SELECT r.*,d.*,i.core_value AS insight_core,i.user_edited AS insight_edited,i.revision AS insight_revision,json_extract(i.conclusions,'$[0].text') AS insight_first,json_extract(i.conclusions,'$[1].text') AS insight_second,json_extract(i.conclusions,'$[2].text') AS insight_third FROM resource r JOIN document_meta d ON r.id=d.resource_id LEFT JOIN document_insights i ON i.resource_id=r.id AND i.active=1 WHERE r.kind='document' AND (${vis.sql}) AND NOT EXISTS(SELECT 1 FROM document_recycle x WHERE x.resource_id=r.id AND x.state!='restored')`
+    const params: unknown[] = [...vis.params]
     if (options?.uncategorized) {
       sql += ' AND d.submodule IS NULL'
     } else if (options?.submodule) {
@@ -251,7 +270,8 @@ export class DocumentLibrary {
       params.push(options.customGroupId)
     }
     sql += ' ORDER BY r.updated_at DESC'
-    return (this.db.prepare(sql).all(...params) as Row[]).map(r => this.item(r))
+    const catMap = new Map(this.categories().map(c => [c.id, c]))
+    return (this.db.prepare(sql).all(...params) as Row[]).map(r => this.item(r, catMap))
   }
 
   get(id: string): DocumentItem | null {
@@ -291,6 +311,26 @@ export class DocumentLibrary {
   async register(file: string, categoryId?: string, allowOther = false, submodule?: DocumentSubmodule | null, customGroupId?: string): Promise<DocumentItem> {
     file = path.resolve(file)
     const { format, size } = await this.inspect(file, allowOther)
+    const hasExplicitPlacement = categoryId !== undefined || (submodule !== undefined && submodule !== null) || customGroupId !== undefined
+    const findActiveByPath = (): DocumentItem | null => {
+      const copy = this.db.prepare('SELECT resource_id FROM document_files WHERE path=? COLLATE NOCASE').get(file) as { resource_id: string } | undefined
+      if (copy) {
+        const rec = this.db.prepare("SELECT 1 FROM document_recycle WHERE resource_id=? AND state!='restored' LIMIT 1").get(copy.resource_id)
+        if (!rec) return this.require(copy.resource_id)
+      }
+      const old = this.db.prepare('SELECT id,kind FROM resource WHERE path=? COLLATE NOCASE').get(file) as Row | undefined
+      if (old) {
+        if (old.kind !== 'document') throw new Error('文件已在其他资源库登记，请直接关联已有资源')
+        const rec = this.db.prepare("SELECT 1 FROM document_recycle WHERE resource_id=? AND state!='restored' LIMIT 1").get(old.id)
+        if (!rec) return this.require(old.id)
+      }
+      return null
+    }
+    // 未指定分类/子模块/分组时（如归档整理复用已入库文件），优先直接复用已有活跃记录
+    if (!hasExplicitPlacement) {
+      const active = findActiveByPath()
+      if (active) return active
+    }
     let catId = categoryId
     if (!catId || catId === 'other') {
       catId = submodule === 'archive' ? 'archive_other' : 'reading_other'
@@ -304,31 +344,27 @@ export class DocumentLibrary {
         throw new Error('自定义分组不存在或不属于该分类')
       }
     }
-    const releaseInactivePath = (resourceId: string) => {
-      const rec = this.db.prepare("SELECT state, payload FROM document_recycle WHERE resource_id=? AND state!='restored' LIMIT 1").get(resourceId) as { state: string; payload: string } | undefined
-      if (!rec) return false
-      if (rec.state === 'indexed' || rec.state === 'purged') {
-        this.db.prepare('DELETE FROM resource WHERE id=?').run(resourceId)
-        return true
-      }
-      const parsed = JSON.parse(rec.payload) as { id: string; root: string; files?: Array<{ source: string; stored: string }> }
-      const match = parsed.files?.find(f => f.source.toLowerCase() === file.toLowerCase() && f.stored)
-      const holder = match?.stored || path.join(parsed.root || path.dirname(file), '.recycled-' + parsed.id + path.extname(file))
-      v.transaction(this.db, () => {
-        this.db.prepare('UPDATE resource SET path=? WHERE id=? AND path=? COLLATE NOCASE').run(holder, resourceId, file)
-        this.db.prepare('UPDATE document_files SET path=? WHERE resource_id=? AND path=? COLLATE NOCASE').run(holder, resourceId, file)
-      })
-      return true
-    }
-    const copy = this.db.prepare('SELECT resource_id FROM document_files WHERE path=? COLLATE NOCASE').get(file) as { resource_id: string } | undefined
-    if (copy && !releaseInactivePath(copy.resource_id)) return this.require(copy.resource_id)
-    const old = this.db.prepare('SELECT id,kind FROM resource WHERE path=? COLLATE NOCASE').get(file) as Row | undefined
-    if (old) {
-      if (old.kind !== 'document') throw new Error('文件已在其他资源库登记，请直接关联已有资源')
-      if (!releaseInactivePath(old.id)) return this.require(old.id)
-    }
+    const active = findActiveByPath()
+    if (active) return active
     const id = randomUUID(), now = Date.now(), title = path.basename(file, path.extname(file))
     return v.transaction(this.db, () => {
+      const releaseInactivePath = (resourceId: string) => {
+        const rec = this.db.prepare("SELECT state, payload FROM document_recycle WHERE resource_id=? AND state!='restored' LIMIT 1").get(resourceId) as { state: string; payload: string } | undefined
+        if (!rec) return
+        if (rec.state === 'indexed' || rec.state === 'purged') {
+          this.db.prepare('DELETE FROM resource WHERE id=?').run(resourceId)
+          return
+        }
+        const parsed = JSON.parse(rec.payload) as { id: string; root: string; files?: Array<{ source: string; stored: string }> }
+        const match = parsed.files?.find(f => f.source.toLowerCase() === file.toLowerCase() && f.stored)
+        const holder = match?.stored || path.join(parsed.root || path.dirname(file), '.recycled-' + parsed.id + path.extname(file))
+        this.db.prepare('UPDATE resource SET path=? WHERE id=? AND path=? COLLATE NOCASE').run(holder, resourceId, file)
+        this.db.prepare('UPDATE document_files SET path=? WHERE resource_id=? AND path=? COLLATE NOCASE').run(holder, resourceId, file)
+      }
+      const copy = this.db.prepare('SELECT resource_id FROM document_files WHERE path=? COLLATE NOCASE').get(file) as { resource_id: string } | undefined
+      if (copy) releaseInactivePath(copy.resource_id)
+      const old = this.db.prepare('SELECT id,kind FROM resource WHERE path=? COLLATE NOCASE').get(file) as Row | undefined
+      if (old && old.kind === 'document') releaseInactivePath(old.id)
       this.db.prepare("INSERT INTO resource(id,kind,path,file_name,file_size,source_dir,name_zh,created_at,updated_at,ai_status) VALUES(?,'document',?,?,?,?,?,?,?,'done')").run(id, file, path.basename(file), size, path.dirname(file), title, now, now)
       this.db.prepare('INSERT INTO document_meta(resource_id,format,document_type,category_id,type_locked,submodule,custom_group_id) VALUES(?,?,?,?,?,?,?)').run(
         id,
@@ -455,6 +491,7 @@ export class DocumentLibrary {
     if (patch.type !== undefined && patch.type !== null) {
       const category = this.category(next.type)
       if (patch.submodule !== undefined && patch.submodule !== null && patch.submodule !== category.submodule) throw new Error('所选分类不属于目标子模块')
+      next.type = category.id
       next.submodule = category.submodule
       if (next.customGroupId) {
         const currentGroup = this.customGroups().find(g => g.id === next.customGroupId)
@@ -522,6 +559,45 @@ export class DocumentLibrary {
       createdAt: r.created_at,
       updatedAt: r.updated_at,
     }))
+  }
+
+  allAnnotations(query = ''): DocumentAnnotationSummary[] {
+    const q = query.trim().toLowerCase()
+    const vis = documentPrivacySql(getPrivacyPolicy(this.db), 'm')
+    const rows = this.db.prepare(`
+      SELECT a.*,
+             COALESCE(NULLIF(r.name_zh, ''), r.file_name) AS doc_name,
+             r.path AS doc_path,
+             COALESCE(m.format, '') AS doc_format,
+             COALESCE(m.submodule, 'reading') AS doc_submodule
+      FROM document_annotations a
+      JOIN resource r ON r.id = a.resource_id AND r.kind = 'document'
+      JOIN document_meta m ON m.resource_id = r.id
+      WHERE (${vis.sql}) AND NOT EXISTS (
+        SELECT 1 FROM document_recycle x WHERE x.resource_id = r.id AND x.state != 'restored'
+      )
+      ORDER BY a.updated_at DESC, a.created_at DESC
+    `).all(...vis.params) as Row[]
+    const mapped: DocumentAnnotationSummary[] = rows.map(r => ({
+      id: r.id,
+      documentId: r.resource_id,
+      kind: r.kind,
+      quote: r.quote,
+      note: r.note,
+      location: { page: r.page, offset: r.scroll_offset, ...(r.anchor ? { anchor: JSON.parse(r.anchor) } : {}) },
+      createdAt: r.created_at,
+      updatedAt: r.updated_at,
+      documentName: String(r.doc_name || ''),
+      documentPath: String(r.doc_path || ''),
+      documentFormat: String(r.doc_format || ''),
+      documentSubmodule: r.doc_submodule === 'archive' ? 'archive' : 'reading',
+    }))
+    if (!q) return mapped
+    return mapped.filter(item =>
+      item.quote.toLowerCase().includes(q) ||
+      item.note.toLowerCase().includes(q) ||
+      item.documentName.toLowerCase().includes(q)
+    )
   }
 
   annotate(id: string, input: AnnotationInput): DocumentAnnotation {
@@ -606,5 +682,31 @@ export class DocumentLibrary {
     const item = this.require(id), selected = new Set(v.strings(ids, 2000)), rows = this.annotations(id).filter(a => selected.has(a.id))
     if (!rows.length || rows.length !== selected.size) throw new Error('请选择有效的摘录或书签')
     return `# ${item.name}\n\n来源：${item.path}\n\n` + rows.map(a => `## ${a.kind === 'excerpt' ? '摘录' : '书签'} · 第 ${a.location.page}${a.location.anchor?.pages?.length ? '–' + a.location.anchor.pages.at(-1)!.page : ''} 页/段\n\n${a.quote.split('\n').map(line => '> ' + line).join('\n')}\n\n${a.note}\n\n<!-- baoyi-annotation:${a.id} -->\n`).join('\n')
+  }
+
+  exportMultiple(ids: string[]): string {
+    const selected = new Set(v.strings(ids, 5000))
+    const rows = this.allAnnotations().filter(a => selected.has(a.id))
+    if (!rows.length) throw new Error('请先选择至少一条摘录或书签')
+    const grouped = new Map<string, { name: string; path: string; items: DocumentAnnotationSummary[] }>()
+    for (const row of rows) {
+      let bucket = grouped.get(row.documentId)
+      if (!bucket) {
+        bucket = { name: row.documentName, path: row.documentPath, items: [] }
+        grouped.set(row.documentId, bucket)
+      }
+      bucket.items.push(row)
+    }
+    const sections = [...grouped.values()].map(group => {
+      const items = [...group.items].sort((a, b) => a.location.page - b.location.page || a.createdAt - b.createdAt)
+      const body = items.map(a => {
+        const range = a.location.anchor?.pages?.length ? `–${a.location.anchor.pages.at(-1)!.page}` : ''
+        const quoteBlock = a.quote ? a.quote.split('\n').map(line => '> ' + line).join('\n') + '\n\n' : ''
+        const noteBlock = a.note ? `${a.note}\n\n` : ''
+        return `### ${a.kind === 'excerpt' ? '摘录' : '书签'} · 第 ${a.location.page}${range} 页/段\n\n${quoteBlock}${noteBlock}<!-- baoyi-annotation:${a.id} -->\n`
+      }).join('\n')
+      return `## ${group.name}\n\n来源：${group.path}\n\n${body}`
+    })
+    return `# 文库摘录汇总\n\n共导出 ${grouped.size} 份资料、${rows.length} 条记录。\n\n` + sections.join('\n---\n\n')
   }
 }

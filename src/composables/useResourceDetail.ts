@@ -73,5 +73,8 @@ export function useResourceDetail<T extends Resource>(options: {
   async function reveal(): Promise<void> {
     if (item.value) await paths.reveal(item.value.id)
   }
-  return { save, commitTags, toggleArchive, reveal, copyPath: paths.copyPath }
+  function flushSaves(): Promise<void> {
+    return pendingSave.then(() => undefined, () => undefined)
+  }
+  return { save, flushSaves, commitTags, toggleArchive, reveal, copyPath: paths.copyPath }
 }

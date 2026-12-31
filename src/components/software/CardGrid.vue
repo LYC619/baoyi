@@ -9,6 +9,7 @@ withDefaults(
     unusedDays?: number
     selectable?: boolean
     selectedIds?: Set<string>
+    unavailableIds?: Set<string>
     locked?: boolean
   }>(),
   { view: 'grid', unusedDays: 60 }
@@ -34,6 +35,7 @@ defineEmits<{
       :unused-days="unusedDays"
       :selectable="selectable"
       :selected="selectedIds?.has(item.id)"
+      :unavailable="unavailableIds?.has(item.id)"
       :locked="locked"
       @open="$emit('open', $event)"
       @launch="$emit('launch', $event)"

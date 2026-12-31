@@ -5,7 +5,7 @@ import path from 'node:path'
 import type { SqlDb } from '../../services/storage/schema.ts'
 import type { VideoBundle, VideoContentInput } from '../../../src/types/video-library.ts'
 import { getVideo, listEpisodes } from './db.ts'
-import { readEpisodeSidecar, readVideoBundle, resolveBundlePath } from './bundle.ts'
+import { readEpisodeSidecar, readVideoBundle, resolveBundlePath, validateVideoBundle } from './bundle.ts'
 import { linkLegacyEpisode } from './episode-details.ts'
 import { numberedEpisode, cleanEpisodeTitle } from './episode-identity.ts'
 import { rebaseStoredVideoJobs } from './download/jobs.ts'
@@ -26,10 +26,20 @@ export function localVideoFiles(directory: string, recursive = true): string[] {
   return files.sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }))
 }
 
-/** Adjacent records can rebuild the work index if only baoyi.json was lost. */
+/** Hidden .baoyi/baoyi.json.bak or legacy adjacent records can rebuild the work index if baoyi.json was lost. */
 export function readLocalVideoBundle(directory: string): VideoBundle | null {
   const existing = readVideoBundle(directory)
   if (existing) return existing
+  for (const rel of ['.baoyi/baoyi.json.bak', 'baoyi.json.bak']) {
+    try {
+      const backup = resolveBundlePath(directory, rel)
+      if (!fs.existsSync(backup)) continue
+      const stat = fs.lstatSync(backup)
+      if (stat.isSymbolicLink() || !stat.isFile() || stat.size > 8 * 1024 * 1024) continue
+      const parsed = JSON.parse(fs.readFileSync(backup, 'utf8')) as VideoBundle
+      return validateVideoBundle(directory, parsed)
+    } catch { /* fallback to legacy episode sidecars */ }
+  }
   const records = localVideoFiles(directory).flatMap(file => {
     const record = readEpisodeSidecar(file)
     return record ? [{ file, record }] : []
@@ -93,8 +103,8 @@ export function localBundleItems(directory: string, bundle: VideoBundle): VideoC
         sourceUrl: details.source_url || item.sourceUrl, sources: details.sources.length ? details.sources : item.sources, watch: details.watch || item.watch,
         posterPath: details.poster ? resolveBundlePath(path.dirname(file), details.poster) : item.posterPath,
         number: details.number ?? item.number, season: details.season ?? item.season })
-    } else {
-      // The old download manifest stored playlist position. Only legacy entries need this repair.
+    } else if (item.number == null || item.number < 0) {
+      // Only legacy unnumbered entries need title-based number inference; explicit manifest numbering stays authoritative.
       const parsed = numberedEpisode(item.title)
       if (parsed) { item.number = parsed.number; item.order = parsed.number }
     }

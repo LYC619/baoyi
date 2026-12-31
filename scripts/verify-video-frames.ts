@@ -5,7 +5,7 @@ import path from 'node:path'
 import os from 'node:os'
 import {DatabaseSync} from 'node:sqlite'
 import {VideoFrameCache} from '../electron/kinds/video/frame-cache.ts'
-import {frameFingerprint,frameSampleTimes,generateFrames} from '../electron/kinds/video/frame-generator.ts'
+import {frameFingerprint,frameSampleTimes,generateFrames,portableFrameHash} from '../electron/kinds/video/frame-generator.ts'
 import {videoFrameHover} from '../src/utils/video-frame-hover.ts'
 import {openFrameIndex} from '../electron/kinds/video/frame-index.ts'
 import type {VideoFrameState} from '../src/types/video-preview.ts'
@@ -19,12 +19,12 @@ async function fixture(t:test.TestContext,generate:typeof generateFrames,limit=1
   return {cache,root,cacheRoot,db,states,files}
 }
 const fake:typeof generateFrames=async input=>{await fs.mkdir(input.directory,{recursive:true});await fs.writeFile(path.join(input.directory,'sprite.jpg'),Buffer.alloc(200));return {times:[1,2,3],duration:4,bytes:200,partial:false,audioTracks:0,videoCodec:'fixture',message:''}}
-test('250ms之前不发起后台操作，离开和重新进入重新计时',()=>{
+test('750ms之前不发起后台操作，离开和重新进入重新计时',()=>{
   let time=0,id=0,calls=0;const pending=new Map<number,{at:number;action:()=>void}>()
   const timer=videoFrameHover(()=>calls++,{set:(action,ms)=>{pending.set(++id,{at:time+ms,action});return id},clear:id=>{pending.delete(id)}})
   const tick=(ms:number)=>{time+=ms;for(const [id,task]of [...pending])if(task.at<=time){pending.delete(id);task.action()}}
-  timer.enter();tick(249);assert.equal(calls,0);timer.leave();tick(10);assert.equal(calls,0)
-  timer.enter();tick(150);timer.enter();tick(249);assert.equal(calls,0);tick(1);assert.equal(calls,1)
+  timer.enter();tick(749);assert.equal(calls,0);timer.leave();tick(10);assert.equal(calls,0)
+  timer.enter();tick(150);timer.enter();tick(749);assert.equal(calls,0);tick(1);assert.equal(calls,1)
 })
 test('代表帧数量限额、时间递增和源文件指纹变化',async t=>{
   for(const duration of [.001,4,300,7200]){const times=frameSampleTimes(duration);assert.ok(times.length<=24);assert.ok(times.every((value,index)=>value>=0&&value<=duration&&(!index||value>times[index-1])))}
@@ -91,4 +91,33 @@ test('首批代表帧在补齐前可读，最终替换预览地址；关闭立�
   assert.equal((await f.cache.readImage(first.id)).length,200)
   finish=undefined!;const cancelled=await f.cache.subscribe('b');await until(()=>!!finish);f.cache.unsubscribe(cancelled.id)
   await assert.rejects(f.cache.readImage(cancelled.id),/关闭/)
+})
+
+test('便携预览帧按内容指纹跨路径复用，换目录无需重新抽帧',async t=>{
+  const root=await fs.mkdtemp(path.join(os.tmpdir(),'baoyi-portable-frames-'))
+  t.after(()=>fs.rm(root,{recursive:true,force:true}))
+  const dir1=path.join(root,'work-a'),dir2=path.join(root,'moved-work-a')
+  await fs.mkdir(dir1,{recursive:true});await fs.mkdir(dir2,{recursive:true})
+  const payload=Buffer.concat([Buffer.from('header-bytes-12345'),Buffer.alloc(1024,6),Buffer.from('tail-bytes-67890')])
+  const file1=path.join(dir1,'ep01.mp4'),file2=path.join(dir2,'ep01.mp4')
+  await fs.writeFile(file1,payload);await fs.writeFile(file2,payload)
+  const h1=await portableFrameHash(file1),h2=await portableFrameHash(file2)
+  assert.equal(h1,h2,'copied video in moved folder must keep identical portable frame hash')
+  const cacheRoot=path.join(root,'default-cache'),framesDir2=path.join(dir2,'.baoyi','frames')
+  await fs.mkdir(path.join(framesDir2,h2),{recursive:true})
+  await fs.writeFile(path.join(framesDir2,h2,'sprite.jpg'),Buffer.alloc(128,4))
+  await fs.writeFile(path.join(framesDir2,h2,'manifest.json'),JSON.stringify({times:[1,5],duration:10,bytes:128,partial:false,audioTracks:1,videoCodec:'h264',message:''}))
+  let generatedCount=0
+  const db=new DatabaseSync(':memory:')
+  const cache=new VideoFrameCache({
+    db,root:cacheRoot,storageDir:()=>framesDir2,
+    file:async()=>file2,ffmpeg:()=>({file:'',roots:[]}),
+    locate:async()=>'fake-ffmpeg',
+    generate:async input=>{generatedCount++;return fake(input)},
+    changed:()=>{}
+  })
+  t.after(async()=>{await cache.close();db.close()})
+  const state=await cache.subscribe('moved')
+  assert.equal(state.status,'ready')
+  assert.equal(generatedCount,0,'existing .baoyi/frames cache must be reused without invoking FFmpeg')
 })

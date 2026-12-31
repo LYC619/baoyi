@@ -1,10 +1,15 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Copy, Minus, Square, X, Settings, MessageSquare, Search } from 'lucide-vue-next'
+import { Copy, Eye, EyeOff, Minus, Square, X, Settings, MessageSquare, Search } from 'lucide-vue-next'
+import { tr } from '@/i18n'
 import { useGlobalSearch } from '@/composables/useGlobalSearch'
 import {useArchiveAssistant} from '@/composables/useArchiveAssistant'
+import { useToast } from '@/composables/useToast'
+import { errorMessage } from '@/utils'
+import { useSettingsStore } from '@/stores/settings'
 import BaoyiLogo from '@/components/ui/BaoyiLogo.vue'
+import ThemeQuickMenu from '@/components/ui/ThemeQuickMenu.vue'
 import TaskCenter from '@/components/tasks/TaskCenter.vue'
 import {
   MODULE_TABS,
@@ -30,6 +35,28 @@ const video = useVideoStore()
 const images = useImageStore()
 const projects = useProjectStore()
 const documents = useDocumentsStore()
+const settings = useSettingsStore()
+const toast = useToast()
+
+const visibleTabs = computed(() => {
+  if (!settings.settings.hide_hentai) return MODULE_TABS
+  const hidden = new Set<string>(settings.settings.privacy_rules?.hidden_modules ?? [])
+  return MODULE_TABS.filter((tab) => !hidden.has(tab.key))
+})
+
+const showPrivacyToggle = computed(
+  () => showTabs.value && settings.settings.privacy_rules?.show_titlebar_toggle === true
+)
+
+async function togglePrivacyQuick(): Promise<void> {
+  const next = !settings.settings.hide_hentai
+  try {
+    await settings.patch({ hide_hentai: next })
+    toast.toast(next ? tr('隐私保护已开启') : tr('隐私保护已关闭'))
+  } catch (cause) {
+    toast.error(errorMessage(cause))
+  }
+}
 
 const maximized = ref(false)
 let unsubscribe: (() => void) | null = null
@@ -104,7 +131,7 @@ function toggleSettings(): void {
 
     <nav v-if="showTabs" class="tabs">
       <button
-        v-for="tab in MODULE_TABS"
+        v-for="tab in visibleTabs"
         :key="tab.key"
         class="tab"
         :class="{ 'tab--on': !inSettings && activeModule === tab.key }"
@@ -123,9 +150,22 @@ function toggleSettings(): void {
     </nav>
 
     <TaskCenter v-if="showTabs" />
-    <button v-if="showTabs" class="ctl titlebar-settings" :title="$t('全局搜索 · Ctrl K')" :aria-label="$t('全局搜索')" @click="globalSearch.openGlobalSearch()"><Search :size="16"/></button>
-    <button v-if="showTabs" class="ctl titlebar-settings" :class="{'assistant-active':archiveAssistant.busy.value}" :title="$t('归档助理 · Ctrl J')" :aria-label="$t('归档助理')" @click="archiveAssistant.open.value?archiveAssistant.open.value=false:archiveAssistant.show()"><MessageSquare :size="17"/></button>
-    <button v-if="showTabs" class="ctl titlebar-settings" :class="{'assistant-active':inSettings}" :aria-pressed="inSettings" :title="$t('设置')" :aria-label="$t('设置')" @click="toggleSettings"><Settings :size="16"/></button>
+    <button v-if="showTabs" class="ctl titlebar-settings" :title="$t('全局搜索 · Ctrl+Shift+K')" :aria-label="$t('全局搜索')" @click="globalSearch.openGlobalSearch()"><Search :size="16"/></button>
+    <button v-if="showTabs" class="ctl titlebar-settings" :class="{'assistant-active':archiveAssistant.busy.value}" :title="$t('归档助理 · Ctrl+J')" :aria-label="$t('归档助理')" @click="archiveAssistant.open.value?archiveAssistant.open.value=false:archiveAssistant.show()"><MessageSquare :size="17"/></button>
+    <button
+      v-if="showPrivacyToggle"
+      class="ctl titlebar-settings"
+      :class="{ 'assistant-active': settings.settings.hide_hentai }"
+      :aria-pressed="settings.settings.hide_hentai"
+      :title="settings.settings.hide_hentai ? $t('隐私保护已开启 · Ctrl+Shift+H') : $t('开启隐私保护 · Ctrl+Shift+H')"
+      :aria-label="$t('隐私保护开关')"
+      @click="togglePrivacyQuick"
+    >
+      <EyeOff v-if="settings.settings.hide_hentai" :size="16" />
+      <Eye v-else :size="16" />
+    </button>
+    <ThemeQuickMenu />
+    <button v-if="showTabs" class="ctl titlebar-settings" :class="{'assistant-active':inSettings}" :aria-pressed="inSettings" :title="$t('设置 · Ctrl+,')" :aria-label="$t('设置')" @click="toggleSettings"><Settings :size="16"/></button>
 
     <div class="titlebar__controls">
       <button class="ctl" :title="$t('最小化')" @click="minimize">
@@ -193,7 +233,7 @@ function toggleSettings(): void {
   padding: 0 10px;
   border-radius: var(--radius-btn);
   font-size: var(--fs-body);
-  color: var(--text-faint);
+  color: var(--text-sub);
   transition:
     background var(--t-fast) ease,
     color var(--t-fast) ease;
@@ -205,7 +245,20 @@ function toggleSettings(): void {
 .tab--on {
   background: var(--bg-card);
   color: var(--text-main);
-  box-shadow:var(--shadow-card);
+  box-shadow: var(--shadow-card);
+}
+.tab--on::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  bottom: 0;
+  width: 18px;
+  height: 2px;
+  transform: translateX(-50%);
+  border-radius: 1px;
+  background: var(--ink-seal, var(--accent));
+  opacity: var(--tab-seal-opacity, 0);
+  pointer-events: none;
 }
 
 .tab__n {
@@ -221,7 +274,7 @@ function toggleSettings(): void {
   width: 6px;
   height: 6px;
   border-radius: 50%;
-  background: var(--accent);
+  background: var(--tab-dot-bg, var(--accent));
 }
 
 .titlebar__controls::before{content:"";width:1px;height:16px;margin:12px 8px;background:var(--divider-strong)}
@@ -246,9 +299,13 @@ function toggleSettings(): void {
   background: var(--hover-surface);
   color: var(--text-main);
 }
+.ctl.assistant-active {
+  background: var(--active-surface);
+  color: var(--accent-ink, var(--accent));
+}
 .ctl--close:hover {
-  background: #e5484d;
+  background: var(--close-hover-bg, #e5484d);
   color: #fff;
 }
-@media(max-width:1050px){.tab__n{display:none}.tab{padding-inline:7px}.tabs{margin-left:12px;gap:0}.ctl{width:36px}}
+@media(max-width:1050px){.titlebar{padding-left:10px}.tab__n{display:none}.tab{padding-inline:6px;font-size:12.5px}.tabs{margin-left:8px;gap:0}.ctl{width:34px}.titlebar__controls::before{margin:12px 4px}}
 </style>

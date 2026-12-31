@@ -247,3 +247,125 @@ select optgroup {
 :root:lang(en) { --font-ui:'Segoe UI',system-ui,'Microsoft YaHei UI',sans-serif; }
 :root:lang(en) button, :root:lang(en) label { letter-spacing:normal; }
 .onboarding-language { margin-bottom:26px; }
+
+/* ---------------- 国风水墨气韵（仅在 data-skin="ink" 时启用） ---------------- */
+:root[data-skin='ink'] body {
+  position: relative;
+}
+:root[data-skin='ink'] body::before {
+  content: '';
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.82' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)' opacity='0.9'/%3E%3C/svg%3E");
+  background-size: 180px 180px;
+}
+:root[data-skin='ink'][data-theme='light'] body {
+  background-color: var(--bg-main);
+  background-image:
+    radial-gradient(ellipse 66% 46% at 92% 4%, rgba(44, 91, 99, 0.085), transparent 64%),
+    radial-gradient(ellipse 52% 40% at 8% 96%, rgba(168, 60, 46, 0.055), transparent 60%),
+    radial-gradient(ellipse 40% 30% at 50% 0%, rgba(31, 30, 27, 0.028), transparent 70%);
+}
+:root[data-skin='ink'][data-theme='light'] body::before {
+  opacity: 0.026;
+  mix-blend-mode: multiply;
+}
+:root[data-skin='ink'][data-theme='dark'] body {
+  background-color: var(--bg-main);
+  background-image:
+    radial-gradient(ellipse 66% 46% at 92% 4%, rgba(139, 194, 196, 0.095), transparent 64%),
+    radial-gradient(ellipse 52% 40% at 8% 96%, rgba(201, 86, 71, 0.065), transparent 60%);
+}
+:root[data-skin='ink'][data-theme='dark'] body::before {
+  opacity: 0.018;
+  mix-blend-mode: soft-light;
+}
+:root[data-skin='ink'] #app {
+  position: relative;
+  z-index: 1;
+}
+:root[data-skin='ink'] .ws {
+  background: transparent;
+}
+:root[data-skin='ink'] :is(
+  h1,
+  :is(dialog, [role='dialog']) :is(h1, h2, h3),
+  .ws-empty h2,
+  .pj-empty h2,
+  .im-empty h2,
+  .empty h2,
+  .app-dialog__title,
+  .pj-modal h2,
+  .im-dialog h2,
+  .game-org-dialog h2,
+  .game-remove-dialog h3,
+  .sec-head,
+  .personal-identity h2
+) {
+  font-family: var(--font-display);
+  font-weight: 500;
+  letter-spacing: 0.04em;
+}
+:root[data-skin='ink'] .personal-focus strong {
+  font-family: var(--font-display);
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+/* 侧栏选中态：克制的 2px 版框栏线 */
+:root[data-skin='ink'] :is(
+  .sidebar .row--active,
+  .image-sidebar :is(.quick-item, .group-item).selected,
+  .ws-sidebar button.active:not(.tag-pill),
+  .pj-sidebar nav button.active,
+  .nav__item.on
+) {
+  box-shadow: inset 2px 0 0 var(--accent-ink, var(--accent));
+}
+/* 重要页头使用收锋细线 */
+:root[data-skin='ink'] .personal-identity {
+  border-bottom-color: transparent;
+  background-image: linear-gradient(90deg, var(--divider-strong), var(--divider) 72%, transparent);
+  background-size: 100% 1px;
+  background-position: bottom;
+  background-repeat: no-repeat;
+}
+:root[data-skin='ink'] .panel {
+  border-color: var(--card-border);
+}
+:root[data-skin='ink'] .btn--primary {
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.14) inset, 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+:root[data-skin='ink'][data-theme='dark'] .btn--primary:hover,
+:root[data-skin='ink'][data-theme='dark'] .ws-button.primary:hover {
+  background: color-mix(in srgb, var(--accent) 84%, #000);
+}
+/* 弹窗遮罩微模糊与墨玉/宣纸滚动条 */
+:root[data-skin='ink'] dialog::backdrop {
+  backdrop-filter: blur(3px);
+}
+:root[data-skin='ink'] ::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+:root[data-skin='ink'] ::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  background-clip: content-box;
+  border-radius: 999px;
+}
+:root[data-skin='ink'] ::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--accent) 48%, transparent);
+  background-clip: content-box;
+}
+/* 文库阅读器纸面与水墨皮肤自然衔接 */
+:root[data-skin='ink'] .text-surface.theme-light {
+  background: #faf7f0;
+  color: #1f1e1b;
+  --ws-paper: #faf7f0;
+}
+:root[data-skin='ink'] .text-surface.theme-dark {
+  background: #15181a;
+  color: #e9e4da;
+  --ws-paper: #1c2023;
+}

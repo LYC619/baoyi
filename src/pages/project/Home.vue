@@ -16,6 +16,7 @@ import LibraryBulkPanel from '@/components/library/LibraryBulkPanel.vue'
 import LibraryToolbarMenu from '@/components/library/LibraryToolbarMenu.vue'
 import ProjectImport from '@/components/project/ProjectImport.vue'
 import ProjectDialog from '@/components/project/ProjectDialog.vue'
+import CardContextMenu, { type ContextMenuItem } from '@/components/ui/CardContextMenu.vue'
 import { useFileDrop } from '@/composables/useFileDrop'
 import DropZoneOverlay from '@/components/ui/DropZoneOverlay.vue'
 import '@/styles/project.css'
@@ -34,9 +35,22 @@ const heading = computed(() => store.pinned ? tr('置顶项目') : store.group |
 const filtered = computed(() => !!(store.search.trim() || store.category || store.group || store.source || store.state || store.pinned || store.availability||store.tag))
 const opening=ref(new Set<string>())
 const removing=ref<ProjectItem|null>(null),removeBusy=ref(false)
+const projectCtx=ref<InstanceType<typeof CardContextMenu>|null>(null),projectCtxItem=ref<ProjectItem|null>(null)
+const projectCtxItems=computed<ContextMenuItem[]>(()=>{
+  const it=projectCtxItem.value;if(!it)return []
+  return [
+    {id:'open-detail',label:tr('查看项目详情'),onSelect:()=>detail(it)},
+    ...(it.defaultEntryId?[{id:'open-default',label:tr('打开默认入口'),onSelect:()=>void open(it)}]:[]),
+    {id:'reveal',label:tr('打开所在文件夹'),onSelect:()=>void revealProject(it)},
+    {id:'pin',label:it.pinned?tr('取消置顶'):tr('置顶项目'),separatorBefore:true,onSelect:()=>void pin(it)},
+    {id:'remove',label:tr('删除项目'),danger:true,separatorBefore:true,onSelect:()=>{removing.value=it}}
+  ]
+})
+function openProjectCtx(item:ProjectItem,event:MouseEvent){if(selecting.value)return;projectCtxItem.value=item;projectCtx.value?.openAt(event)}
 async function removeProject(){const target=removing.value;if(!target||removeBusy.value)return;removeBusy.value=true;try{await window.baoyi.project.remove(target.id);removing.value=null;success(tr("项目已删除，原文件保留"));await store.refresh()}catch(e){toastError(errorMessage(e))}finally{removeBusy.value=false}}
 const tags=computed(()=>[...new Set(store.items.flatMap(item=>item.tags))].sort())
-const icon = (category: string) => category === '软件项目' ? Code2 : category === '调研写作' ? BookOpen : category === '资料处理' ? Wrench : FolderKanban
+import {categoryIcon} from '@/stores/categories'
+const icon = (category: string) => store.icons[category] ? categoryIcon(store.icons[category]) : category === '软件项目' ? Code2 : category === '调研写作' ? BookOpen : category === '资料处理' ? Wrench : FolderKanban
 function clearFilters() { store.search = ''; store.category = ''; store.group = ''; store.source = ''; store.state = ''; store.pinned = false; store.availability = '';store.tag='' }
 function detail(item: ProjectItem) { if (selecting.value) { if (!store.loading && !store.error) selection.toggle(item.id) } else void router.push('/project/' + item.id) }
 function onCardClick(item: ProjectItem, event: MouseEvent) {
@@ -100,7 +114,7 @@ async function refreshGit(id:string){try{await window.baoyi.project.git(id,{refr
         <button v-else class="pj-button pj-primary" @click="importer = true">{{ $t("添加项目") }}</button>
       </div>
       <div v-else class="pj-grid" :class="{'pj-list':store.layout==='list'}">
-        <article v-for="item in store.shown" :key="item.id" class="pj-card" :class="{ 'pj-card-selected': selectedIds.has(item.id) }" :data-project-id="item.id" @click="onCardClick(item, $event)">
+        <article v-for="item in store.shown" :key="item.id" class="pj-card" :class="{ 'pj-card-selected': selectedIds.has(item.id) }" :data-project-id="item.id" @click="onCardClick(item, $event)" @contextmenu="openProjectCtx(item, $event)">
           <div class="pj-card-top">
             <input v-if="selecting" type="checkbox" :checked="selectedIds.has(item.id)" :disabled="bulkBusy || store.loading || !!store.error" :aria-label="$t('选择 {p0}', {p0: item.name})" @change="selection.toggle(item.id)" />
             <div class="pj-project-symbol" :class="{ 'pj-symbol-research': item.category === '调研写作' }"><component :is="icon(item.category)" :size="25" /></div>
@@ -135,11 +149,12 @@ async function refreshGit(id:string){try{await window.baoyi.project.git(id,{refr
         <button v-if="!['done', 'rolled-back'].includes(r.phase)" class="pj-button" :disabled="busy" @click="recover(r.id)">{{ $t("核对并恢复") }}</button>
       </article>
     </ProjectDialog>
+    <CardContextMenu ref="projectCtx" :label="projectCtxItem?.name || $t('项目操作')" :items="projectCtxItems" />
   </div>
 </template>
 
 <style scoped>
-.pj-filter-tags{margin:0 0 12px;display:grid;gap:8px;font-size:12px}.pj-filter-tags [role=group]{display:flex;gap:6px;flex-wrap:wrap}.pj-filter-tags button{padding:4px 9px;border-radius:12px;border:1px solid var(--divider);color:var(--text-sub)}.pj-filter-tags button[aria-pressed=true]{color:var(--accent);background:var(--hover-surface);border-color:var(--accent)}.pj-filter-tags summary{cursor:pointer;color:var(--text-sub)}.pj-filter-tags details [role=group]{margin-top:8px}
+.pj-filter-tags{margin:0 0 12px;display:grid;gap:8px;font-size:12px}.pj-filter-tags [role=group]{display:flex;gap:6px;flex-wrap:wrap}.pj-filter-tags button{padding:4px 9px;border-radius:12px;border:1px solid var(--divider);color:var(--text-sub)}.pj-filter-tags button[aria-pressed=true]{color: var(--accent-ink, var(--accent));background:var(--hover-surface);border-color:var(--accent)}.pj-filter-tags summary{cursor:pointer;color:var(--text-sub)}.pj-filter-tags details [role=group]{margin-top:8px}
 .pj-git-status{display:block;text-align:left;margin:10px 0;color:var(--text-sub);font-size:12px}.pj-git-status small{font-size:10px;color:var(--text-faint)}
 
 .pj-context-preview{font-size:12px;line-height:1.7;color:var(--text-sub);margin:10px 0}.pj-context-preview p{margin:4px 0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}.pj-context-preview span{color:var(--text-faint);margin-right:8px}

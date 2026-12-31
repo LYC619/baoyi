@@ -1012,7 +1012,7 @@ h2 {
   background: var(--hover-surface);
 }
 .starters svg {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .setup {
@@ -1121,7 +1121,7 @@ h2 {
 }
 .context button.attach-current:hover {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .working {
@@ -1158,7 +1158,7 @@ h2 {
 }
 .other-task {
   padding: 10px;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   border-top: 1px solid var(--divider);
 }
 .resume {
@@ -1270,7 +1270,7 @@ h2 {
 }
 .batch-undo:hover:not(:disabled) {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .memory-title {
@@ -1431,7 +1431,7 @@ h2 {
   border-bottom: 1px solid var(--divider);
 }
 .skill-list svg {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   flex-shrink: 0;
 }
 .skill-list p {

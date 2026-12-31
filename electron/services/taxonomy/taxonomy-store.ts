@@ -3,9 +3,11 @@ import { randomUUID } from 'node:crypto'
 import { reconcileResourceCategories } from './resource-taxonomy.ts'
 import { insertTag } from '../storage/schema.ts'
 import { FALLBACK_CATEGORY } from './taxonomy.ts'
+import { normalizeTag } from '../../../src/utils/tags.ts'
 import type { Category, Tag, TagSource } from '../../../src/types/index.ts'
 import type { SqlDb, SqlStatement } from '../storage/schema.ts'
 import { transaction } from '../../workspace/validation.ts'
+import { VIDEO_CORE_TYPES } from '../../kinds/video/taxonomy.ts'
 
 type Row = Record<string, any>
 
@@ -25,12 +27,20 @@ const DEFAULT_KIND = 'software'
 
 export function listCategories(d: SqlDb, kind: string = DEFAULT_KIND): Category[] {
   reconcileResourceCategories(d,kind)
-  return d
+  const rows = d
     .prepare(
-      `SELECT id, name, description, icon, sort_order FROM categories
+      `SELECT id, name, description, icon, sort_order, show_in_all FROM categories
        WHERE kind = ? ORDER BY sort_order, name`
     )
-    .all(kind) as Category[]
+    .all(kind) as Row[]
+  return rows.map((row) => ({
+    id: String(row.id),
+    name: String(row.name),
+    description: String(row.description ?? ''),
+    icon: String(row.icon ?? ''),
+    sort_order: Number(row.sort_order ?? 0),
+    show_in_all: row.show_in_all !== 0
+  }))
 }
 
 /** 一条分类属于哪个品类。改名 / 删除时要按它把影响范围圈住 */
@@ -46,17 +56,27 @@ export function upsertCategory(d: SqlDb, c: Category, kind: string = DEFAULT_KIN
   if (!name) throw new Error('分类名称不能为空')
 
   const targetKind = transaction(d, () => {
-    const previous = d.prepare('SELECT name, kind FROM categories WHERE id = ?').get(id) as Row | undefined
+    const previous = d.prepare('SELECT name, kind, show_in_all FROM categories WHERE id = ?').get(id) as Row | undefined
     const target = (previous?.kind as string) ?? kind
+    if (target === 'video' && previous && VIDEO_CORE_TYPES.includes(previous.name) && previous.name !== name) throw new Error('系统类型不能改名，可新增自己的类型')
     if (previous?.name !== name && d.prepare('SELECT 1 FROM categories WHERE kind = ? AND name = ? AND id != ?').get(target,name,id)) {
       throw new Error('已经有同名分类了')
     }
+    const showInAll = target === 'video' && name === '音频'
+      ? 0
+      : c.show_in_all !== undefined
+        ? (c.show_in_all ? 1 : 0)
+        : previous
+          ? (previous.show_in_all === 0 ? 0 : 1)
+          : target === 'video' && name === '里番'
+            ? 0
+            : 1
     d.prepare(
-      `INSERT INTO categories (id, kind, name, description, icon, sort_order)
-       VALUES (@id, @kind, @name, @description, @icon, @sort_order)
+      `INSERT INTO categories (id, kind, name, description, icon, sort_order, show_in_all)
+       VALUES (@id, @kind, @name, @description, @icon, @sort_order, @show_in_all)
        ON CONFLICT(id) DO UPDATE SET
-         name = @name, description = @description, icon = @icon, sort_order = @sort_order`
-    ).run({ ...c, id, name, kind: target, description: c.description ?? '', icon: c.icon ?? '' })
+         name = @name, description = @description, icon = @icon, sort_order = @sort_order, show_in_all = @show_in_all`
+    ).run({ ...c, id, name, kind: target, description: c.description ?? '', icon: c.icon ?? '', show_in_all: showInAll })
 
     // 分类是靠名字挂在条目上的，改名必须把引用一起改，否则一改名条目全掉进「其他」。
     // 限定 kind：软件和游戏可以各有一个叫「其他」的格子，改一边不该动到另一边
@@ -81,9 +101,11 @@ export function removeCategory(d: SqlDb, id: string): Category[] {
   const row = d.prepare('SELECT name, kind FROM categories WHERE id = ?').get(id) as Row | undefined
   const kind = (row?.kind as string) ?? DEFAULT_KIND
   if (row) {
+    if (kind === 'video' && VIDEO_CORE_TYPES.includes(row.name)) throw new Error('系统类型不能移除，可移除自己创建的类型')
     // 分类是虚拟的，删除时把归属条目退回「其他」，不动实际文件。
     // 同样限定 kind —— 两个品类各有一个「其他」，别把对方的条目也扫进来
     transaction(d, () => {
+      if(kind==='video') d.prepare("UPDATE video_meta SET media_kind='other' WHERE resource_id IN (SELECT id FROM resource WHERE kind='video' AND category=?)").run(row.name)
       d.prepare('UPDATE resource SET category = ? WHERE kind = ? AND category = ?').run(
         FALLBACK_CATEGORY,
         kind,
@@ -179,7 +201,7 @@ function tagKind(d: SqlDb, id: number): string {
 }
 
 export function createTag(d: SqlDb, name: string, kind: string = DEFAULT_KIND): Tag[] {
-  const clean = name.trim().slice(0, 12)
+  const clean = normalizeTag(name)
   if (clean) insertTag(d, clean, 'user', kind)
   return listTags(d, kind)
 }
@@ -187,7 +209,7 @@ export function createTag(d: SqlDb, name: string, kind: string = DEFAULT_KIND): 
 export function renameTag(d: SqlDb, id: number, name: string): Tag[] {
 
   const kind = tagKind(d, id)
-  const clean = name.trim().slice(0, 12)
+  const clean = normalizeTag(name)
   const row = d.prepare('SELECT name FROM tags WHERE id = ?').get(id) as Row | undefined
   if (!clean || !row || row.name === clean) return listTags(d, kind)
 

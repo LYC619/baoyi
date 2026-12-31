@@ -4,6 +4,7 @@ export interface VideoTaxonomy {
   works: Array<{ id: string; name: string }>
 }
 export interface VideoTaxonomyEdit {
+  scope?: 'video' | 'audio' | 'hentai'
   hentai: boolean
   field: 'groups' | 'tags'
   from: string | null

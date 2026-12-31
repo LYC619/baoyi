@@ -530,7 +530,7 @@ async function confirmAll(): Promise<void> {
   padding: 10px 14px;
   border-radius: var(--radius-input);
   background: var(--warning-bg);
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
   font-size: var(--fs-tag);
   line-height: 1.8;
 }
@@ -562,7 +562,7 @@ async function confirmAll(): Promise<void> {
 }
 
 .group--dupe .group__dir {
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
   font-family: inherit;
 }
 

@@ -7,6 +7,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { initSchema } from '../electron/services/storage/schema.ts'
 import { KINDS } from '../electron/kinds/index.ts'
 import { getVideo, listEpisodes, listVideos, updateVideo } from '../electron/kinds/video/db.ts'
+import { upsertCategory } from '../electron/services/taxonomy/taxonomy-store.ts'
 import { registerVideoContent } from '../electron/kinds/video/registration.ts'
 import { applyVideoCatalogue, placeholderEpisodeIds, pruneStrayPlaceholders } from '../electron/kinds/video/catalogue.ts'
 import { resolveVideoOwnership } from '../electron/kinds/video/identity.ts'
@@ -107,41 +108,47 @@ await test('简繁搜索：简体关键词搜到繁体标题、单集标题和�
   assert.equal(simplifyZh('後編 體'), '后编 体')
 })
 
-await test('统一移动：绑定目录的作品整目录改名进「根 / 分组 / 作品」，散文件的走整理流程；已就位和目标已存在的不动', async f => {
+await test('统一移动：绑定目录的作品整目录改名进「根 / 类型 / 分组 / 作品」，散文件的走整理流程；已就位和目标已存在的不动', async f => {
   const libraryRoot = path.join(f.root, 'lib'); fs.mkdirSync(libraryRoot)
-  // 1. 绑定了目录的作品（在 old/ 下），分组「催眠」
+  // 1. 绑定了目录的作品（在 old/ 下），类型「里番」+ 分组「催眠」
   const boundDir = path.join(f.root, 'old', '女友催眠 1-2'); fs.mkdirSync(boundDir, { recursive: true })
   const bound = registerVideoContent(f.db, { title: '女友催眠 1-2', directory: boundDir, root: path.join(f.root, 'old'),
     items: [1, 2].map(n => ({ title: '女友催眠 ' + n, number: n, order: n, sources: [f.source('80' + n)], files: [{ path: f.file('old/女友催眠 1-2/女友催眠 ' + n + '.mp4') }] })) }).resourceId
   updateVideo(f.db, bound, { collection_name: '催眠' })
   f.db.prepare("INSERT INTO video_scan_ignores (path, resource_id, source_key, created_at) VALUES (?, ?, '', 0)").run(path.join(boundDir, '花絮.mp4'), bound)
-  // 2. 没绑定目录、只有散文件的作品，没分组 → 直接进根目录
+  // 2. 没绑定目录、只有散文件的作品，没分组 → 直接进对应类型目录
   const loose = f.work('质点运动学', '9001', 'loose/1.质点运动学.mp4')
-  // 3. 已经在目标位置的
-  const placedDir = path.join(libraryRoot, '3D', '已就位'); fs.mkdirSync(placedDir, { recursive: true })
-  const placed = registerVideoContent(f.db, { title: '已就位', directory: placedDir, root: libraryRoot, items: [{ title: '已就位', number: 1, order: 1, files: [{ path: f.file('lib/3D/已就位/a.mp4') }] }] }).resourceId
+  // 3. 已经在目标位置的（其他 / 3D / 已就位）
+  const placedDir = path.join(libraryRoot, '其他', '3D', '已就位'); fs.mkdirSync(placedDir, { recursive: true })
+  const placed = registerVideoContent(f.db, { title: '已就位', directory: placedDir, root: libraryRoot, items: [{ title: '已就位', number: 1, order: 1, files: [{ path: f.file('lib/其他/3D/已就位/a.mp4') }] }] }).resourceId
   updateVideo(f.db, placed, { collection_name: '3D' })
   // 4. 目标目录已被别的东西占了
   const blockedDir = path.join(f.root, 'old', '被占'); fs.mkdirSync(blockedDir)
   const blocked = registerVideoContent(f.db, { title: '被占', directory: blockedDir, root: path.join(f.root, 'old'), items: [{ title: '被占', number: 1, order: 1, files: [{ path: f.file('old/被占/b.mp4') }] }] }).resourceId
-  fs.mkdirSync(path.join(libraryRoot, '被占'))
+  fs.mkdirSync(path.join(libraryRoot, '其他', '被占'), { recursive: true })
+  // 5. 自定义类型 + 分组：NSFW / 街拍 / 样例
+  upsertCategory(f.db, { id: '', name: 'NSFW', description: '成人影视', icon: 'shield', sort_order: 6 }, 'video')
+  const customDir = path.join(f.root, 'old', '样例'); fs.mkdirSync(customDir, { recursive: true })
+  const custom = registerVideoContent(f.db, { title: '样例', category: 'NSFW', directory: customDir, root: path.join(f.root, 'old'), items: [{ title: '样例', number: 1, order: 1, files: [{ path: f.file('old/样例/c.mp4') }] }] }).resourceId
+  updateVideo(f.db, custom, { category: 'NSFW', collection_name: '街拍' })
 
-  const preview = previewVideoLayout(f.db, [bound, loose, placed, blocked], libraryRoot)
+  const preview = previewVideoLayout(f.db, [bound, loose, placed, blocked, custom], libraryRoot)
   const by = (id: string) => preview.entries.find(entry => entry.resourceId === id)!
-  assert.equal(by(bound).action, 'move-directory'); assert.equal(by(bound).to, path.join(libraryRoot, '催眠', '女友催眠 1-2'))
-  assert.equal(by(loose).action, 'move-files'); assert.equal(by(loose).to, path.join(libraryRoot, '质点运动学'))
+  assert.equal(by(bound).action, 'move-directory'); assert.equal(by(bound).to, path.join(libraryRoot, '里番', '催眠', '女友催眠 1-2'))
+  assert.equal(by(loose).action, 'move-files'); assert.equal(by(loose).to, path.join(libraryRoot, '里番', '质点运动学'))
   assert.equal(by(placed).action, 'in-place')
   assert.equal(by(blocked).action, 'skip'); assert.match(by(blocked).reason, /已存在/)
-  assert.equal(preview.movable, 2)
+  assert.equal(by(custom).action, 'move-directory'); assert.equal(by(custom).to, path.join(libraryRoot, 'NSFW', '街拍', '样例'))
+  assert.equal(preview.movable, 3)
 
-  const result = await applyVideoLayout(f.db, [bound, loose, placed, blocked], libraryRoot, path.join(f.root, 'records'))
-  assert.deepEqual(result.outcomes.map(o => [o.resourceId, o.ok]), [[bound, true], [loose, true], [placed, true], [blocked, false]])
+  const result = await applyVideoLayout(f.db, [bound, loose, placed, blocked, custom], libraryRoot, path.join(f.root, 'records'))
+  assert.deepEqual(result.outcomes.map(o => [o.resourceId, o.ok]), [[bound, true], [loose, true], [placed, true], [blocked, false], [custom, true]])
   assert.ok(fs.existsSync(result.record))
   // 绑定目录：文件、清单、库里的路径、排除记录全都跟过去了
   const boundLibrary = getVideoWorkLibrary(f.db, bound)
   assert.equal(boundLibrary.directory?.path, by(bound).to)
   assert.equal(boundLibrary.directory?.root, libraryRoot)
-  assert.equal(boundLibrary.directory?.relativePath, path.join('催眠', '女友催眠 1-2'))
+  assert.equal(boundLibrary.directory?.relativePath, path.join('里番', '催眠', '女友催眠 1-2'))
   assert.ok(!fs.existsSync(boundDir))
   assert.ok(boundLibrary.assets.every(asset => asset.path.startsWith(by(bound).to + path.sep) && fs.existsSync(asset.path)))
   assert.equal(getVideo(f.db, bound)?.path, by(bound).to)
@@ -153,8 +160,10 @@ await test('统一移动：绑定目录的作品整目录改名进「根 / 分�
   assert.ok(fs.existsSync(path.join(by(loose).to, '1.质点运动学.mp4')))
   assert.ok(!fs.existsSync(path.join(f.root, 'loose', '1.质点运动学.mp4')))
   assert.ok(!fs.existsSync(path.join(f.root, 'loose')), '搬空的原目录顺手删掉')
+  // 自定义类型 + 分组
+  assert.equal(getVideoWorkLibrary(f.db, custom).directory?.relativePath, path.join('NSFW', '街拍', '样例'))
   // 再跑一遍：全部已就位
-  const again = previewVideoLayout(f.db, [bound, loose, placed], libraryRoot)
+  const again = previewVideoLayout(f.db, [bound, loose, placed, custom], libraryRoot)
   assert.ok(again.entries.every(entry => entry.action === 'in-place'), JSON.stringify(again.entries))
 })
 

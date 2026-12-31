@@ -46,6 +46,7 @@ try {
   const errors: string[] = []; page.on('pageerror', (error: Error) => errors.push(error.message))
   await page.waitForFunction(() => !!window.baoyi?.image)
   await page.getByRole('button', {name:/^图片\s/}).click()
+  await page.getByRole('button', {name:'漫画',exact:true}).click()
   await page.getByRole('button', {name:'在线漫画',exact:true}).click()
   await page.getByRole('button', {name:'下载任务与记录',exact:true}).click()
   let panel = page.locator('.source-hub .comic-downloads')

@@ -1,7 +1,7 @@
 import { tr } from '../services/system/language.ts'
 import {app,dialog,type BrowserWindow,type IpcMain} from 'electron'
 import path from 'node:path'
-import { getDb } from '../services/storage/database.ts'
+import { getDb, vaultDir } from '../services/storage/database.ts'
 import { getSettings, patchSettings } from '../services/storage/settings-store.ts'
 import {onlineFetch} from '../services/network/online-network.ts'
 import {createMusicService} from '../kinds/video/music.ts'
@@ -14,7 +14,7 @@ export const musicResponse=(request:Request)=>service?.response(request)||Promis
 export function registerMusicIpc(getWindow:()=>BrowserWindow|null,ipc:Pick<IpcMain,'handle'>){
   const root=()=>getSettings(getDb()).music_download_root||path.join(app.getPath('music'),'抱一音乐')
   const send=()=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('video:library-changed')}
-  service=createMusicService({fetch:onlineFetch,stateFile:path.join(app.getPath('userData'),'music-downloads.json'),root,ready:()=>!libraryRestoreInProgress(),
+  service=createMusicService({fetch:onlineFetch,stateFile:path.join(vaultDir(),'music-downloads.json'),root,ready:()=>!libraryRestoreInProgress(),
     registered:id=>!!getDb().prepare("SELECT id FROM resource WHERE id=? AND kind='video'").get(id),
     changed:jobs=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('music:changed',jobs)},
     register:(track,file,cover,lyric)=>{const result=registerVideoContent(getDb(),{mediaKind:'audio',videoType:'movie',title:track.title,category:'音频',description:[track.artists.join(' / '),track.album].filter(Boolean).join(' · '),tags:[...track.artists,...(track.album?[track.album]:[])],posterPath:cover,sources:[{provider:'gd-'+track.source,externalId:track.id,scope:'work',pageUrl:'https://music.gdstudio.xyz/',evidence:'confirmed'}],items:[{title:track.title,order:1,description:track.album,files:[{path:file}],posterPath:cover,attachments:lyric?[{path:lyric,role:'attachment'}]:[]}]});send();return result.resourceId}})

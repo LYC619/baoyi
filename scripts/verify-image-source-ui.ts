@@ -21,7 +21,7 @@ const env = electronTestEnv()
 const application=await _electron.launch({executablePath:executable,args:[...(packed?[]:[path.resolve('.')]),'--user-data-dir='+profile,'--disable-gpu'],env,timeout:30000})
 try{
   assert.equal(path.resolve(await application.evaluate(({app}:any)=>app.getPath('userData'))),profile)
-  await application.evaluate(({net,dialog}:any,{downloadRoot,png}:any)=>{
+  await application.evaluate(({net,dialog,session}:any,{downloadRoot,png}:any)=>{
     const state={calls:[] as string[],expired:false};(globalThis as any).__picaFixture=state
     dialog.showOpenDialog=async()=>({canceled:false,filePaths:[downloadRoot]})
     net.request=(options:any)=>{
@@ -37,7 +37,7 @@ try{
       })
       return request
     }
-    net.fetch=async(raw:string,init:any)=>{
+    const mockFetch=async(raw:string,init:any)=>{
       const url=new URL(raw);state.calls.push(url.pathname+url.search)
       const ok=(data:any)=>Response.json({code:200,data})
       if(url.pathname==='/auth/sign-in')return ok({token:'synthetic-token'})
@@ -51,11 +51,14 @@ try{
       if(url.pathname.startsWith('/comics/'))return ok({comic:row(url.pathname.split('/')[2],'榜单下载作品')})
       throw new Error('Unexpected fixture request: '+url.pathname)
     }
+    net.fetch=mockFetch
+    session.fromPartition('persist:image-source-network').fetch=mockFetch
   },{downloadRoot,png:pngImage(160,240,[70,95,150]).toString('base64')})
   const page=await application.firstWindow();page.setDefaultTimeout(15000)
   const errors:string[]=[];page.on('pageerror',(error:Error)=>errors.push(error.message))
   await page.waitForFunction(()=>!!window.baoyi?.image)
   await page.evaluate(()=>{location.hash='/image'})
+  await page.getByRole('button',{name:'漫画',exact:true}).click()
   await page.getByRole('button',{name:'在线漫画',exact:true}).click()
   await page.getByRole('button',{name:'哔咔 Pica',exact:true}).click()
   await page.getByLabel('用户名',{exact:true}).fill('fixture')

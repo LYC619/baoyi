@@ -383,10 +383,16 @@ export class DocumentFiles {
     const allItems = docs.list({ submodule: options.submodule })
 
     const items: DocumentOrganizePreviewItem[] = []
+    const claimedTargets = new Set<string>()
     let readyCount = 0
     let skipCount = 0
     let conflictCount = 0
     let missingCount = 0
+
+    const isInsideRoot = (target: string): boolean => {
+      const rel = path.relative(rootDir, target)
+      return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)
+    }
 
     for (const item of allItems) {
       const source = path.resolve(item.path)
@@ -412,11 +418,12 @@ export class DocumentFiles {
         ? path.join(rootDir, subDir, catDir, grpDir)
         : path.join(rootDir, subDir, catDir)
       const destination = path.join(targetDir, safeFileName)
+      const normDest = path.resolve(destination).toLowerCase()
 
       let status: 'ready' | 'skip' | 'conflict' | 'missing' = 'ready'
       let reason = ''
 
-      if (!destination.startsWith(rootDir + path.sep)) {
+      if (!isInsideRoot(destination)) {
         status = 'conflict'
         reason = '目标路径越界'
         conflictCount++
@@ -428,11 +435,12 @@ export class DocumentFiles {
         status = 'missing'
         reason = '源文件不存在'
         missingCount++
-      } else if (existsSync(destination)) {
+      } else if (existsSync(destination) || claimedTargets.has(normDest)) {
         status = 'conflict'
         reason = '目标位置已存在同名文件'
         conflictCount++
       } else {
+        claimedTargets.add(normDest)
         readyCount++
       }
 
@@ -504,7 +512,27 @@ export class DocumentFiles {
       }
     }
 
+    const resolvedRoot = path.resolve(options.rootDir)
+    const isWithinRoot = (candidate: string): boolean => {
+      const rel = path.relative(resolvedRoot, candidate)
+      return rel !== '' && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel)
+    }
+    const collectMissingDirs = async (targetDir: string): Promise<string[]> => {
+      const missing: string[] = []
+      let cur = path.resolve(targetDir)
+      while (isWithinRoot(cur)) {
+        const exists = await fs.lstat(cur).then(() => true, (err: any) => err?.code !== 'ENOENT')
+        if (exists) break
+        missing.push(cur)
+        const parent = path.dirname(cur)
+        if (parent === cur) break
+        cur = parent
+      }
+      return missing
+    }
+
     for (const item of candidates) {
+      const createdDirs = await collectMissingDirs(path.dirname(item.destination))
       try {
         await fs.mkdir(path.dirname(item.destination), { recursive: true })
         const plan = await this.plan(undefined, item.source, options.mode, item.destination)
@@ -519,6 +547,9 @@ export class DocumentFiles {
           operationId: op.id
         })
       } catch (err: any) {
+        for (const dir of createdDirs) {
+          await fs.rmdir(dir).catch(() => { /* best-effort */ })
+        }
         failed++
         results.push({
           id: item.id,

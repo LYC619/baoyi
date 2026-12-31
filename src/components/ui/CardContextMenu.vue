@@ -223,7 +223,7 @@ defineExpose({ openAt, closeMenu })
   flex: none;
   inline-size: var(--menu-icon-size);
   text-align: center;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-size: 12px;
 }
 .ctx-item[aria-checked='true']::before {

@@ -21,12 +21,18 @@ files:
   - '!node_modules/**/*'
   - 'node_modules/better-sqlite3/**/*'
   - 'node_modules/@napi-rs/**/*'
+  - 'node_modules/quickjs-emscripten/**/*'
+  - 'node_modules/quickjs-emscripten-core/**/*'
+  - 'node_modules/@jitl/**/*'
   - '!node_modules/better-sqlite3/deps/**/*'
   - '!node_modules/better-sqlite3/src/**/*'
   - '!node_modules/node-addon-api/**/*'
 
 asarUnpack:
   - '**/node_modules/better-sqlite3/**'
+  - '**/node_modules/quickjs-emscripten/**'
+  - '**/node_modules/quickjs-emscripten-core/**'
+  - '**/node_modules/@jitl/**'
 
 # 已知存档位置索引（scripts/build-save-manifest.ts 编译出来的，2 MB）。
 # 放进 resources 而不是打进 asar：它只在识别游戏时读一次，不该进 JS 包体，

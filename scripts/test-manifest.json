@@ -1518,6 +1518,18 @@
     "status": "pass"
   },
   {
+    "file": "verify-video-sources.ts",
+    "module": "video",
+    "kind": "unit",
+    "status": "pass"
+  },
+  {
+    "file": "verify-video-sources-ui.ts",
+    "module": "video",
+    "kind": "ui-dev",
+    "status": "pass"
+  },
+  {
     "file": "verify-video-library-scan.ts",
     "module": "video",
     "kind": "unit",

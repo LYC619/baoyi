@@ -43,11 +43,14 @@ export interface SearchConfig {
 /** 卡片标题用哪个名字打头，另一个降为副标题 */
 export type TitleLang = 'zh' | 'en'
 
+export type AppTheme = 'dark' | 'light' | 'ink-light' | 'ink-dark'
+
 export interface AppSettings {
   music_download_root?: string
   video_updates_weekly?: boolean
   video_updates_last_checked?: number
   ffmpeg_path?: string
+  yt_dlp_path?: string
   video_player_path?: string
   video_download_concurrency?: number
   video_download_connections?: number
@@ -163,9 +166,24 @@ export interface AppSettings {
    * 这一版按用户要求只做侧栏和墙。
    */
   hide_hentai: boolean
+  /** 隐私保护模式下的自定义隐藏范围规则（不触碰原文件，关闭隐私保护即恢复显示） */
+  privacy_rules?: PrivacyRules
   video_import_agent?: boolean
+  game_organize_root?: string
   video_organize_root?: string
-  theme: 'dark' | 'light'
+  /** 按作品 ID 记录已忽略的待处理问题键（如 metadata:description / poster / files / *） */
+  video_ignored_issues?: Record<string, string[]>
+  /** 自动忽略纯本地无在线来源视频的「缺简介」待处理提示（默认开启） */
+  video_ignore_local_missing_desc?: boolean
+  /** 图库总根目录（默认自动按 照片 / 杂图 / 漫画 三级落盘） */
+  image_library_root?: string
+  /** 图库各类型可选单独覆盖目录（留空时自动继承图库总根目录下的对应子目录） */
+  image_photo_root?: string
+  image_misc_root?: string
+  image_comic_root?: string
+  /** 在线漫画下载入库时自动过滤明显展会/汉化组噪音标签 */
+  image_filter_noisy_tags?: boolean
+  theme: AppTheme
   /** Interface language; independent from resource title preference. */
   language: 'system' | 'zh-CN' | 'en'
   view_mode: 'grid' | 'list'
@@ -176,9 +194,29 @@ export interface AppSettings {
    * 照样可以是网格或列表，所以不做成 view_mode 的第三个值。
    */
   group_by_category: boolean
+  /** 软件主界面的分组模式：不分组 / 按分类 / 按标签（未设置时平滑回落到 group_by_category） */
+  software_group_by?: 'none' | 'category' | 'tag'
   unused_days: number
   title_lang: TitleLang
   onboarded: boolean
+}
+
+export type PrivacyModuleKey = 'software' | 'game' | 'video' | 'image' | 'document'
+
+export interface PrivacyRules {
+  show_titlebar_toggle: boolean
+  hidden_modules: PrivacyModuleKey[]
+  video_categories: string[]
+  video_collections: string[]
+  hide_adult_video_sources: boolean
+  image_types: Array<'photo' | 'misc' | 'comic'>
+  image_group_ids: string[]
+  hide_online_comics: boolean
+  game_categories: string[]
+  software_categories: string[]
+  document_submodules: Array<'reading' | 'archive'>
+  document_category_ids: string[]
+  document_group_ids: string[]
 }
 
 /** 运行期全局任务的类别。任务中心只保存当前进程内的状态，不落库。 */
@@ -261,6 +299,8 @@ export interface DataStats {
   software: number
   games: number
   videos: number
+  images: number
+  documents: number
   /** 季集表的总行数，含缺文件的那些。它比影视条目数更能说明库有多大 */
   episodes: number
   units: number
@@ -354,6 +394,10 @@ export interface BaoyiApi {
     refreshIcons(): Promise<{ total: number; changed: number; manual: number; failed: number }>
     relocate(id: string, mode?: 'directory' | 'file'): Promise<SoftwareItem | null>
     pickLauncher(id: string): Promise<SoftwareItem | null>
+    /** 异步检查未归档软件的默认启动路径，返回路径已失效的条目 ID 列表 */
+    checkAvailability(): Promise<string[]>
+    /** 异步刷新外部启动/活跃时间（Windows UserAssist + 运行进程 + 目录配置 mtime） */
+    refreshActivity(force?: boolean): Promise<{ updated: number; checked: number }>
   }
   game: {
     pickBackground(id:string):Promise<GameItem|null>
@@ -469,6 +513,13 @@ export interface BaoyiApi {
     ): Promise<{ ok: boolean; message: string; item: GameItem | null }>
     rebuildCovers(ids?: string[]): Promise<{ processed: number; updated: number; failed: number }>
     onCoverProgress(cb: (progress: { processed: number; total: number; current: string; message: string }) => void): () => void
+    pickOrganizeRoot(): Promise<string | null>
+    organizePreview(ids?: string[], rootDir?: string): Promise<import('./game').GameOrganizePreview>
+    organizeApply(ids: string[], rootDir?: string): Promise<import('./game').GameOrganizeResult>
+    organizePlans(): Promise<import('./game').GameOrganizePlan[]>
+    organizeUndo(planId: string): Promise<import('./game').GameOrganizeUndoResult>
+    removePreview(ids: string[]): Promise<import('./game').GameRemovalPreview>
+    removeBatch(token: string, deleteFiles?: boolean): Promise<import('./game').GameRemovalBatchResult>
   }
   video: {
     preview:import('./video-preview').VideoPreviewApi
@@ -486,7 +537,7 @@ export interface BaoyiApi {
     restoreScraped(id: string, fields?: string[]): Promise<VideoItem | null>
     /** 只从库里移除，不动磁盘上的视频文件 */
     remove(id: string): Promise<void>
-    counts(): Promise<VideoCounts>
+    counts(query?: VideoQuery): Promise<VideoCounts>
     /** 剧集选中目录，电影选中文件 */
     revealInFolder(id: string): Promise<boolean | void>
     /**
@@ -509,6 +560,9 @@ export interface BaoyiApi {
     play(id: string): Promise<VideoPlayOutcome>
     /** 同上，指定某一集 */
     playEpisode(episodeId: string): Promise<VideoPlayOutcome>
+    historyList(scope?: 'all' | 'library' | 'discover', limit?: number): Promise<import('./video').VideoWatchHistoryEntry[]>
+    historyRemove(id: string): Promise<boolean>
+    historyClear(scope?: 'all' | 'library' | 'discover'): Promise<number>
     /** 选影视目录，可多选。取消返回空数组 */
     pickDirectories(): Promise<string[]>
     /**
@@ -526,7 +580,8 @@ export interface BaoyiApi {
     /** 一部剧的所有集，按季集号排。电影返回空数组 */
     episodes(id: string): Promise<Episode[]>
     searchSource(query: string): Promise<Array<{ videoCode: string; title: string; coverUrl: string }>>
-    scrapeEpisode(id: string, episodeId?: string, source?: string): Promise<{ episode: Episode | null; item: VideoItem | null; warnings: string[] }>
+    bindSource(id: string, input: {sourceId:string;remoteId:string}): Promise<void>
+    scrapeEpisode(id: string, episodeId?: string): Promise<{ episode: Episode | null; item: VideoItem | null; warnings: string[] }>
     pickEpisodeArtwork(id: string, role: 'poster' | 'thumbnail'): Promise<Episode | null>
     /** 把某一集的封面 / 预览图用作整部作品的封面 */
     useEpisodeArtwork(id: string, episodeId: string, role: 'poster' | 'thumbnail'): Promise<{ ok: boolean; message: string; item: VideoItem | null }>
@@ -540,7 +595,7 @@ export interface BaoyiApi {
       configure(options: import('../../electron/services/network/lan-media-server').LanWatchConfigureInput): Promise<import('../../electron/services/network/lan-media-server').LanWatchStatus>
       stop(): Promise<import('../../electron/services/network/lan-media-server').LanWatchStatus>
     }
-    taxonomy(hentai: boolean): Promise<import('./video-taxonomy').VideoTaxonomy>
+    taxonomy(hentai: boolean | 'video' | 'audio' | 'hentai'): Promise<import('./video-taxonomy').VideoTaxonomy>
     editTaxonomy(edit: import('./video-taxonomy').VideoTaxonomyEdit): Promise<number>
     bulkUpdate(ids: string[], patch: import('./video-management').VideoBulkPatch): Promise<number>
     importBundle(): Promise<(import('./video-library').VideoRegistrationResult & { scanResult?: VideoScanResult }) | null>
@@ -555,6 +610,40 @@ export interface BaoyiApi {
     relocateAsset(id: string): Promise<boolean>
     setDefaultAsset(episodeId: string, assetId: string): Promise<boolean>
     discovery: import('./video-discovery').DiscoveryApi
+    sources: {
+      list(includeDisabled?: boolean): Promise<import('./video-source').VideoSourceSummary[]>
+      browse(sourceId: string, params?: { page?: number; size?: number; category?: string }): Promise<import('./video-source').VideoSourcePage>
+      search(sourceId: string, params: { q: string; page?: number; size?: number; category?: string }): Promise<import('./video-source').VideoSourcePage>
+      detail(sourceId: string, itemId: string): Promise<import('./video-source').VideoSourceDetail>
+      playback(sourceId: string, itemId: string, ep?: string): Promise<import('./video-source').VideoSourcePlayInfo>
+      collect(payload: import('./video-source').VideoSourceCollectInput | { items: import('./video-source').VideoSourceCollectInput[]; shared?: { category?: string; collectionName?: string; tags?: string[] } }): Promise<any>
+      batchDownload(payload: import('./video-source').VideoSourceBatchDownloadInput): Promise<{ jobs: import('./video-workflow').VideoDownloadJob[]; failed: Array<{ sourceId: string; itemId: string; title: string; error: string }> }>
+      jobs(): Promise<import('./video-workflow').VideoDownloadJob[]>
+      cancelJob(id: string): Promise<boolean>
+      dismissJob(id: string): Promise<boolean>
+      authOpen(sourceId: string, targetUrl?: string, mode?: 'verify' | 'login'): Promise<{ ok: boolean; cookiesCount: number; userAgent: string; finalUrl: string }>
+      cookiesStatus(sourceId?: string): Promise<Array<{ sourceId: string; origin: string; count: number; updatedAt: number; hasUserAgent: boolean }>>
+      cookiesClear(sourceId: string, origin?: string): Promise<number>
+      proxyCover(resourceId: string): Promise<string>
+      playResource(resourceId: string, episodeId?: string): Promise<import('./video-source').VideoSourcePlayInfo & { resourceId: string; localEpisodeId?: string; episodes: Array<{ id: string; season: number; episode: number; title: string; positionSec: number; watchStatus: string }> }>
+      externalPlay(sourceId: string, itemId: string, ep?: string): Promise<{ ok: boolean; url: string; player: string }>
+      saveProgress(payload: { resourceId: string; sourceId?: string; episodeId?: string; remoteEpisodeId?: string; positionSec: number; durationSec?: number; watchStatus?: import('./video').WatchStatus }): Promise<{ ok: boolean }>
+      probeLines(sourceId: string, urls?: string[]): Promise<import('./video-source').VideoSourceLineProbeResult[]>
+      discoverMirrors(sourceId: string): Promise<import('./video-source').VideoSourceMirrorCandidate[]>
+      smartImport(payload: { input: string; name?: string; contentRating?: import('./video-source').VideoSourceContentRating; previewSubscription?: boolean }): Promise<{ detectedKind: 'hghubx-plugin' | 'tvbox-subscription' | 'maccms' | 'js-plugin'; imported: import('./video-source').VideoSourceSummary[]; rejected: Array<{ name: string; reason: string }>; preview?: import('./video-source').SubscriptionPreviewResult }>
+      previewSubscription(payload: { url?: string; jsonText?: string; contentRating?: import('./video-source').VideoSourceContentRating }): Promise<import('./video-source').SubscriptionPreviewResult>
+      probeSubscriptionSites(sites: Array<{ id: string; name: string; apiUrl: string }>): Promise<import('./video-source').SubscriptionProbeResult[]>
+      importSubscriptionSites(payload: { sites: Array<{ id?: string; name: string; apiUrl: string; contentRating?: import('./video-source').VideoSourceContentRating; categories?: import('./video-source').VideoSourceCatalogOption[] }>; defaultRating?: import('./video-source').VideoSourceContentRating }): Promise<{ imported: import('./video-source').VideoSourceSummary[]; rejected: Array<{ name: string; reason: string }> }>
+      registerPlugin(payload: { code: string; enabled?: boolean }): Promise<import('./video-source').VideoSourceSummary>
+      importSubscription(payload: { kind: 'maccms' | 'tvbox'; url?: string; jsonText?: string; name?: string; contentRating?: import('./video-source').VideoSourceContentRating }): Promise<{ imported: import('./video-source').VideoSourceSummary[]; rejected: Array<{ name: string; reason: string }> }>
+      toggle(sourceId: string, enabled: boolean): Promise<boolean>
+      remove(sourceId: string): Promise<boolean>
+      registerCrawler(payload?: { scriptPath?: string }): Promise<import('./video-source').VideoSourceSummary | null>
+      crawlerRun(payload: { sourceId: string; feed?: string; cursor?: string; limit?: number; collectToLibrary?: boolean; category?: string; collectionName?: string; tags?: string[] }): Promise<{ sourceId: string; feed: string; discovered: number; deduped: number; resolved: number; collected: number; items: import('./video-source').VideoCrawlerItem[]; nextCursor: string; circuitBroken: boolean; circuitReason?: string; itemErrors: Array<{ key: string; code: string; message: string }>; stderrTail: string[] }>
+      crawlerPreviews(sourceId: string): Promise<{ sourceId: string; feed: string; discovered: number; deduped: number; resolved: number; collected: number; items: import('./video-source').VideoCrawlerItem[]; nextCursor: string; circuitBroken: boolean; circuitReason?: string; itemErrors: Array<{ key: string; code: string; message: string }>; stderrTail: string[]; updatedAt: number } | null>
+      crawlerPreviewsClear(sourceId: string): Promise<boolean>
+      crawlerStop(sourceId: string): Promise<boolean>
+    }
     prepareDownload(input: { url?: string; resourceId?: string; discovery?: import('./video-discovery').DiscoverySelection }): Promise<import('./video-workflow').VideoDownloadDraft>
     checkLibraryUpdates(ids?: string[], startup?: boolean): Promise<import('./video-updates').VideoUpdateState>
     updateCheckStatus(): Promise<import('./video-updates').VideoUpdateState>
@@ -572,6 +661,7 @@ export interface BaoyiApi {
     revealDownloadJob(id: string): Promise<boolean>
     onDownloadJob(cb: (job: import('./video-workflow').VideoDownloadJob) => void): Unsubscribe
     onLibraryChanged(cb: (resourceId: string) => void): Unsubscribe
+    onProgressChanged(cb: (resourceId: string) => void): Unsubscribe
     /**
      * 改一集。改完整部剧的观看状态会跟着刷一遍，所以要把条目也拿回来 ——
      * 界面上那个「3/12 集」和侧栏计数都得跟着动。
@@ -594,6 +684,28 @@ export interface BaoyiApi {
     pickPoster(id: string): Promise<{ ok: boolean; message: string; item: VideoItem | null } | null>
     /** 撤掉海报，退回首字占位。磁盘上那份拷贝一起删 */
     clearPoster(id: string): Promise<VideoItem | null>
+    /** 预览旧作品目录规范化与封面归位计划 */
+    normalizeBundlesPreview(ids?: string[]): Promise<{
+      totalWorks: number
+      needsWork: number
+      entries: Array<{
+        resourceId: string
+        title: string
+        directory: string
+        legacyFiles: string[]
+        migrateWorkPoster: boolean
+        migrateEpisodePosters: number
+      }>
+    }>
+    /** 执行旧作品目录规范化与封面归位（把散在外部的主封面/单集封面归位到作品目录并清理旧根目录杂项） */
+    normalizeBundlesApply(ids?: string[]): Promise<{
+      processed: number
+      legacyCleaned: number
+      postersMigrated: number
+      warnings: string[]
+    }>
+    /** 为无在线源的纯本地视频用 FFmpeg 自动截帧作为封面 */
+    captureLocalCovers(ids: string[]): Promise<{ captured: number; failed: number; errors: string[] }>
     /** 解析播放器直链；返回短期源令牌，不返回签名 URL。 */
     downloadSources(id: string): Promise<VideoDownloadCatalog>
     download(request: VideoDownloadRequest): Promise<VideoDownloadResult>
@@ -717,6 +829,18 @@ export interface BaoyiApi {
     exportSnapshot(id: string): Promise<{ file: string; size: number; sha256: string } | null>
     storageUsage(): Promise<import('./storage').StorageUsage>
     clearBrowserCache(): Promise<import('./storage').BrowserCacheClearResult>
+    vaultInfo(): Promise<import('./storage').VaultInfo>
+    vaultOpen(): Promise<boolean>
+    vaultMigrate(): Promise<import('./storage').VaultSwitchResult>
+    vaultBind(): Promise<import('./storage').VaultSwitchResult>
+    vaultResetDefault(): Promise<import('./storage').VaultSwitchResult>
+    storageDashboard(): Promise<import('./storage').StorageDashboard>
+    moduleFolders(): Promise<import('./storage').BoundModuleFolder[]>
+    moduleFoldersUsage(): Promise<import('./storage').ModuleFolderUsage[]>
+    openBoundFolder(folderPath: string): Promise<boolean>
+    pruneSnapshots(keepCount?: number): Promise<import('./storage').SnapshotPruneResult>
+    remapPathsPreview(oldPrefix: string, newPrefix: string): Promise<import('./storage').PathRemapPreview>
+    remapPathsApply(oldPrefix: string, newPrefix: string): Promise<import('./storage').PathRemapResult>
     exportJson(): Promise<string | null>
     /** Validate and preview a full metadata backup, confirm, snapshot and restart. */
     restoreJson(): Promise<{ backupPath: string } | null>

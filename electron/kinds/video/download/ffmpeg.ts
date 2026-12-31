@@ -5,12 +5,14 @@
 import { execFileSync, spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
+import { isSafeLocalExecutablePath } from '../../../services/system/safe-dir.ts'
 
 let cached = ''
+const FFMPEG_BIN_RE = process.platform === 'win32' ? /^ffmpeg\.exe$/i : /^ffmpeg$/i
 
 export function validateFfmpeg(file: string): boolean {
   try {
-    if (!fs.statSync(file).isFile()) return false
+    if (!isSafeLocalExecutablePath(file, FFMPEG_BIN_RE)) return false
     return /^ffmpeg version /m.test(execFileSync(file, ['-version'], { encoding: 'utf8', windowsHide: true, timeout: 4000, maxBuffer: 128 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }))
   } catch { return false }
 }

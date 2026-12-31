@@ -1,9 +1,41 @@
 import path from 'node:path'
 import { protectSetting, revealSetting } from './setting-keys.ts'
+import { cloneDefaultPrivacyRules, sanitizePrivacyRules } from '../privacy/policy.ts'
 import type { AppSettings } from '../../../src/types/index.ts'
 import { listScanUnits, removeScanUnitsUnder } from './scan-units.ts'
 import type { SqlDb } from './schema.ts'
 import { transaction } from '../../workspace/validation.ts'
+
+const ALLOWED_VIDEO_ISSUE_KEYS = new Set(['poster', 'files', 'metadata:description', 'metadata:poster', 'download', '*'])
+const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  if (!val || typeof val !== 'object' || Array.isArray(val)) return false
+  const proto = Object.getPrototypeOf(val)
+  return proto === Object.prototype || proto === null
+}
+
+function sanitizeVideoIgnoredIssues(raw: unknown): Record<string, string[]> {
+  if (!isPlainRecord(raw)) return {}
+  const out: Record<string, string[]> = Object.create(null)
+  let count = 0
+  for (const [id, list] of Object.entries(raw)) {
+    if (count >= 5000) break
+    if (!id || !id.trim() || id.length > 128 || id.includes('\0') || FORBIDDEN_OBJECT_KEYS.has(id) || !Array.isArray(list)) continue
+    const clean = [
+      ...new Set(
+        list
+          .slice(0, 32)
+          .filter((v): v is string => typeof v === 'string' && ALLOWED_VIDEO_ISSUE_KEYS.has(v))
+      )
+    ]
+    if (clean.length) {
+      out[id] = clean
+      count++
+    }
+  }
+  return { ...out }
+}
 
 type Row = Record<string, any>
 
@@ -38,6 +70,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   game_scan_dirs: [],
   video_scan_dirs: [],
   video_import_agent: false,
+  game_organize_root: '',
   video_organize_root: '',
   video_download_root: '',
   video_download_quality: '',
@@ -45,6 +78,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   video_download_register: true,
   video_download_concurrency: 2,
   video_download_connections: 4,
+  ffmpeg_path: '',
+  yt_dlp_path: '',
   organize_root: '',
   save_backup_root: '',
   save_backup_keep: 10,
@@ -62,11 +97,20 @@ export const DEFAULT_SETTINGS: AppSettings = {
   builtin_pool_updated_at: 0,
   // 默认不藏。默认藏的话，装完看不见自己刮进来的东西，会当成刮削坏了
   hide_hentai: false,
+  privacy_rules: cloneDefaultPrivacyRules(),
+  video_ignored_issues: {},
+  video_ignore_local_missing_desc: true,
+  image_library_root: '',
+  image_photo_root: '',
+  image_misc_root: '',
+  image_comic_root: '',
+  image_filter_noisy_tags: false,
   theme: 'dark',
   language: 'system',
   view_mode: 'grid',
   video_card_size: 150,
   group_by_category: false,
+  software_group_by: 'none',
   unused_days: 60,
   title_lang: 'zh',
   onboarded: false
@@ -91,8 +135,24 @@ export function getSettings(d: SqlDb): AppSettings {
   return {
     ...DEFAULT_SETTINGS,
     ...stored,
+    software_group_by:
+      stored.software_group_by === 'category' || stored.software_group_by === 'tag' || stored.software_group_by === 'none'
+        ? stored.software_group_by
+        : stored.group_by_category
+          ? 'category'
+          : 'none',
     image_proxy: typeof stored.image_proxy === 'string' ? stored.image_proxy : (typeof stored.proxy === 'string' ? stored.proxy : ''),
     image_builtin_hosts: stored.image_builtin_hosts !== false,
+    image_library_root: typeof stored.image_library_root === 'string' ? stored.image_library_root : '',
+    image_photo_root: typeof stored.image_photo_root === 'string' ? stored.image_photo_root : '',
+    image_misc_root: typeof stored.image_misc_root === 'string' ? stored.image_misc_root : '',
+    image_comic_root: typeof stored.image_comic_root === 'string' ? stored.image_comic_root : '',
+    game_organize_root: typeof stored.game_organize_root === 'string' ? stored.game_organize_root : '',
+    image_filter_noisy_tags: stored.image_filter_noisy_tags === true,
+    video_ignore_local_missing_desc: stored.video_ignore_local_missing_desc !== false,
+    video_ignored_issues: sanitizeVideoIgnoredIssues(stored.video_ignored_issues),
+    privacy_rules: sanitizePrivacyRules(stored.privacy_rules),
+    theme: stored.theme === 'light' || stored.theme === 'dark' || stored.theme === 'ink-light' || stored.theme === 'ink-dark' ? stored.theme : 'dark',
     builtin_cloudflare_ips: Array.isArray(stored.builtin_cloudflare_ips) ? stored.builtin_cloudflare_ips.filter((v: unknown) => typeof v === 'string') : [],
     builtin_custom_ips: typeof stored.builtin_custom_ips === 'string' ? stored.builtin_custom_ips : '',
     jm_api_hosts: Array.isArray(stored.jm_api_hosts) ? stored.jm_api_hosts.filter((v: unknown) => typeof v === 'string') : [],
@@ -110,7 +170,55 @@ export function patchSettings(d: SqlDb, patch: Partial<AppSettings>): AppSetting
     if (key !== 'scan_dirs' && !Object.hasOwn(DEFAULT_SETTINGS, key)) throw new Error('未知设置项：' + key)
   }
   if(patch.music_download_root!==undefined&&(typeof patch.music_download_root!=='string'||patch.music_download_root!==''&&!path.isAbsolute(patch.music_download_root)))throw new Error('音乐保存目录必须是绝对路径')
-  if(patch.video_player_path!==undefined&&(typeof patch.video_player_path!=='string'||(patch.video_player_path!==''&&(!path.isAbsolute(patch.video_player_path)||!/\.exe$/i.test(patch.video_player_path)))))throw new Error('视频播放器路径必须是本地 .exe 程序路径')
+  for (const key of ['image_library_root', 'image_photo_root', 'image_misc_root', 'image_comic_root', 'game_organize_root'] as const) {
+    const rawVal = patch[key]
+    if (rawVal !== undefined) {
+      const label = key === 'game_organize_root' ? '游戏整理目标目录' : '图库根目录'
+      if (typeof rawVal !== 'string' || rawVal.length > 4096) throw new Error(`${label}必须是本地绝对路径`)
+      const val = rawVal.trim()
+      if (val !== '') {
+        if (
+          !path.isAbsolute(val) ||
+          !/^[a-zA-Z]:[\\/]/.test(val) ||
+          val.startsWith('\\\\') ||
+          val.split(/[\\/]/).includes('..')
+        ) {
+          throw new Error(`${label}必须是本地绝对路径`)
+        }
+        const resolved = path.resolve(val)
+        if (resolved === path.parse(resolved).root) {
+          throw new Error(`不能直接将磁盘根目录设为${label}，请选择子文件夹`)
+        }
+        patch = { ...patch, [key]: resolved }
+      } else {
+        patch = { ...patch, [key]: '' }
+      }
+    }
+  }
+  if (patch.theme !== undefined && !['dark', 'light', 'ink-light', 'ink-dark'].includes(patch.theme)) {
+    throw new Error('不支持的主题名称')
+  }
+  if (patch.video_ignore_local_missing_desc !== undefined && typeof patch.video_ignore_local_missing_desc !== 'boolean') {
+    throw new Error('本地视频缺简介忽略设置必须为开关值')
+  }
+  if (patch.image_filter_noisy_tags !== undefined && typeof patch.image_filter_noisy_tags !== 'boolean') {
+    throw new Error('标签过滤设置必须为开关值')
+  }
+  if (patch.video_ignored_issues !== undefined) {
+    if (!isPlainRecord(patch.video_ignored_issues)) {
+      throw new Error('忽略问题记录格式无效')
+    }
+    patch = { ...patch, video_ignored_issues: sanitizeVideoIgnoredIssues(patch.video_ignored_issues) }
+  }
+  if (patch.privacy_rules !== undefined) {
+    if (!isPlainRecord(patch.privacy_rules)) {
+      throw new Error('隐私隐藏规则格式无效')
+    }
+    patch = { ...patch, privacy_rules: sanitizePrivacyRules(patch.privacy_rules) }
+  }
+  if(patch.video_player_path!==undefined&&(typeof patch.video_player_path!=='string'||(patch.video_player_path!==''&&(!path.isAbsolute(patch.video_player_path)||patch.video_player_path.startsWith('\\\\')||/^\\\\[?.]\\/.test(patch.video_player_path)||!/\.exe$/i.test(patch.video_player_path)))))throw new Error('视频播放器路径必须是本地 .exe 程序路径')
+  if(patch.ffmpeg_path!==undefined&&(typeof patch.ffmpeg_path!=='string'||(patch.ffmpeg_path!==''&&(!path.isAbsolute(patch.ffmpeg_path)||patch.ffmpeg_path.startsWith('\\\\')||/^\\\\[?.]\\/.test(patch.ffmpeg_path)||!/^ffmpeg(?:\.exe)?$/i.test(path.basename(patch.ffmpeg_path))))))throw new Error('FFmpeg 路径必须是本地 ffmpeg 可执行文件')
+  if(patch.yt_dlp_path!==undefined&&(typeof patch.yt_dlp_path!=='string'||(patch.yt_dlp_path!==''&&(!path.isAbsolute(patch.yt_dlp_path)||patch.yt_dlp_path.startsWith('\\\\')||/^\\\\[?.]\\/.test(patch.yt_dlp_path)||!/^yt-dlp(?:\.exe)?$/i.test(path.basename(patch.yt_dlp_path))))))throw new Error('yt-dlp 路径必须是本地 yt-dlp 可执行文件')
   if(patch.video_updates_weekly!==undefined&&typeof patch.video_updates_weekly!=='boolean')throw new Error('每周检查设置必须为开关值')
   if(patch.video_updates_last_checked!==undefined&&(!Number.isSafeInteger(patch.video_updates_last_checked)||patch.video_updates_last_checked<0))throw new Error('检查时间无效')
   for(const [key,max] of [['video_download_concurrency',4],['video_download_connections',8]] as const){
@@ -122,6 +230,7 @@ export function patchSettings(d: SqlDb, patch: Partial<AppSettings>): AppSetting
   const next: AppSettings = {
     ...current,
     ...patch,
+    privacy_rules: patch.privacy_rules !== undefined ? sanitizePrivacyRules(patch.privacy_rules) : sanitizePrivacyRules(current.privacy_rules),
     ai: { ...current.ai, ...(patch.ai ?? {}) },
     search: { ...current.search, ...(patch.search ?? {}) },
     tmdb: { ...current.tmdb, ...(patch.tmdb ?? {}) }

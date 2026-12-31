@@ -99,11 +99,14 @@ export async function moveDir(from: string, to: string): Promise<MoveOutcome> {
     }
   }
 
-  // 跨盘：先整棵复制过去
+  // 跨盘：先整棵复制过去（绝不在 EEXIST 时删除目标位置原有目录）
   try {
     await fsp.cp(from, to, { recursive: true, errorOnExist: true, force: false, verbatimSymlinks: true })
   } catch (err: any) {
-    // 复制失败要把半成品清掉，否则下次进来会被当成「目标已存在」而永远跳过
+    if (err?.code === 'EEXIST') {
+      return { ok: false, note: `目标已存在同名文件夹，跳过：${to}` }
+    }
+    // 仅在由本次创建但半途失败时清理半成品，否则下次进来会被当成「目标已存在」
     await fsp.rm(to, { recursive: true, force: true }).catch(() => { /* best-effort */ })
     return { ok: false, note: `复制失败：${err?.code ?? err?.message ?? '未知错误'}` }
   }

@@ -6,6 +6,7 @@ import { PROJECT_CATEGORIES, type ProjectItem } from '@/types/project'
 import { filterProjects } from '@/utils/project-view'
 export const useProjectStore=defineStore('project',()=>{
   const items=ref<ProjectItem[]>([]),loading=ref(false),error=ref(''),search=ref(''),category=ref(''),group=ref(''),source=ref(''),state=ref(''),pinned=ref(false),sort=ref('recent')
+  const icons=ref<Record<string,string>>({})
   const availability=ref(''),layout=ref('cards'),tag=ref('')
   const view={search,category,group,source,state,pinned,sort,availability,layout,tag}
   try{const saved=JSON.parse(sessionStorage.getItem('project-catalog-view')||'{}');for(const [key,field] of Object.entries(view)){if(typeof saved[key]===typeof field.value)(field as {value:unknown}).value=saved[key]}}catch { /* 偏好缺失或无法解析时使用当前默认视图。 */ }
@@ -20,9 +21,9 @@ export const useProjectStore=defineStore('project',()=>{
     if(!window.baoyi?.project)return
     if(!subscribed){subscribed=true;window.baoyi.project.onChanged(()=>void refresh())}
     const token=++revision;loading.value=true
-    try{const rows=await window.baoyi.project.list();const taxonomy=await window.baoyi.categories.list('project');if(token===revision){items.value=rows;savedCategories.value=taxonomy.map(c=>c.name);error.value=''}}catch(e){if(token===revision)error.value=errorMessage(e)}finally{if(token===revision)loading.value=false}
+    try{const rows=await window.baoyi.project.list();const taxonomy=await window.baoyi.categories.list('project');if(token===revision){items.value=rows;icons.value=Object.fromEntries(taxonomy.map(c=>[c.name,c.icon]));savedCategories.value=taxonomy.map(c=>c.name);error.value=''}}catch(e){if(token===revision)error.value=errorMessage(e)}finally{if(token===revision)loading.value=false}
   }
   const shown=computed(()=>filterProjects(items.value,{search:search.value,category:category.value,group:group.value,source:source.value,state:state.value,pinned:pinned.value,availability:availability.value,sort:sort.value,tag:tag.value}))
   const groups=computed(()=>[...new Set(items.value.map(i=>i.group).filter(Boolean))].sort())
-  return {items,categories,loading,error,search,category,group,source,state,pinned,sort,availability,layout,tag,shown,groups,refresh}
+  return {items,icons,categories,loading,error,search,category,group,source,state,pinned,sort,availability,layout,tag,shown,groups,refresh}
 })

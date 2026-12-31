@@ -1,8 +1,7 @@
 import { tr } from '../services/system/language.ts'
 import { app, dialog, nativeImage, shell, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
 import fs from 'node:fs'
-import path from 'node:path'
-import { createHash } from 'node:crypto'
+import { writePosterBuffer } from '../services/media/artwork-files.ts'
 import { getDb, postersDir } from '../services/storage/database.ts'
 import { getSettings, patchSettings } from '../services/storage/settings-store.ts'
 import { createVideoWorkflow } from '../kinds/video/download/workflow.ts'
@@ -12,7 +11,6 @@ import { videoTransferOptions } from '../kinds/video/download/options.ts'
 import { transferVideo } from '../kinds/video/download/transfer.ts'
 import { fetchHanimeResource } from '../kinds/video/hentai/hanime.ts'
 import { HANIME_BROWSER_UA, isHanimeHost, isHanimeMediaCdnHost } from '../services/hanime/hanime-network-rules.ts'
-import { atomicWrite } from '../kinds/video/bundle.ts'
 import { getVideoWorkLibrary, relocateVideoAsset, setDefaultVideoAsset } from '../kinds/video/library.ts'
 import { syncVideoWorkFiles } from '../kinds/video/local-sync.ts'
 import { previewVideoCollectionName, renameVideoCollection } from '../kinds/video/collection-name.ts'
@@ -28,8 +26,10 @@ import { registerDiscoveryIpc } from './video-discovery.ts'
 import { onlineFetch } from '../services/network/online-network.ts'
 import { inspectDownloadCaches, clearDownloadCaches } from '../kinds/video/download/cache-management.ts'
 import {createVideoUpdateCheck} from '../kinds/video/update-check.ts'
+import {queueEpisodeThumbnails} from '../kinds/video/episode-thumbnail.ts'
 import {libraryRestoreInProgress} from './library-backup.ts'
-import { optBool, optRecord, optStringArray, reqId, reqRecord, reqString } from './validate.ts'
+import { optBool, optRecord, optStringArray, reqEnum, reqId, reqRecord, reqString } from './validate.ts'
+import type { createUnifiedVideoDownloadWorkflow } from '../kinds/video/download/unified-workflow.ts'
 
 /** 装成一个普通 Chrome。图床常带 Cloudflare 防盗链：缺 UA / Referer 直接 403。 */
 const POSTER_UA = HANIME_BROWSER_UA
@@ -87,13 +87,7 @@ export function registerVideoWorkflowIpc(getWindow: () => BrowserWindow | null, 
         for (;;) { const value = await reader.read(); if (value.done) break; size += value.value.length; if (size > 15 * 1024 * 1024) throw new Error('封面超过 15 MB'); chunks.push(value.value) }
       } finally { await reader.cancel().catch(() => { /* best-effort */ }); reader.releaseLock() }
       const bytes = Buffer.concat(chunks)
-      const decoded = nativeImage.createFromBuffer(bytes)
-      if (decoded.isEmpty() || decoded.getSize().width < 64 || decoded.getSize().height < 64) throw new Error('封面无法解码或尺寸过小')
-      const artworkDir = directory && fs.existsSync(directory) ? path.join(directory, '.baoyi', 'artwork') : postersDir()
-      fs.mkdirSync(artworkDir, { recursive: true })
-      const file = path.join(artworkDir, createHash('sha256').update(bytes).digest('hex').slice(0, 24) + '.png')
-      if (!fs.existsSync(file)) atomicWrite(file, decoded.toPNG())
-      return file
+      return writePosterBuffer(bytes, directory, postersDir())
     },
     onChange: job => { if (visible(job)) send('video-workflow:changed', job) },
     onLibraryChange: id => send('video:library-changed', id)
@@ -109,9 +103,14 @@ export function registerVideoWorkflowIpc(getWindow: () => BrowserWindow | null, 
       if (!ffmpeg) throw new Error('没有找到 FFmpeg。请到设置 → 下载与缓存重新检测或选择 ffmpeg.exe。PotPlayer 可播放 m3u8，但下载为 MP4 仍需要 FFmpeg。')
       return downloadHls({ url, destination, headers, signal, fetch: discoveryFetch, ffmpeg, onProgress })
     } })
-  registerDiscoveryIpc(getWindow, ipcMain, catalogue, getDb(), workflowOptions.savePoster!)
+  let unified: ReturnType<typeof createUnifiedVideoDownloadWorkflow>
+  registerDiscoveryIpc(getWindow, ipcMain, catalogue, getDb(), workflowOptions.savePoster!, input => {
+    if (!unified) throw new Error('下载服务尚未就绪')
+    return unified.enqueueDirectStream(input)
+  })
   const workerFor = (id: string) => typeof id === 'string' && id.startsWith('discovery-') ? discovery : workflow
-  const allJobs = () => [...workflow.list(), ...discovery.list()].sort((a, b) => b.updatedAt - a.updatedAt)
+  const jobWorker = (id: string) => id.startsWith('unified-') ? unified : workerFor(id)
+  const allJobs = () => [...workflow.list(), ...discovery.list(), ...(unified?.list() ?? [])].sort((a, b) => b.updatedAt - a.updatedAt)
   const updates=createVideoUpdateCheck({db:getDb(),hidden:()=>getSettings(getDb()).hide_hentai,ready:()=>!libraryRestoreInProgress(),
     resolve:(code,signal)=>loadVideoWork(code,{signal}),jobs:allJobs,
     weekly:()=>({enabled:getSettings(getDb()).video_updates_weekly===true,last:getSettings(getDb()).video_updates_last_checked||0}),
@@ -150,15 +149,20 @@ export function registerVideoWorkflowIpc(getWindow: () => BrowserWindow | null, 
     if (!after?.canClear || JSON.stringify(after.directories) !== JSON.stringify(before.directories) || after.bytes !== before.bytes) throw new Error('缓存状态已变化，请刷新后重新确认')
     return { cleared: true, bytes: clearDownloadCaches(current, jobs) }
   })
-  ipcMain.handle('video-workflow:retry', (event, id: string, stage: VideoJobRetry) => { assertMain(event); const safeId = reqId(id); return workerFor(safeId).retry(safeId, reqString(stage, 'stage', { max: 64 }) as VideoJobRetry) })
-  ipcMain.handle('video-workflow:cancel', (event, id: string) => { assertMain(event); const safeId = reqId(id); return workerFor(safeId).cancel(safeId) })
-  ipcMain.handle('video-workflow:dismiss', (event, id: string) => { assertMain(event); const safeId = reqId(id); return workerFor(safeId).dismiss(safeId) })
+  ipcMain.handle('video-workflow:retry', (event, id: string, stage: VideoJobRetry) => { assertMain(event); const safeId = reqId(id); return jobWorker(safeId).retry(safeId, reqEnum(stage, ['remaining','metadata','registration'] as const, 'stage')) })
+  ipcMain.handle('video-workflow:cancel', (event, id: string) => { assertMain(event); const safeId = reqId(id); return jobWorker(safeId).cancel(safeId) })
+  ipcMain.handle('video-workflow:dismiss', (event, id: string) => { assertMain(event); const safeId = reqId(id); return jobWorker(safeId).dismiss(safeId) })
   ipcMain.handle('video-workflow:reveal', async (event, id: string) => {
     assertMain(event); const job = allJobs().find(job => job.id === reqId(id))
     if (!job || !job.directory || !fs.existsSync(job.directory)) return false
     return !(await shell.openPath(job.directory))
   })
-  ipcMain.handle('video:library', (event, id: string) => { assertMain(event); return getVideoLibrary(reqId(id)) })
+  ipcMain.handle('video:library', (event, id: string) => {
+    assertMain(event)
+    const library = getVideoLibrary(reqId(id)), db = getDb()
+    void queueEpisodeThumbnails(db,library,getSettings(db),postersDir,work=>send('video:library-changed',work),()=>!libraryRestoreInProgress() && getDb()===db)
+    return library
+  })
   ipcMain.handle('video:sync-files', (event, id: string) => {
     assertMain(event)
     const result = syncVideoWorkFiles(getDb(), reqId(id), { roots: getSettings(getDb()).video_scan_dirs })
@@ -214,8 +218,14 @@ export function registerVideoWorkflowIpc(getWindow: () => BrowserWindow | null, 
     send('video:library-changed', asset.resource_id)
     return { ok: true, message: '', item: getVideoItem(asset.resource_id), episode: link ? getEpisode(getDb(), link.episode_id) : null }
   })
-  return { resetHistory: () => { workflow.clearHistory(); discovery.clearHistory() }, stop: async () => {
-    for (const job of allJobs()) if (job.status === 'running' || job.status === 'queued') workerFor(job.id).cancel(job.id)
-    await Promise.all([updates.stop(), workflow.idle(), discovery.idle()])
-  } }
+  return {
+    catalogue,
+    savePoster: workflowOptions.savePoster!,
+    bindUnified(worker: typeof unified) { unified = worker },
+    resetHistory: () => { workflow.clearHistory(); discovery.clearHistory(); unified.clearHistory() },
+    stop: async () => {
+      for (const job of allJobs()) if (job.status === 'running' || job.status === 'queued') jobWorker(job.id).cancel(job.id)
+      await Promise.all([updates.stop(), workflow.idle(), discovery.idle()])
+    }
+  }
 }

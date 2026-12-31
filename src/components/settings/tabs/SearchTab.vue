@@ -111,7 +111,7 @@ function currentSearchConfig() {
  * 直接认不出来。用户填 Key 的意图就是要用搜索，没有第二种解释。
  *
  * 只在这个**跨越**上自动开，不是「只要 Key 有效就开」—— 后者会把用户刚刚
- * 主动关掉的开关又扳回去（开关本身是即时落盘的，见 toggleSearch）。
+ * 主动关掉的开关又扳回去（开关本身是即时保存到本地的，见 toggleSearch）。
  */
 async function saveSearch(): Promise<void> {
   const autoOn = !usable(settings.settings.search) && searchUsable.value && !searchEnabled.value
@@ -120,7 +120,7 @@ async function saveSearch(): Promise<void> {
   success(autoOn ? tr("搜索配置已保存，并已自动启用") : tr("搜索配置已保存"))
 }
 
-/** 开关自己改动时也要落盘，否则关掉之后不重启就还是开着的 */
+/** 开关自己改动时也要保存到本地，否则关掉之后不重启就还是开着的 */
 async function toggleSearch(): Promise<void> {
   if (!searchUsable.value) {
     searchEnabled.value = false
@@ -154,7 +154,7 @@ async function testSearchConn(): Promise<void> {
       <span>{{ searchEnabled && searchUsable ? $t('已启用') : $t('已关闭') }}</span>
     </label>
   </div>
-  <p class="sec-desc">{{ $t("AI 识别软件、游戏或影视时，可使用联网搜索查证本地资料中没有的信息。 这些配置在支持联网搜索的模块间共用；影视的 TMDB 资料源在“影视刮削”中单独设置。") }}</p>
+  <p class="sec-desc">{{ $t("AI 识别软件、游戏或影视时，可使用联网搜索查证本地资料中没有的信息。 这些配置在支持联网搜索的模块间共用；影视的 TMDB 资料源在“影视补全资料”中单独设置。") }}</p>
   <p v-if="switchHint" class="hint hint--block">{{ switchHint }}。</p>
 
   <div class="form">

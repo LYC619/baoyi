@@ -18,12 +18,19 @@ export const MASTERY_OPTIONS = MASTERY_ORDER.map((value) => ({
   label: MASTERY_META[value].label
 }))
 
+export type SoftwareGroupMode = 'none' | 'category' | 'tag'
+
 export function useFilter() {
   const store = useSoftwareStore()
   const settings = useSettingsStore()
 
   const viewMode = computed(() => settings.settings.view_mode)
-  const groupByCategory = computed(() => settings.settings.group_by_category)
+  const groupMode = computed<SoftwareGroupMode>(() => {
+    const mode = settings.settings.software_group_by
+    if (mode === 'none' || mode === 'category' || mode === 'tag') return mode
+    return settings.settings.group_by_category ? 'category' : 'none'
+  })
+  const groupByCategory = computed(() => groupMode.value === 'category')
 
   function setMastery(value: MasteryLevel | ''): void {
     store.mastery = store.mastery === value ? '' : value
@@ -40,23 +47,40 @@ export function useFilter() {
   }
 
   /** 分组只改排布，不改查询 —— 卡片还是那一批，不用重新 load */
+  async function setGroupMode(mode: SoftwareGroupMode): Promise<void> {
+    await settings.patch({
+      software_group_by: mode,
+      group_by_category: mode === 'category'
+    })
+  }
+
   async function toggleGroupByCategory(): Promise<void> {
-    await settings.patch({ group_by_category: !settings.settings.group_by_category })
+    await setGroupMode(groupMode.value === 'category' ? 'none' : 'category')
   }
 
   const hasActiveFilter = computed(
-    () => Boolean(store.mastery) || Boolean(store.keyword.trim())
+    () =>
+      Boolean(store.mastery) ||
+      Boolean(store.keyword.trim()) ||
+      store.portableOnly ||
+      store.unusedOnly ||
+      store.pendingOnly
   )
 
   function resetFilters(): void {
     store.mastery = ''
     store.keyword = ''
+    store.portableOnly = false
+    store.unusedOnly = false
+    store.pendingOnly = false
     void store.load()
   }
 
   return {
     viewMode,
     setViewMode,
+    groupMode,
+    setGroupMode,
     groupByCategory,
     toggleGroupByCategory,
     setMastery,

@@ -46,6 +46,9 @@ export const GAME_META_SQL = `
       CHECK (play_status IN ('unplayed', 'playing', 'completed', 'shelved')),
     total_playtime_sec INTEGER NOT NULL DEFAULT 0,
     last_played_at INTEGER NOT NULL DEFAULT 0,
+    favorite INTEGER NOT NULL DEFAULT 0,
+    rating REAL NOT NULL DEFAULT 0,
+    review TEXT NOT NULL DEFAULT '',
 
     save_paths TEXT NOT NULL DEFAULT '[]',
     linked_files TEXT NOT NULL DEFAULT '[]'
@@ -101,6 +104,9 @@ export const GAME_VIEW_SQL = `
     COALESCE(m.play_status, 'unplayed') AS play_status,
     COALESCE(m.total_playtime_sec, 0) AS total_playtime_sec,
     COALESCE(m.last_played_at, 0) AS last_played_at,
+    COALESCE(m.favorite, 0) AS favorite,
+    COALESCE(m.rating, 0) AS rating,
+    COALESCE(m.review, '') AS review,
     COALESCE(m.save_paths, '[]') AS save_paths,
     COALESCE(m.linked_files, '[]') AS linked_files
   FROM resource r
@@ -130,7 +136,10 @@ export const gameSchema: KindSchema = {
       ['cover_detail', "TEXT NOT NULL DEFAULT ''"],
       ['identity_name', "TEXT NOT NULL DEFAULT ''"],
       ['identity_query', "TEXT NOT NULL DEFAULT ''"],
-      ['identity_confirmed', 'INTEGER NOT NULL DEFAULT 0']
+      ['identity_confirmed', 'INTEGER NOT NULL DEFAULT 0'],
+      ['favorite', 'INTEGER NOT NULL DEFAULT 0'],
+      ['rating', 'REAL NOT NULL DEFAULT 0'],
+      ['review', "TEXT NOT NULL DEFAULT ''"]
     ]
     for (const [name, type] of additions) if (!columns.has(name)) d.exec(`ALTER TABLE game_meta ADD COLUMN ${name} ${type}`)
     // 旧版本的 game 视图没有新增字段，重建后让查询立即看到完整形状。

@@ -144,10 +144,11 @@ export interface VideoRelocateApplyRequest {
   preview: VideoRelocatePreview
 }
 
-/** 统一移动（实测第三轮）：把已入库作品挪成「整理根目录 / 收藏分组 / 作品文件夹」 */
+/** 统一移动：把已入库作品挪成「整理根目录 / 类型 / 分组 / 作品文件夹」 */
 export interface VideoLayoutEntry {
   resourceId: string
   title: string
+  category?: string
   group: string
   from: string
   to: string

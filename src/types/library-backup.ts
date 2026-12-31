@@ -66,14 +66,15 @@ export const LIBRARY_BACKUP_COLUMNS = {
   image_download_jobs: { id: 'text', status: 'text', updated_at: 'integer', payload: 'text' },
   software_meta: {
     resource_id: 'text', file_description: 'text?', company: 'text?', version: 'text?',
-    launchers: 'text?', is_portable: 'integer?', move_risk: 'text?', link_target: 'text?', category_locked: 'integer'
+    launchers: 'text?', is_portable: 'integer?', move_risk: 'text?', link_target: 'text?', category_locked: 'integer', favorite: 'integer'
   },
   game_notes:{id:'text',resource_id:'text',title:'text',body:'text',sort:'integer',created_at:'integer',updated_at:'integer'},
   game_meta: {
     resource_id: 'text', cover_focus:'text', cover_path: 'text?', background_path: 'text?', cover_source: 'text',
     cover_source_url: 'text', cover_status: 'text', cover_detail: 'text', identity_name: 'text',
     identity_query: 'text', identity_confirmed: 'integer', play_status: 'text',
-    total_playtime_sec: 'integer', last_played_at: 'integer', save_paths: 'text', linked_files: 'text'
+    total_playtime_sec: 'integer', last_played_at: 'integer', favorite: 'integer', rating: 'real', review: 'text',
+    save_paths: 'text', linked_files: 'text'
   },
   video_meta: {
     media_kind: 'text',
@@ -83,7 +84,8 @@ export const LIBRARY_BACKUP_COLUMNS = {
     resolution: 'text', video_codec: 'text', source: 'text', release_group: 'text',
     audio_tracks: 'text', subtitle_tracks: 'text', parts: 'text', linked_files: 'text',
     tmdb_id: 'text', imdb_id: 'text', douban_id: 'text', douban_rating: 'real', hanime_id: 'text',
-    original_description: 'text', hanime_tags: 'text', user_edited: 'text'
+    original_description: 'text', hanime_tags: 'text', user_edited: 'text',
+    storage_state: 'text', remote_source_id: 'text', remote_id: 'text', remote_cover_url: 'text', remote_play_url: 'text'
   },
   episode: {
     published_at: 'integer', studio: 'text',
@@ -112,6 +114,16 @@ export const LIBRARY_BACKUP_COLUMNS = {
   video_download_jobs: { id: 'text', status: 'text', updated_at: 'integer', payload: 'text' },
   video_discovery_sources: { id: 'text', updated_at: 'integer', payload: 'text' },
   video_discovery_marks: { source_id: 'text', entry_id: 'text', payload: 'text' },
+  video_source_plugins: {
+    id: 'text', kind: 'text', name: 'text', version: 'text', enabled: 'integer',
+    content_rating: 'text', manifest_json: 'text', code_or_config: 'text', storage_json: 'text',
+    updated_at: 'integer', created_at: 'integer'
+  },
+  video_watch_history: {
+    id: 'text', entry_kind: 'text', resource_id: 'text', episode_id: 'text', source_id: 'text',
+    remote_id: 'text', title: 'text', episode_title: 'text', cover_url: 'text', poster_path: 'text',
+    category: 'text', content_rating: 'text', position_sec: 'integer', duration_sec: 'integer', watched_at: 'integer'
+  },
   task_records: {
     id: 'text', kind: 'text', title: 'text', status: 'text', started_at: 'integer', finished_at: 'integer',
     processed: 'integer', total: 'integer', percent: 'integer', current: 'text', message: 'text', error: 'text', events: 'text'
@@ -119,7 +131,7 @@ export const LIBRARY_BACKUP_COLUMNS = {
   video_organize_journal: {
     id: 'text', resource_id: 'text', kind: 'text', status: 'text', created_at: 'integer', updated_at: 'integer', data: 'text'
   },
-  categories: { id: 'text', kind: 'text', name: 'text', description: 'text?', icon: 'text?', sort_order: 'integer?' },
+  categories: { id: 'text', kind: 'text', name: 'text', description: 'text?', icon: 'text?', sort_order: 'integer?', show_in_all: 'integer' },
   tags: { id: 'integer', kind: 'text', name: 'text', source: 'text?', created_at: 'integer' },
   organize_plans: { id: 'text', created_at: 'integer', root: 'text', undone_at: 'integer?', steps: 'text?' },
   save_backups: {

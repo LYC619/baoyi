@@ -15,7 +15,8 @@ import ImagePageMetadata from './ImagePageMetadata.vue'
 const props = withDefaults(defineProps<{ item: ImageItem; pages: ImagePage[]; startId?: string; siblings?: ImageItem[] }>(), { startId: '', siblings: () => [] })
 const emit = defineEmits<{ close: [] }>()
 const reader = useImageReader()
-const maximized = ref(false), minimized = ref(false), position = ref<{left:number;top:number}|null>(null)
+const maximized = ref(typeof localStorage !== 'undefined' && localStorage.getItem('baoyi.image.reader.maximized') === '1'), minimized = ref(false), position = ref<{left:number;top:number}|null>(null)
+watch(maximized, val => { try { localStorage.setItem('baoyi.image.reader.maximized', val ? '1' : '0') } catch { /* best-effort */ } })
 const barLayout = ref<'sides' | 'bars'>(typeof localStorage !== 'undefined' && localStorage.getItem('baoyi.image.reader.layout') === 'bars' ? 'bars' : 'sides')
 watch(barLayout, val => { try { localStorage.setItem('baoyi.image.reader.layout', val) } catch { /* best-effort */ } })
 let windowDrag: {x:number;y:number;left:number;top:number} | undefined
@@ -33,10 +34,15 @@ const jumpPage = ref<number|string>(index.value + 1)
 const prefs = ref({ ...DEFAULT_IMAGE_PREFERENCES }), customized = ref(false), rotation = ref(0), error = ref(''), idle = ref(false)
 const panel = ref<'settings' | 'bookmarks' | ''>(''), bookmarks = ref<ImageBookmark[]>([]), read = ref(props.item.read), busy = ref(false)
 const retryVersions = ref<Record<string, number>>({})
+const ready = ref(false)
+const pendingIndex = ref(-1)
 const view = ref({ width: 800, height: 650 }), dimensions = ref<Record<string, { width: number; height: number }>>({}), failed = ref(new Set<string>())
 let resize: ResizeObserver | undefined, pan: PanzoomObject | undefined, hideTimer: ReturnType<typeof setTimeout> | undefined
 let saveTimer: ReturnType<typeof setTimeout> | undefined, prefsTimer: ReturnType<typeof setTimeout> | undefined, frame = 0, restoring = true, disposed = false
-let neighbors: HTMLImageElement[] = [], drag: { x: number; y: number; top: number; left: number } | undefined
+let goSeq = 0, targetIndex = -1, loadSeq = 0
+const decodedCache = new Map<string, HTMLImageElement>()
+const pendingDecodes = new Map<string, Promise<void>>()
+let drag: { x: number; y: number; top: number; left: number } | undefined
 let preferenceWrites = Promise.resolve()
 let wheelTotal = 0, lastWheel = 0, wheelTurnAt = 0
 
@@ -50,8 +56,8 @@ const prevSibling = computed(() => siblingIdx.value > 0 ? props.siblings[sibling
 const nextSibling = computed(() => siblingIdx.value >= 0 && siblingIdx.value < props.siblings.length - 1 ? props.siblings[siblingIdx.value + 1] : null)
 const atStart = computed(() => index.value === 0)
 const atEnd = computed(() => spreadRange.value.start + spreadRange.value.length >= props.pages.length)
-const canStepPrev = computed(() => !atStart.value || (props.item.type !== 'comic' && !!prevSibling.value))
-const canStepNext = computed(() => !atEnd.value || (props.item.type !== 'comic' && !!nextSibling.value))
+const canStepPrev = computed(() => !atStart.value || !!prevSibling.value)
+const canStepNext = computed(() => !atEnd.value || !!nextSibling.value)
 
 const currentBookmark = computed(() => bookmarks.value.find(b => b.pageId === page.value?.id))
 const spreadRange = computed(() => prefs.value.mode === 'double' && props.item.type === 'comic' ? imageSpread(props.pages, index.value, prefs.value.coverSingle) : { start: index.value, length: 1 })
@@ -68,7 +74,7 @@ const strip = computed(() => props.pages.slice(first.value, last.value))
 function wake() { idle.value = false; clearTimeout(hideTimer); hideTimer = setTimeout(() => { idle.value = true }, 2500) }
 function offset() { return prefs.value.mode === 'scroll' && viewport.value ? Math.max(0, Math.min(1, (viewport.value.scrollTop - starts.value[index.value]) / sizes.value[index.value])) : 0 }
 async function persist() {
-  if (props.item.type !== 'comic' || !page.value || restoring) return
+  if (!page.value || restoring) return
   try { await window.baoyi.image.saveProgress(props.item.id, page.value.id, offset()) } catch (cause) { error.value = errorMessage(cause) }
 }
 function scheduleSave() { clearTimeout(saveTimer); saveTimer = setTimeout(() => { void persist() }, 350) }
@@ -99,25 +105,113 @@ function panChanged(event: Event) {
     clearTimeout(prefsTimer); prefsTimer = setTimeout(() => { void savePreferences() }, 250)
   }
 }
-async function go(value: number, relativeOffset = 0) {
-  if (!Number.isFinite(value) || !props.pages.length) return
+function clampPan() {
+  if (!pan || restoring) return
+  const scale = pan.getScale()
+  const { x, y } = pan.getPan()
+  const maxX = Math.max(0, (layout.value.width * scale - view.value.width) / 2 + 24) / scale
+  const maxY = Math.max(0, (layout.value.height * scale - view.value.height) / 2 + 24) / scale
+  const boundedX = Math.max(-maxX, Math.min(maxX, x))
+  const boundedY = Math.max(-maxY, Math.min(maxY, y))
+  if (Math.abs(x - boundedX) > 0.01 || Math.abs(y - boundedY) > 0.01) pan.pan(boundedX, boundedY, { silent: true })
+}
+function preloadPage(id: string): Promise<void> {
+  if (disposed) return Promise.resolve()
+  const myLoad = loadSeq
+  const src = imageSource(id)
+  const existing = decodedCache.get(src)
+  if (existing && existing.naturalWidth > 0) {
+    if (!dimensions.value[id]) {
+      dimensions.value = { ...dimensions.value, [id]: { width: existing.naturalWidth, height: existing.naturalHeight } }
+    }
+    return Promise.resolve()
+  }
+  const inflight = pendingDecodes.get(src)
+  if (inflight) return inflight
+  const img = new Image()
+  img.decoding = 'async'
+  const task = new Promise<void>(resolve => {
+    const finish = () => {
+      pendingDecodes.delete(src)
+      if (!disposed && myLoad === loadSeq && img.naturalWidth > 0) {
+        if (decodedCache.size >= 16) {
+          const oldest = decodedCache.keys().next().value
+          if (oldest) decodedCache.delete(oldest)
+        }
+        decodedCache.set(src, img)
+        if (!dimensions.value[id]) {
+          dimensions.value = { ...dimensions.value, [id]: { width: img.naturalWidth, height: img.naturalHeight } }
+        }
+      }
+      resolve()
+    }
+    img.onload = () => {
+      if (typeof img.decode === 'function') void img.decode().then(finish, finish)
+      else finish()
+    }
+    img.onerror = () => {
+      pendingDecodes.delete(src)
+      resolve()
+    }
+    img.src = src
+  })
+  pendingDecodes.set(src, task)
+  return task
+}
+async function go(value: number, relativeOffset = 0): Promise<boolean> {
+  if (!Number.isFinite(value) || !props.pages.length) return false
   let at = Math.max(0, Math.min(props.pages.length - 1, Math.trunc(value)))
   if (prefs.value.mode === 'double' && props.item.type === 'comic') at = imageSpread(props.pages, at, prefs.value.coverSingle).start
-  index.value = at; rotation.value = 0
+  const myGo = ++goSeq
+  const myLoad = loadSeq
+  targetIndex = at
+  pendingIndex.value = at
+  // 切页前若目标页尚未拿到尺寸/解码，短暂等待预解码（上限 120ms），避免先按 800x1200 默认比例渲染再突变闪一下
+  if (prefs.value.mode !== 'scroll') {
+    const targetIds = prefs.value.mode === 'double' && props.item.type === 'comic'
+      ? props.pages.slice(at, at + imageSpread(props.pages, at, prefs.value.coverSingle).length).map(p => p.id)
+      : [props.pages[at]?.id].filter(Boolean) as string[]
+    const missing = targetIds.filter(id => !dimensions.value[id])
+    if (missing.length) {
+      await Promise.race([
+        Promise.all(missing.map(id => preloadPage(id))),
+        new Promise<void>(resolve => setTimeout(resolve, 120))
+      ])
+      if (disposed || myGo !== goSeq || myLoad !== loadSeq) return false
+    }
+  }
+  index.value = at; rotation.value = 0; targetIndex = -1; pendingIndex.value = -1
   await nextTick()
+  if (disposed || myGo !== goSeq || myLoad !== loadSeq) return false
   if (viewport.value) { viewport.value.scrollTop = prefs.value.mode === 'scroll' ? starts.value[at] + sizes.value[at] * relativeOffset : 0; viewport.value.scrollLeft = 0 }
   pan?.pan(0, 0, { force: true }); scheduleSave(); wake()
+  return true
+}
+async function goSibling(delta: -1 | 1) {
+  clearTimeout(saveTimer)
+  if (prefsTimer) await savePreferences()
+  await preferenceWrites
+  await persist()
+  if (delta > 0 && props.item.type === 'comic' && !read.value && !restoring) {
+    try { read.value = (await window.baoyi.image.update(props.item.id, { read: true })).read } catch { /* best-effort */ }
+  }
+  await reader.switchSibling(delta)
 }
 async function step(delta: number) {
-  if (delta < 0 && atStart.value) {
-    if (props.item.type !== 'comic' && prevSibling.value) await reader.switchSibling(-1)
+  const baseIdx = targetIndex >= 0 ? targetIndex : index.value
+  const range = prefs.value.mode === 'double' && props.item.type === 'comic'
+    ? imageSpread(props.pages, baseIdx, prefs.value.coverSingle)
+    : { start: baseIdx, length: 1 }
+  if (delta < 0 && range.start === 0) {
+    if (prevSibling.value) await goSibling(-1)
     return
   }
-  if (delta > 0 && atEnd.value) {
-    if (props.item.type !== 'comic' && nextSibling.value) await reader.switchSibling(1)
+  if (delta > 0 && range.start + range.length >= props.pages.length) {
+    if (nextSibling.value) await goSibling(1)
     return
   }
-  await go(delta > 0 ? spreadRange.value.start + spreadRange.value.length : spreadRange.value.start - 1)
+  const committed = await go(delta > 0 ? range.start + range.length : range.start - 1)
+  if (!committed) return
   if (delta > 0 && props.item.type === 'comic' && !read.value && !restoring && spreadRange.value.start + spreadRange.value.length >= props.pages.length) {
     try { read.value = (await window.baoyi.image.update(props.item.id, { read: true })).read } catch { /* best-effort */ }
   }
@@ -178,7 +272,24 @@ function wheel(event: WheelEvent) {
 function changeChapter(event: Event) { const at = props.pages.findIndex(p => p.chapterId === (event.target as HTMLSelectElement).value); if (at >= 0) void go(at) }
 function scroll() {
   if (prefs.value.mode !== 'scroll' || restoring || frame) return
-  frame = requestAnimationFrame(() => { frame = 0; const top = viewport.value?.scrollTop || 0; let low = 0, high = props.pages.length - 1; while (low < high) { const mid = Math.ceil((low + high) / 2); if (starts.value[mid] <= top + 1) low = mid; else high = mid - 1 } index.value = low; scheduleSave() })
+  frame = requestAnimationFrame(() => {
+    frame = 0
+    const el = viewport.value
+    if (!el) return
+    const top = el.scrollTop
+    if (el.scrollHeight > 0 && top + el.clientHeight >= el.scrollHeight - 4) {
+      index.value = Math.max(0, props.pages.length - 1)
+      scheduleSave()
+      if (props.item.type === 'comic' && !read.value && !restoring) {
+        void window.baoyi.image.update(props.item.id, { read: true }).then(u => { read.value = u.read }).catch(() => { /* best-effort */ })
+      }
+      return
+    }
+    let low = 0, high = props.pages.length - 1
+    while (low < high) { const mid = Math.ceil((low + high) / 2); if (starts.value[mid] <= top + 1) low = mid; else high = mid - 1 }
+    index.value = low
+    scheduleSave()
+  })
 }
 function dragStart(event: PointerEvent) {
   if (!(event.target as HTMLElement).closest('button,input,select')) root.value?.focus({ preventScroll: true })
@@ -205,6 +316,14 @@ function imageSource(id: string) {
   return `baoyi://image/${id}${retry ? `?retry=${retry}` : ''}`
 }
 function retryPage(id: string) {
+  const oldSrc = imageSource(id)
+  decodedCache.delete(oldSrc)
+  pendingDecodes.delete(oldSrc)
+  if (dimensions.value[id]) {
+    const next = { ...dimensions.value }
+    delete next[id]
+    dimensions.value = next
+  }
   retryVersions.value[id] = (retryVersions.value[id] || 0) + 1
   failed.value.delete(id)
   wake()
@@ -271,18 +390,65 @@ function constrainWindow() { if (position.value && root.value) position.value = 
 function minimize() { minimized.value = !minimized.value; if (!minimized.value) void nextTick(() => root.value?.focus()) }
 async function fullscreen() { try { if (document.fullscreenElement) await document.exitFullscreen(); else await root.value?.requestFullscreen() } catch { error.value = tr("当前窗口无法进入全屏") } }
 async function close() { clearTimeout(saveTimer); if (prefsTimer) await savePreferences(); await preferenceWrites; await persist(); if (document.fullscreenElement) await document.exitFullscreen(); emit('close') }
-watch([canvas, layout, () => prefs.value.mode], setupPan, { flush: 'post' })
+watch([canvas, () => prefs.value.mode], setupPan, { flush: 'post' })
+watch([layout, view, rotation], () => { void nextTick(clampPan) })
 watch(index, value => { jumpPage.value = value + 1 })
-watch([index, () => prefs.value.mode], () => {
-  neighbors = []
+function preloadAdjacent() {
   if (prefs.value.mode === 'scroll') return
-  for (const at of [spreadRange.value.start - 1, spreadRange.value.start + spreadRange.value.length]) { const adjacent = props.pages[at]; if (adjacent) { const image = new Image(); image.src = `baoyi://image/${adjacent.id}`; neighbors.push(image) } }
-}, { immediate: true })
+  const start = spreadRange.value.start
+  const end = start + spreadRange.value.length
+  const indices: number[] = []
+  for (let i = start; i < end; i++) indices.push(i)
+  indices.push(end, end + 1, start - 1, start - 2)
+  for (const at of indices) {
+    const adjacent = props.pages[at]
+    if (adjacent) void preloadPage(adjacent.id)
+  }
+}
+watch([index, () => prefs.value.mode, () => prefs.value.coverSingle], preloadAdjacent)
+async function loadCurrentItem() {
+  const seq = ++loadSeq
+  goSeq++
+  targetIndex = -1
+  pendingIndex.value = -1
+  ready.value = false
+  restoring = true
+  destroyPan()
+  clearTimeout(saveTimer)
+  decodedCache.clear()
+  pendingDecodes.clear()
+  rotation.value = 0
+  dimensions.value = {}
+  failed.value = new Set()
+  retryVersions.value = {}
+  error.value = ''
+  read.value = props.item.read
+  index.value = Math.max(0, props.pages.findIndex(p => p.id === (props.startId || props.item.progress?.pageId)))
+  jumpPage.value = index.value + 1
+  try {
+    const state = await window.baoyi.image.readerPreferences(props.item.id)
+    if (disposed || seq !== loadSeq) return
+    prefs.value = normalizeImagePreferences(state.preferences)
+    customized.value = state.customized
+    bookmarks.value = await window.baoyi.image.bookmarks(props.item.id)
+  } catch (cause) {
+    if (seq === loadSeq) error.value = errorMessage(cause)
+  }
+  if (disposed || seq !== loadSeq) return
+  if (props.item.type !== 'comic') prefs.value.mode = 'single'
+  await go(index.value, props.startId ? 0 : props.item.progress?.offset || 0)
+  if (disposed || seq !== loadSeq) return
+  ready.value = true
+  restoring = false
+  preloadAdjacent()
+  setupPan()
+  scheduleSave()
+  wake()
+  root.value?.focus()
+}
+watch(() => [props.item.id, props.startId], () => { void loadCurrentItem() })
 onMounted(async () => {
   window.addEventListener('keydown', keys); window.addEventListener('resize', constrainWindow)
-  try { const state = await window.baoyi.image.readerPreferences(props.item.id); prefs.value = normalizeImagePreferences(state.preferences); customized.value = state.customized; bookmarks.value = await window.baoyi.image.bookmarks(props.item.id) } catch (cause) { error.value = errorMessage(cause) }
-  if (disposed) return
-  if (props.item.type !== 'comic') prefs.value.mode = 'single'
   resize = new ResizeObserver(async () => {
     if (!viewport.value) return
     const at = index.value, previousOffset = offset()
@@ -291,9 +457,9 @@ onMounted(async () => {
     if (prefs.value.mode === 'scroll' && viewport.value) viewport.value.scrollTop = starts.value[at] + sizes.value[at] * previousOffset
   })
   if (viewport.value) resize.observe(viewport.value)
-  await go(index.value, props.startId ? 0 : props.item.progress?.offset || 0); restoring = false; setupPan(); wake(); root.value?.focus()
+  await loadCurrentItem()
 })
-onBeforeUnmount(() => { disposed = true; window.removeEventListener('keydown', keys); window.removeEventListener('resize', constrainWindow); resize?.disconnect(); destroyPan(); clearTimeout(hideTimer); clearTimeout(saveTimer); if (prefsTimer) void savePreferences(); cancelAnimationFrame(frame); neighbors = []; void persist() })
+onBeforeUnmount(() => { disposed = true; window.removeEventListener('keydown', keys); window.removeEventListener('resize', constrainWindow); resize?.disconnect(); destroyPan(); clearTimeout(hideTimer); clearTimeout(saveTimer); if (prefsTimer) void savePreferences(); cancelAnimationFrame(frame); decodedCache.clear(); pendingDecodes.clear(); void persist() })
 </script>
 
 <template>
@@ -325,7 +491,7 @@ onBeforeUnmount(() => { disposed = true; window.removeEventListener('keydown', k
     </header>
     <p v-if="error" class="reader-error" role="alert">{{ $systemMessage(error) }}</p>
     <div class="reader-body">
-      <div ref="viewport" class="reader-viewport" :class="['reader-'+prefs.mode,'reader-fit-'+prefs.fit]" @scroll.passive="scroll" @wheel="wheel" @pointerdown="dragStart" @pointermove="dragMove" @pointerup="dragEnd" @pointercancel="drag=undefined;pointerDownAt=undefined" @lostpointercapture="drag=undefined" @dblclick="toggleDoubleClickZoom">
+      <div ref="viewport" class="reader-viewport" :class="['reader-'+prefs.mode,'reader-fit-'+prefs.fit, { 'reader-viewport--loading': !ready }]" @scroll.passive="scroll" @wheel="wheel" @pointerdown="dragStart" @pointermove="dragMove" @pointerup="dragEnd" @pointercancel="drag=undefined;pointerDownAt=undefined" @lostpointercapture="drag=undefined" @dblclick="toggleDoubleClickZoom">
         <div v-if="prefs.mode==='scroll'" class="reader-strip" :style="{width:stripWidth+'px'}">
           <div :style="{height:starts[first]+'px'}" />
           <div v-for="(p,i) in strip" :key="p.id" class="reader-strip-page" :style="{height:sizes[first+i]+'px',width:stripWidths[first+i]+'px'}"><img v-if="!failed.has(p.id)" :src="imageSource(p.id)" :alt="$t('第 {p0} 页', {p0: p.ordinal+1})" draggable="false" @load="loaded($event,p.id)" @error="failed.add(p.id)" /><div v-else class="reader-missing"><span>{{ $t("第 {p0} 页无法读取", {p0: (p.ordinal+1)}) }}</span><button type="button" @pointerdown.stop @click.stop="retryPage(p.id)">{{ $t("重试") }}</button></div></div>
@@ -351,13 +517,21 @@ onBeforeUnmount(() => { disposed = true; window.removeEventListener('keydown', k
       </aside>
     </div>
     <footer class="reader-bottom">
-      <button :aria-label="$t('前一页')" :title="$t('前一页')" :disabled="!canStepPrev" @click="step(-1)"><ArrowRight v-if="prefs.direction==='rtl'" :size="18"/><ArrowLeft v-else :size="18" /></button>
-      <span>{{ index+1 }} / {{ pages.length }} {{ item.type==='comic' ? $t('页') : $t('张') }}</span>
-      <input type="range" class="reader-progress-slider" :aria-label="$t('阅读进度')" :min="0" :max="Math.max(0,pages.length-1)" :value="index" :dir="barLayout==='bars' ? prefs.direction : 'ltr'" @input="go(Number(($event.target as HTMLInputElement).value))" />
-      <button :aria-label="$t('后一页')" :title="$t('后一页')" :disabled="!canStepNext" @click="step(1)"><ArrowLeft v-if="prefs.direction==='rtl'" :size="18"/><ArrowRight v-else :size="18" /></button>
+      <template v-if="barLayout==='bars' && prefs.direction==='rtl'">
+        <button :aria-label="$t('后一页')" :title="$t('后一页')" :disabled="!canStepNext" @click="step(1)"><ArrowLeft :size="18" /></button>
+        <span>{{ index+1 }} / {{ pages.length }} {{ item.type==='comic' ? $t('页') : $t('张') }}</span>
+        <input type="range" class="reader-progress-slider" :aria-label="$t('阅读进度')" :min="0" :max="Math.max(0,pages.length-1)" :value="pendingIndex >= 0 ? pendingIndex : index" dir="rtl" @input="go(Number(($event.target as HTMLInputElement).value))" />
+        <button :aria-label="$t('前一页')" :title="$t('前一页')" :disabled="!canStepPrev" @click="step(-1)"><ArrowRight :size="18" /></button>
+      </template>
+      <template v-else>
+        <button :aria-label="$t('前一页')" :title="$t('前一页')" :disabled="!canStepPrev" @click="step(-1)"><ArrowRight v-if="prefs.direction==='rtl'" :size="18"/><ArrowLeft v-else :size="18" /></button>
+        <span>{{ index+1 }} / {{ pages.length }} {{ item.type==='comic' ? $t('页') : $t('张') }}</span>
+        <input type="range" class="reader-progress-slider" :aria-label="$t('阅读进度')" :min="0" :max="Math.max(0,pages.length-1)" :value="pendingIndex >= 0 ? pendingIndex : index" :dir="barLayout==='bars' ? prefs.direction : 'ltr'" @input="go(Number(($event.target as HTMLInputElement).value))" />
+        <button :aria-label="$t('后一页')" :title="$t('后一页')" :disabled="!canStepNext" @click="step(1)"><ArrowLeft v-if="prefs.direction==='rtl'" :size="18"/><ArrowRight v-else :size="18" /></button>
+      </template>
       <div v-if="item.type==='comic' && (prevSibling || nextSibling)" class="reader-sibling-nav">
-        <button v-if="prevSibling" type="button" class="reader-vol-btn" :title="$t('上一册：') + prevSibling.name" @click="reader.switchSibling(-1)">{{ $t("上一册") }}</button>
-        <button v-if="nextSibling && atEnd" type="button" class="reader-vol-btn reader-vol-next" :title="$t('下一册：') + nextSibling.name" @click="reader.switchSibling(1)">{{ $t("下一册") }}</button>
+        <button v-if="prevSibling" type="button" class="reader-vol-btn" :title="$t('上一册：') + prevSibling.name" @click="goSibling(-1)">{{ $t("上一册") }}</button>
+        <button v-if="nextSibling" type="button" class="reader-vol-btn" :class="{ 'reader-vol-next': atEnd }" :title="$t('下一册：') + nextSibling.name" @click="goSibling(1)">{{ $t("下一册") }}</button>
       </div>
       <form class="reader-jump" novalidate @submit.prevent="jump"><label>{{ $t("跳至") }}<input v-model="jumpPage" type="number" min="1" :max="pages.length" step="1" :aria-label="$t('跳转页码')" /></label><button type="submit" :title="$t('跳转到指定页')" :aria-label="$t('跳转到指定页')">{{ item.type==='comic' ? $t('页') : $t('张') }}</button></form>
       <ImagePageMetadata :page-id="page?.id || ''" />
@@ -379,8 +553,8 @@ onBeforeUnmount(() => { disposed = true; window.removeEventListener('keydown', k
 .image-reader select,.image-reader input:not([type=range]):not([type=checkbox]){color:#e4e4e7;background:#2c2c30;border:1px solid #4b4b51;border-radius:5px;padding:7px;font-size:12px;min-width:0}
 .image-reader button{display:inline-flex;flex-shrink:0;align-items:center;justify-content:center;color:inherit;width:32px;height:32px;padding:6px;border-radius:5px;cursor:pointer;gap:7px}
 .image-reader button:hover{background:#39393f}
-.image-reader button[aria-pressed=true]{background:#384843;color:#b5e0cd}
-.image-reader :focus-visible{outline:2px solid #a8d9c3;outline-offset:1px}
+.image-reader button[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 42%,#222225);color:#f4f4f6}
+.image-reader :focus-visible{outline:2px solid var(--accent-ink,var(--accent));outline-offset:1px}
 .image-reader button:disabled{opacity:.35;cursor:default}
 
 .reader-tools{grid-column:1;grid-row:2;display:flex;flex-direction:column;flex-wrap:nowrap;overflow-y:auto;overflow-x:hidden;gap:8px;padding:12px 6px;min-height:0;background:#222225;border-right:1px solid #37373b;align-items:center}
@@ -402,7 +576,8 @@ onBeforeUnmount(() => { disposed = true; window.removeEventListener('keydown', k
 
 .reader-body{grid-column:2;grid-row:2;display:flex;flex:1;min-height:0;min-width:0;overflow:hidden}
 .layout-bars .reader-body{grid-column:1 / -1;grid-row:3}
-.reader-viewport{flex:1;min-width:0;overflow:hidden;position:relative;overscroll-behavior:contain}
+.reader-viewport{flex:1;min-width:0;overflow:hidden;position:relative;overscroll-behavior:contain;transition:opacity 110ms ease}
+.reader-viewport--loading{opacity:0}
 .reader-spread{position:absolute;left:50%;top:50%;display:flex;align-items:center;justify-content:center;gap:8px}
 .reader-spread.rtl{flex-direction:row-reverse}
 .reader-sheet{display:flex;align-items:center;justify-content:center;flex:none;position:relative}
@@ -420,13 +595,13 @@ onBeforeUnmount(() => { disposed = true; window.removeEventListener('keydown', k
 
 .reader-bottom{grid-column:3;grid-row:2;display:flex;flex-direction:column;flex-wrap:nowrap;align-items:center;justify-content:center;gap:12px;padding:12px 5px;min-height:0;overflow-y:auto;overflow-x:hidden;background:#222225;border-left:1px solid #37373b}
 .reader-bottom span{min-width:0;font-size:11px;white-space:nowrap;text-align:center;font-variant-numeric:tabular-nums}
-.reader-progress-slider{writing-mode:vertical-lr;direction:ltr;height:165px;width:26px;flex:none;accent-color:#a8d9c3;cursor:pointer}
+.reader-progress-slider{writing-mode:vertical-lr;direction:ltr;height:165px;width:26px;flex:none;accent-color:var(--accent-ink,var(--accent));cursor:pointer}
 .layout-bars .reader-bottom{grid-column:1 / -1;grid-row:4;flex-direction:row;flex-wrap:wrap;border-left:0;border-top:1px solid #37373b;padding:8px 14px;gap:12px}
 .layout-bars .reader-progress-slider{writing-mode:horizontal-tb;height:26px;flex:1;width:auto;min-width:120px;max-width:720px}
 .reader-sibling-nav{display:flex;flex-direction:column;gap:4px;width:100%;align-items:center}
 .layout-bars .reader-sibling-nav{flex-direction:row;width:auto}
 .image-reader .reader-vol-btn{width:auto;height:26px;padding:0 8px;font-size:11px;border:1px solid #48484e}
-.image-reader .reader-vol-next{background:#384843;color:#b5e0cd;border-color:#4e6b61}
+.image-reader .reader-vol-next{background:color-mix(in srgb,var(--accent) 42%,#222225);color:#f4f4f6;border-color:color-mix(in srgb,var(--accent) 65%,#48484e)}
 .reader-jump,.reader-jump label{display:flex;flex-direction:column;align-items:center;gap:5px;white-space:nowrap;color:#b9b9c8}
 .layout-bars .reader-jump,.layout-bars .reader-jump label{flex-direction:row;gap:6px}
 .reader-jump input{width:58px;text-align:center;font-variant-numeric:tabular-nums;padding:5px!important}
@@ -440,7 +615,7 @@ onBeforeUnmount(() => { disposed = true; window.removeEventListener('keydown', k
 .reader-panel h2{font-size:15px;font-weight:600;margin:0}
 .reader-panel label{display:flex;flex-direction:column;gap:8px;margin-top:20px}
 .reader-panel .reader-check{flex-direction:row;align-items:center}
-.reader-check input{accent-color:#a8d9c3}
+.reader-check input{accent-color:var(--accent-ink,var(--accent))}
 .reader-scope{color:#b1b1bb;font-size:12px;margin:14px 0}
 .reader-defaults{display:flex;flex-direction:column;gap:10px;margin-top:24px;padding-top:16px;border-top:1px solid #414147}
 .reader-defaults button{width:100%;justify-content:flex-start}

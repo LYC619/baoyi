@@ -47,7 +47,7 @@ function triggerBackup(target: string): void {
 watch(
   () => props.backups[0]?.id,
   (nextId, prevId) => {
-    if (nextId && prevId !== undefined && nextId !== prevId) {
+    if (nextId && nextId !== prevId) {
       const latest = props.backups[0]
       if (latest?.save_path) noteDrafts.value[latest.save_path] = ''
     }
@@ -69,7 +69,7 @@ function isStale(target: string): boolean {
   >
     <section class="panel">
       <p v-if="projectOf(item)?.saveScope" class="save-scope">{{ projectOf(item)?.saveScope }}</p>
-      <p class="save-scope">{{ $t("下方仅列出你已指定的活跃存档位置；随附预设、测试档和安卓包中的文件不会自动作为玩家存档。多目录、注册表或浏览器存储需按单作工具说明备份。") }}</p>
+      <p class="save-scope">{{ $t("仅备份下方你已添加的存档路径；若游戏使用多目录或注册表存档，可参考攻略说明手动补充。") }}</p>
       <h2 class="sec-title">
         <HardDriveDownload :size="14" />{{ $t("存档位置") }}<button type="button" class="sec-title__act" @click="emit('add-save-path')">
           <FolderPlus :size="13" />{{ $t("添加") }}</button>
@@ -146,7 +146,7 @@ function isStale(target: string): boolean {
         <History :size="14" />{{ $t("存档备份") }}<span class="sec-title__count">{{ backups.length }}</span>
       </h2>
       <ul class="backups">
-        <li v-for="b in backups" :key="b.id" class="backup">
+        <li v-for="(b, idx) in backups" :key="b.id" class="backup">
           <div class="backup__main">
             <button
               type="button"
@@ -156,6 +156,7 @@ function isStale(target: string): boolean {
             >
               {{ formatDateTime(b.created_at) }}
             </button>
+            <span v-if="idx === 0" class="backup__latest">{{ $t('最新') }}</span>
             <span v-if="b.note" class="backup__note">{{ b.note }}</span>
             <span class="backup__meta">
               {{ $t("{p0} 个文件 {p1}", {p0: (b.file_count), p1: (formatBytes(b.size_bytes))}) }}
@@ -222,6 +223,14 @@ function isStale(target: string): boolean {
   font-weight: 500;
   color: var(--text-sub);
 }
+.backup__latest {
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: var(--accent-ink, var(--accent));
+  font-weight: 500;
+}
 .sec-title__act {
   display: flex;
   align-items: center;
@@ -232,7 +241,7 @@ function isStale(target: string): boolean {
   color: var(--text-faint);
 }
 .sec-title__act:hover {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .sec-title__count {
   margin-left: auto;
@@ -295,7 +304,7 @@ function isStale(target: string): boolean {
   display: inline-flex;
   align-items: center;
   gap: 3px;
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
 }
 .path__del {
   flex: none;
@@ -307,13 +316,14 @@ function isStale(target: string): boolean {
 .backup {
   display: flex;
   align-items: center;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px 12px;
   padding: 9px 10px;
   border-radius: var(--radius-input);
   background: var(--hover-surface);
 }
 .backup__main {
-  flex: 1;
+  flex: 1 1 240px;
   min-width: 0;
   display: flex;
   align-items: baseline;
@@ -326,13 +336,13 @@ function isStale(target: string): boolean {
   font-variant-numeric: tabular-nums;
 }
 .backup__when:hover {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .backup__note {
   padding: 1px 7px;
   border-radius: var(--radius-tag);
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-size: var(--fs-tag);
 }
 .backup__meta {

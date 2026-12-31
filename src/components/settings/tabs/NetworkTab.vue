@@ -168,7 +168,7 @@ async function verifyHanime(): Promise<void> {
     proxyResult.value = {
       ok,
       message: ok
-        ? tr("Hanime 页面已通过内置会话加载，可以重新刮削。")
+        ? tr("Hanime 页面已通过内置会话加载，可以重新补全资料。")
         : tr("验证窗口未完成，请在窗口中完成 Cloudflare 验证后再试。")
     }
     tasks.finish(taskId, ok ? 'success' : 'cancelled', proxyResult.value.message)
@@ -255,7 +255,7 @@ watch(activeModule, (kind) => {
         <span>{{ hanimeHosts ? $t('已开启') : $t('已关闭（走系统 DNS）') }}</span>
       </label>
     </div>
-    <p class="sec-desc">{{ $t("覆盖 Hanime 镜像及已知视频 CDN，不影响 TMDB、豆瓣或普通图片请求。 镜像使用上次可用地址并支持失败重试；旧版 HLS 视频通过 CDN 官方别名解析，避免错误 DNS 导致一直停在 0 B。 开关对重试即时生效，对启动规则要重启。") }}</p>
+    <p class="sec-desc">{{ $t("自动切换可用地址，改善视频来源的连接。修改启动规则后请重启应用。") }}</p>
     <p v-if="hanimeNetwork.resolverRules" class="sec-desc">{{ $t("当前解析规则：") }}<span class="mono">{{ hanimeNetwork.resolverRules }}</span>
     </p>
     <p class="sec-desc">{{ $t("地址池：") }}<span class="mono">{{ hanimeNetwork.ips.join(', ') }}</span>
@@ -275,16 +275,16 @@ watch(activeModule, (kind) => {
       <button type="button" class="btn btn--subtle" :disabled="poolRefreshing" @click="refreshPool">
         <Loader2 v-if="poolRefreshing" :size="14" class="spin" /><RefreshCw v-else :size="14" />{{ $t("测速刷新内置节点") }}</button>
       <button class="btn btn--ghost" :disabled="hanimeVerifying" @click="verifyHanime">
-        <Loader2 v-if="hanimeVerifying" :size="14" class="spin" />{{ $t("打开内置 Cloudflare 验证") }}</button>
+        <Loader2 v-if="hanimeVerifying" :size="14" class="spin" />{{ $t("打开安全验证") }}</button>
     </div>
-    <p class="sec-desc sec-desc--foot">{{ $t("内置 Hosts 负责线路和 DNS；如果站点返回 Cloudflare 挑战，会打开同一专用会话的验证窗口，完成后自动重试刮削。") }}</p>
+    <p class="sec-desc sec-desc--foot">{{ $t("遇到安全验证时，完成验证后会自动重试。") }}</p>
   </div>
 
   <!--
     这一段是必要的，不是免责声明：只有走 Chromium 网络栈的请求吃这份
     代理，而「配了没反应」是这里最容易出现的现象
   -->
-  <p class="sec-desc sec-desc--foot">{{ $t("此配置作用于 Hanime 专用会话，不是全局代理。TMDB、豆瓣、AI 服务和其他来源不会随之切换。 本机回环地址一律不走代理，所以海报那条自定义协议不受影响。 SOCKS5 和自定义规则由 Chromium 负责最终解析。") }}</p>
+<details><summary>{{ $t('查看网络详情') }}</summary><p class="sec-desc sec-desc--foot">{{ $t("此配置作用于 Hanime 专用会话，不是全局代理。TMDB、豆瓣、AI 服务和其他来源不会随之切换。 本机回环地址一律不走代理，所以海报那条自定义协议不受影响。 SOCKS5 和自定义规则由 Chromium 负责最终解析。") }}</p></details>
 </section>
 </template>
 

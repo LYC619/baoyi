@@ -39,7 +39,7 @@ try{
  await until(()=>page.evaluate(async()=>{const d=(await window.baoyi.workspace.documents.list()).find(d=>d.name==='导入证书');return d?.type==='certificate'&&d.tags.includes('默认标签')}))
  await navigate('/document/'+doc.id);await page.locator('.document-prose').waitFor();assert.equal(await page.locator('.document-prose').evaluate(e=>getComputedStyle(e).fontSize),'21px');checks.push('global-and-module-settings','import-category-and-tags','reading-preference-applied')
  await navigate('/settings?module=personal&tab=personal');await page.getByLabel('资产分类').fill('VPS、研究设备');await page.getByLabel('到期提醒提前天数').fill('14');await page.getByRole('button',{name:'保存模块偏好'}).click();await page.getByRole('status').filter({hasText:'已保存'}).waitFor()
- await navigate('/personal?section=asset');await page.getByRole('button',{name:'添加背包',exact:true}).first().click();assert.ok((await page.getByLabel('类别',{exact:true}).locator('option').allTextContents()).includes('研究设备'));await page.keyboard.press('Escape');checks.push('personal-custom-categories')
+ await navigate('/personal?section=asset');await page.getByRole('button',{name:'添加资产 / 物品',exact:true}).first().click();assert.ok((await page.getByLabel('类别',{exact:true}).locator('option').allTextContents()).includes('研究设备'));await page.keyboard.press('Escape');checks.push('personal-custom-categories')
  await navigate('/project/'+project.id);await page.getByRole('button',{name:'选择电脑文件',exact:true}).waitFor()
  for(const mode of ['link','copy','move']){
   await pick(source);await page.getByRole('button',{name:'选择电脑文件',exact:true}).click();await page.getByLabel('处理方式').selectOption(mode)
@@ -57,18 +57,25 @@ try{
  await fs.writeFile(path.join(projectDir,'move.txt'),'占用的新文件');await restorePage();await page.locator('.recycle-row').filter({hasText:'资料样本'}).getByRole('button',{name:'恢复资料',exact:true}).click();await page.getByRole('alert').filter({hasText:'占用'}).waitFor()
  const restored=path.join(profile,'恢复的资料.txt');await pick(restored);await page.locator('.recycle-row').filter({hasText:'资料样本'}).getByRole('button',{name:'恢复到新位置'}).click();await until(()=>page.evaluate(async id=>!!(await window.baoyi.workspace.documents.get(id)),doc.id))
  assert.equal(await fs.readFile(path.join(projectDir,'move.txt'),'utf8'),'占用的新文件');assert.equal((await page.evaluate(id=>window.baoyi.workspace.documents.annotations(id),doc.id))[0].id,note.id);checks.push('selected-copy-only-recycle','collision-safe-restore-keeps-annotation')
- for(const theme of ['light','dark'])for(const width of [960,1440]){
+ const themeLabels:Record<string,{name:string;polarity:'light'|'dark';skin:'default'|'ink'}>={
+  light:{name:'素白浅色',polarity:'light',skin:'default'},
+  dark:{name:'夜幕深色',polarity:'dark',skin:'default'},
+  'ink-light':{name:'抱一 · 宣纸',polarity:'light',skin:'ink'},
+  'ink-dark':{name:'抱一 · 松烟',polarity:'dark',skin:'ink'}
+ }
+ for(const theme of ['light','dark','ink-light','ink-dark'])for(const width of (theme.startsWith('ink-')?[1440]:[960,1440])){
+  const meta=themeLabels[theme]
   await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows()[0];win.unmaximize();win.setSize(width,900);if(width===1440)win.maximize()},width)
-  await navigate('/settings?scope=global&tab=appearance');await page.getByRole('button',{name:theme==='dark'?'深色':'浅色',exact:true}).click();await page.waitForFunction(theme=>document.documentElement.dataset.theme===theme,theme)
+  await navigate('/settings?scope=global&tab=appearance');await page.getByRole('radio',{name:new RegExp(meta.name)}).click();await page.waitForFunction(m=>document.documentElement.dataset.theme===m.polarity&&document.documentElement.dataset.skin===m.skin&&document.documentElement.dataset.themePreset===m.preset,{polarity:meta.polarity,skin:meta.skin,preset:theme})
+  await page.screenshot({path:path.join(output,`files-settings-${theme}-${width}.png`)})
   for(const url of ['/personal','/project','/','/game','/video','/image','/document']){
    await navigate(url);await page.locator('.settings').waitFor({state:'hidden'});await page.waitForFunction(()=>!!document.querySelector('.app__view,.home')&&!document.querySelector('.page-enter-active,.page-leave-active'))
    assert.ok(await page.getByRole('button',{name:'设置',exact:true}).isVisible())
    await page.screenshot({path:path.join(output,`layout-${theme}-${width}-${url.slice(1)||'software'}.png`)})
    const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth+1);assert.equal(overflow,false,`${theme}/${width}/${url}: horizontal overflow`)
   }
-  await page.screenshot({path:path.join(output,`files-settings-${theme}-${width}.png`)})
  }
- checks.push('all-modules-light-dark-960-maximized')
+ checks.push('all-modules-light-dark-ink-960-maximized')
  await app.close()
  const restartDb=new DatabaseSync(database),expirySource=path.join(profile,'到期样本.txt');await fs.writeFile(expirySource,'已到期')
  const expiryDoc=await new DocumentLibrary(restartDb).register(expirySource),recycle=new DocumentRecycle(restartDb,()=>data,()=>new Date(2025,0,31,12).getTime()),expired=await recycle.remove(await recycle.plan(expiryDoc.id,[expirySource]));restartDb.close()

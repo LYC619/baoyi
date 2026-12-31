@@ -4,10 +4,10 @@ import { locale as appLocale } from '../../../i18n/index.ts'
 import { tr } from "../../../i18n/index.ts"
 
 import { confirmDialog } from '@/composables/useDialog'
-import { computed, onMounted, ref, watch, toRef } from 'vue'
+import { computed, onActivated, onMounted, ref, watch, toRef } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { activeModule } from '@/composables/useModules'
-import { Eraser, FolderPlus, Loader2, RotateCcw, Trash2 } from 'lucide-vue-next'
+import { Download, Eraser, FolderPlus, Image as ImageIcon, Loader2, RotateCcw, Trash2 } from 'lucide-vue-next'
 import ReportDialog from '@/components/identify/ReportDialog.vue'
 import { useAI } from '@/composables/useAI'
 import { useScan } from '@/composables/useScan'
@@ -317,12 +317,62 @@ async function clearSkipped(): Promise<void> {
   success(tr("已清空 {p0} 项", {p0: (n)}))
 }
 
+/* ---------------------------- 软件维护与偏好 ---------------------------- */
+const unusedDays = ref(settings.settings.unused_days)
+watch(() => settings.settings.unused_days, (v) => { unusedDays.value = v })
+
+async function setUnusedDays(): Promise<void> {
+  const value = Math.max(7, Math.min(365, Math.round(unusedDays.value) || 60))
+  unusedDays.value = value
+  try {
+    await settings.patch({ unused_days: value })
+    await store.refreshCounts()
+  } catch (err) {
+    error(errorMessage(err))
+  }
+}
+
+const refreshingIcons = ref(false)
+async function refreshIcons(): Promise<void> {
+  refreshingIcons.value = true
+  try {
+    const r = await window.baoyi.software.refreshIcons()
+    await store.reload()
+    const bits = [tr('{p0} 条里换了 {p1} 张', { p0: r.total, p1: r.changed })]
+    if (r.manual > 0) bits.push(tr('{p0} 条是你手动指的，没动', { p0: r.manual }))
+    if (r.failed > 0) bits.push(tr('{p0} 条提不到图标', { p0: r.failed }))
+    if (r.changed > 0) success(bits.join('，'))
+    else toast(bits.join('，') + tr(' —— 现在这批已经是能提到的最好结果了'))
+  } catch (err) {
+    error(tr('重提图标失败：{p0}', { p0: errorMessage(err) }))
+  } finally {
+    refreshingIcons.value = false
+  }
+}
+
+async function exportSoftwareMarkdown(): Promise<void> {
+  try {
+    const file = await window.baoyi.data.exportMarkdown()
+    if (file) success(tr('已导出到 {p0}', { p0: file }))
+  } catch (err) {
+    error(errorMessage(err))
+  }
+}
+
 watch(
   () => route.query.focus,
   (v) => (focusPending.value = v === 'pending')
 )
-onMounted(loadUnits)
-onMounted(loadSkipped)
+onMounted(() => {
+  void loadUnits()
+  void loadSkipped()
+  void store.refreshCounts()
+})
+onActivated(() => {
+  void loadUnits()
+  void loadSkipped()
+  void store.refreshCounts()
+})
 function openAi(): void { void router.replace({ name: 'settings', query: { tab: 'ai', module: activeModule.value, scope: 'global' } }) }
 </script>
 
@@ -334,8 +384,8 @@ function openAi(): void { void router.replace({ name: 'settings', query: { tab: 
       <FolderPlus :size="14" />{{ $t("添加目录") }}</button>
   </div>
   <p v-if="activeModule === 'software'" class="sec-desc">{{ $t("扫描本身不花钱也不联网：它只是把每个目录整理成一份待识别清单， 真正的判断交给下一步的 AI 识别。") }}</p>
-  <p v-else-if="activeModule === 'video'" class="sec-desc">{{ $t("影视扫描先读取本地文件名、NFO 和 HanimeViewer 资料，生成预览，确认后才入库；本地扫描不消耗模型或搜索额度。 资料不足的作品会列入待处理，可选中后使用「智能复查所选」。") }}</p>
-  <p v-else class="sec-desc">{{ $t("扫描会查找本地游戏目录，随后交给 AI 识别并入库。 需要启用 AI；识别与刮削可能联网，并消耗你所配置服务的额度。") }}</p>
+  <p v-else-if="activeModule === 'video'" class="sec-desc">{{ $t("仅读取本地视频文件名与随附资料，生成预览后由你确认加入影视库。资料不足的作品会列入待处理，可使用「智能复查所选」。") }}</p>
+  <p v-else class="sec-desc">{{ $t("扫描会查找本地游戏目录，随后交给 AI 识别并入库。 需要启用 AI；识别与补全资料可能联网，并消耗你所配置服务的额度。") }}</p>
 
   <ul v-if="dirs.length" class="dirs">
     <li v-for="d in dirs" :key="d">
@@ -447,6 +497,41 @@ function openAi(): void { void router.replace({ name: 'settings', query: { tab: 
     </ul>
   </div>
 </section>
+
+<section v-if="activeModule === 'software'" class="panel">
+  <h2 class="sec-head">{{ $t("精简提醒") }}</h2>
+  <p class="sec-desc">{{ $t("超过设定天数没有动静的软件会被标记为「长期未用」，辅助你审视是否还需要它。判定同时参考抱一启动记录与软件目录配置文件的最近修改时间。") }}</p>
+  <div class="row">
+    <input
+      v-model.number="unusedDays"
+      class="input input--num"
+      type="number"
+      min="7"
+      max="365"
+      :aria-label="$t('长期未用提醒天数')"
+      @blur="setUnusedDays"
+      @change="setUnusedDays"
+      @keydown.enter="($event.target as HTMLInputElement).blur()"
+    />
+    <span class="hint">{{ $t("天") }}</span>
+    <span class="hint">{{ $t("当前有 {p0} 个软件超期", { p0: store.counts.unused }) }}</span>
+  </div>
+</section>
+
+<section v-if="activeModule === 'software'" class="panel">
+  <h2 class="sec-head">{{ $t("软件维护与清单导出") }}</h2>
+  <p class="sec-desc">{{ $t("重新提取程序图标直接读取本地可执行文件资源，不联网、不消耗 AI 额度，且会保留你手动更换过的图标。") }}</p>
+  <div class="row">
+    <button class="btn btn--ghost" :disabled="busy || refreshingIcons" @click="refreshIcons">
+      <Loader2 v-if="refreshingIcons" :size="14" class="spin" />
+      <ImageIcon v-else :size="14" />
+      {{ refreshingIcons ? $t('正在重提') : $t('重新提取软件图标') }}
+    </button>
+    <button class="btn btn--ghost" @click="exportSoftwareMarkdown">
+      <Download :size="14" />{{ $t("导出软件清单（Markdown）") }}
+    </button>
+  </div>
+</section>
 <Teleport to=".settings"><ReportDialog v-if="runReport" :report="runReport" @close="runReport = null" /></Teleport>
 </template>
 
@@ -458,7 +543,7 @@ function openAi(): void { void router.replace({ name: 'settings', query: { tab: 
   padding: 9px 12px;
   border-radius: var(--radius-input);
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: var(--fs-tag);
   line-height: 1.7;
 }
@@ -531,7 +616,7 @@ function openAi(): void { void router.replace({ name: 'settings', query: { tab: 
 }
 
 .tally li.lit b {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .notes {

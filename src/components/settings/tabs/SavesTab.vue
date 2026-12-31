@@ -247,10 +247,10 @@ onMounted(() => {
     <div
       v-for="b in orphans"
       :key="b.id"
-      style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--r-md); background: var(--bg-surface)"
+      style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 12px; border: 1px solid var(--border); border-radius: var(--radius-btn); background: var(--bg-card)"
     >
       <div style="min-width: 0; flex: 1 1 260px">
-        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--text-sm)">
+        <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap; font-size: var(--fs-body)">
           <strong>{{ b.game_name || $t('未命名游戏') }}</strong>
           <span class="hint">{{ formatDateTime(b.created_at) }}</span>
           <span class="hint">{{ formatBytes(b.size_bytes) }} · {{ $t('{p0} 个文件', { p0: b.file_count }) }}</span>
@@ -263,7 +263,7 @@ onMounted(() => {
           <select
             v-model="rebindTargets[b.id]"
             class="input"
-            style="max-width: 180px; height: 28px; padding: 0 8px; font-size: var(--text-xs)"
+            style="max-width: 180px; height: 28px; padding: 0 8px; font-size: var(--fs-tag)"
             :disabled="busyId === b.id"
             :aria-label="$t('选择要绑定的游戏')"
           >

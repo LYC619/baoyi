@@ -181,7 +181,7 @@ onBeforeUnmount(() => {
   margin-bottom: 8px;
 }
 .linked-project {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   background: var(--ws-tint);
   white-space: normal;
   overflow-wrap: anywhere;

@@ -2,6 +2,7 @@ import { useToast } from '@/composables/useToast'
 import { errorMessage } from '@/utils'
 import { defineStore } from 'pinia'
 import { ref, computed, watch } from 'vue'
+import { latestOnly, STALE } from '@/composables/latestOnly'
 import { workspace } from '@/utils/workspace-api'
 import type {
   DocumentItem,
@@ -20,7 +21,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     state = ref(''),
     tag = ref(''),
     sort = ref('updated'),
-    view = ref<'list' | 'grid' | 'insights'>('grid'),
+    view = ref<'list' | 'grid'>('grid'),
     favorite = ref(false),
     sourceDir = ref(''),
     collapsed = ref<string[]>([]),
@@ -44,7 +45,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     state: string
     tag: string
     sort: string
-    view: 'list' | 'grid' | 'insights'
+    view: 'list' | 'grid'
     customGroupId: string
     groupBy: 'none' | 'category' | 'source' | 'custom' | 'tag'
     cardSize: number
@@ -61,7 +62,10 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (saved) {
       for (const key of ['reading', 'archive'] as const) {
         const value = saved.memory?.[key]
-        if (value && ['list', 'grid', 'insights'].includes(value.view) && ['none', 'category', 'source', 'custom', 'tag'].includes(value.groupBy)) memory[key] = { ...memory[key], ...value }
+        if (value && ['list', 'grid', 'insights'].includes(value.view) && ['none', 'category', 'source', 'custom', 'tag'].includes(value.groupBy)) {
+          const normalizedView = value.view === 'insights' ? (key === 'archive' ? 'list' : 'grid') : value.view
+          memory[key] = { ...memory[key], ...value, view: normalizedView }
+        }
       }
       memory.reading.groupBy = 'none'
       memory.reading.collapsed = []
@@ -156,40 +160,39 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (memory[sub]) memory[sub].scroll = offset
   }
 
-  let revision = 0
+  const fetchDocuments = latestOnly(async () => {
+    const [value, types, groups] = await Promise.all([
+      workspace.documents.list(),
+      workspace.documents.categories(),
+      workspace.documents.customGroups(),
+    ])
+    const references: DocumentProjectReference[] = []
+    for (let start = 0; start < value.length; start += 500) {
+      references.push(
+        ...(await workspace.links.projectReferences(
+          value.slice(start, start + 500).map((i) => i.id),
+        )),
+      )
+    }
+    return { value, types, groups, references }
+  })
+
   async function refresh() {
-    const run = ++revision
     try {
-      const [value, types, groups] = await Promise.all([
-        workspace.documents.list(),
-        workspace.documents.categories(),
-        workspace.documents.customGroups(),
-      ])
-      const references: DocumentProjectReference[] = []
-      for (let start = 0; start < value.length; start += 500) {
-        references.push(
-          ...(await workspace.links.projectReferences(
-            value.slice(start, start + 500).map((i) => i.id),
-          )),
-        )
-        if (run !== revision) return
-      }
-      if (run === revision) {
-        items.value = value
-        categories.value = types
-        customGroups.value = groups
-        validateFilters()
-        projectReferences.value = references
-        if (type.value && !types.some((c) => c.id === type.value))
-          type.value = ''
-        if (customGroupId.value && !groups.some((g) => g.id === customGroupId.value))
-          customGroupId.value = ''
-        if (selected.value && !value.some((i) => i.id === selected.value))
-          selected.value = ''
-        error.value = ''
-      }
+      const result = await fetchDocuments()
+      if (result === STALE) return
+      const { value, types, groups, references } = result
+      items.value = value
+      categories.value = types
+      customGroups.value = groups
+      validateFilters()
+      projectReferences.value = references
+      if (type.value && !types.some((c) => c.id === type.value)) type.value = ''
+      if (customGroupId.value && !groups.some((g) => g.id === customGroupId.value)) customGroupId.value = ''
+      if (selected.value && !value.some((i) => i.id === selected.value)) selected.value = ''
+      error.value = ''
     } catch (e) {
-      if (run === revision) error.value = errorMessage(e)
+      error.value = errorMessage(e)
     }
   }
 
@@ -210,7 +213,7 @@ export const useDocumentsStore = defineStore('documents', () => {
   }
 
   workspace.onChanged(() => void refresh())
-  window.baoyi.project.onChanged(() => void refresh())
+  window.baoyi.project?.onChanged?.(() => void refresh())
 
   return {
     items,

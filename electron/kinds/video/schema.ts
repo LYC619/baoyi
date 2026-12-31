@@ -34,11 +34,13 @@
  * 它走的是版本号闸门而不是列闸门，理由见 `migrateHentaiCategory` 上的注释。
  */
 
+import { randomUUID } from 'node:crypto'
 import { VIDEO_SCAN_STATE_SQL } from './scan-state.ts'
 import { VIDEO_DISCOVERY_SQL } from './discovery/catalogue.ts'
 import type { KindSchema } from '../types.ts'
 import { columnsOf, objectType, type SqlDb } from '../../services/storage/schema.ts'
 import { HENTAI_CATEGORY_ID, VIDEO_CATEGORIES } from './taxonomy.ts'
+import { deriveVideoStorageState, makeRemoteVideoPath } from './remote-path.ts'
 
 /**
  * 视频私有字段。
@@ -102,7 +104,7 @@ export const VIDEO_META_SQL = `
     parts TEXT NOT NULL DEFAULT '[]',
     linked_files TEXT NOT NULL DEFAULT '[]',
 
-    -- 刮削来源的 id。留着是为了重新刮削时不用再猜一次是哪部片
+    -- 补全资料来源的 id。留着是为了重新补全资料时不用再猜一次是哪部片
     tmdb_id TEXT NOT NULL DEFAULT '',
     imdb_id TEXT NOT NULL DEFAULT '',
 
@@ -118,7 +120,7 @@ export const VIDEO_META_SQL = `
 
     -- hanime 的 videoCode，纯数字字符串。0.8 加的。
     --
-    -- 地位和 tmdb_id 完全一样：有它，重新刮削就是一次精确查询（/watch?v=<它>）
+    -- 地位和 tmdb_id 完全一样：有它，重新补全资料就是一次精确查询（/watch?v=<它>）
     -- 而不是重新按名字搜一遍 —— 里番的名字里全角半角、＃N、站方繁体标题
     -- 混在一起，按名字重搜每次都可能落到不同的候选上。
     -- （这段注释里刻意不用反引号：整个 VIDEO_META_SQL 是模板字符串，
@@ -139,7 +141,15 @@ export const VIDEO_META_SQL = `
     -- 存字段名而不是存「改过没有」一个布尔：用户只把分类从「欧美」改成「科幻」
     -- 的时候，新刮到的简介照样该写进去。一个布尔会把整行都锁住，
     -- 于是「我纠正了一个字段」变成「这条从此不再更新」。
-    user_edited TEXT NOT NULL DEFAULT '[]'
+    user_edited TEXT NOT NULL DEFAULT '[]',
+
+    -- v34 同体双态：local（全部保存到本地）/ partial（剧集部分集保存到本地）/ remote（纯在线收藏）
+    storage_state TEXT NOT NULL DEFAULT 'local'
+      CHECK (storage_state IN ('local', 'partial', 'remote')),
+    remote_source_id TEXT NOT NULL DEFAULT '',
+    remote_id TEXT NOT NULL DEFAULT '',
+    remote_cover_url TEXT NOT NULL DEFAULT '',
+    remote_play_url TEXT NOT NULL DEFAULT ''
   );
 `
 
@@ -265,6 +275,46 @@ export const VIDEO_ORGANIZE_SQL = `
   CREATE INDEX IF NOT EXISTS idx_video_organize_resource ON video_organize_journal(resource_id, created_at);
 `
 
+/** v34 多形态上游视频源登记表（JS 插件 / MacCMS / TVBox / crawler.v3）。不含 Cookie。 */
+export const VIDEO_SOURCE_PLUGINS_SQL = `
+  CREATE TABLE IF NOT EXISTS video_source_plugins (
+    id TEXT PRIMARY KEY,
+    kind TEXT NOT NULL CHECK (kind IN ('builtin', 'js-plugin', 'maccms', 'tvbox', 'crawler-v3')),
+    name TEXT NOT NULL,
+    version TEXT NOT NULL DEFAULT '1.0.0',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    content_rating TEXT NOT NULL DEFAULT 'general' CHECK (content_rating IN ('general', 'adult')),
+    manifest_json TEXT NOT NULL DEFAULT '{}',
+    code_or_config TEXT NOT NULL DEFAULT '',
+    storage_json TEXT NOT NULL DEFAULT '{}',
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL DEFAULT 0
+  );
+`
+
+/** v36 影视浏览与观看历史（覆盖库内本地/在线/试看/同看播放与找视频未收藏点播）。 */
+export const VIDEO_WATCH_HISTORY_SQL = `
+  CREATE TABLE IF NOT EXISTS video_watch_history (
+    id TEXT PRIMARY KEY,
+    entry_kind TEXT NOT NULL CHECK (entry_kind IN ('library', 'discover')),
+    resource_id TEXT NOT NULL DEFAULT '',
+    episode_id TEXT NOT NULL DEFAULT '',
+    source_id TEXT NOT NULL DEFAULT '',
+    remote_id TEXT NOT NULL DEFAULT '',
+    title TEXT NOT NULL DEFAULT '',
+    episode_title TEXT NOT NULL DEFAULT '',
+    cover_url TEXT NOT NULL DEFAULT '',
+    poster_path TEXT NOT NULL DEFAULT '',
+    category TEXT NOT NULL DEFAULT '',
+    content_rating TEXT NOT NULL DEFAULT 'general' CHECK (content_rating IN ('general', 'adult')),
+    position_sec INTEGER NOT NULL DEFAULT 0,
+    duration_sec INTEGER NOT NULL DEFAULT 0,
+    watched_at INTEGER NOT NULL DEFAULT 0
+  );
+  CREATE INDEX IF NOT EXISTS idx_video_watch_history_time ON video_watch_history(watched_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_video_watch_history_key ON video_watch_history(entry_kind, resource_id, source_id, remote_id);
+`
+
 /**
  * resource + video_meta 拼成视频模块的读形状，外加三个集数统计。
  *
@@ -316,6 +366,11 @@ export const VIDEO_VIEW_SQL = `
     COALESCE(m.original_description, '') AS original_description,
     COALESCE(m.hanime_tags, '[]') AS hanime_tags,
     COALESCE(m.user_edited, '[]') AS user_edited,
+    COALESCE(m.storage_state, 'local') AS storage_state,
+    COALESCE(m.remote_source_id, '') AS remote_source_id,
+    COALESCE(m.remote_id, '') AS remote_id,
+    COALESCE(m.remote_cover_url, '') AS remote_cover_url,
+    COALESCE(m.remote_play_url, '') AS remote_play_url,
     (SELECT COUNT(*) FROM episode e WHERE e.resource_id = r.id) AS episode_total,
     (SELECT COUNT(*) FROM episode e WHERE e.resource_id = r.id AND e.watch_status = 'watched')
       AS episode_watched,
@@ -341,6 +396,8 @@ export const VIDEO_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_video_sources_external ON video_sources(provider, external_id);
   CREATE INDEX IF NOT EXISTS idx_video_assets_resource ON video_assets(resource_id, state);
   CREATE INDEX IF NOT EXISTS idx_video_episode_assets_asset ON video_episode_assets(asset_id);
+  CREATE INDEX IF NOT EXISTS idx_video_storage_state ON video_meta(storage_state);
+  CREATE INDEX IF NOT EXISTS idx_video_remote_identity ON video_meta(remote_source_id, remote_id);
 `
 
 /**
@@ -418,6 +475,137 @@ function migrateHentaiCategory(d: SqlDb, from: number): void {
   ).run()
 }
 
+/**
+ * v34 一次性数据迁移：将 video_discovery_marks 中已收藏 / 有笔记 / 已看 / 有评分
+ * 且尚未关联本地作品的条目平滑迁入影视库作为 remote 记录；原发现页源清单与标记表保留不删。
+ */
+function migrateDiscoveryMarksToVideoLibrary(d: SqlDb): void {
+  if (objectType(d, 'video_discovery_marks') !== 'table' || objectType(d, 'video_discovery_sources') !== 'table') return
+  const marks = d
+    .prepare('SELECT source_id, entry_id, payload FROM video_discovery_marks')
+    .all() as Array<{ source_id: string; entry_id: string; payload: string }>
+  if (!marks.length) return
+
+  const sourcePayloads = new Map<string, { name: string; entries: Map<string, Record<string, any>> }>()
+  const sources = d
+    .prepare('SELECT id, payload FROM video_discovery_sources')
+    .all() as Array<{ id: string; payload: string }>
+  for (const row of sources) {
+    try {
+      const parsed = JSON.parse(row.payload) as { name?: string; entries?: Array<Record<string, any>> }
+      const map = new Map<string, Record<string, any>>()
+      for (const entry of Array.isArray(parsed.entries) ? parsed.entries : []) {
+        if (entry && typeof entry.id === 'string') map.set(entry.id, entry)
+      }
+      sourcePayloads.set(row.id, { name: String(parsed.name ?? row.id), entries: map })
+    } catch {
+      /* skip malformed legacy discovery source payload */
+    }
+  }
+
+  const now = Date.now()
+  for (const row of marks) {
+    let mark: { favorite?: boolean; watched?: boolean; notes?: string; userRating?: number }
+    try {
+      mark = JSON.parse(row.payload)
+    } catch {
+      continue
+    }
+    const notes = typeof mark.notes === 'string' ? mark.notes.trim() : ''
+    const userRating = typeof mark.userRating === 'number' && Number.isFinite(mark.userRating) ? mark.userRating : 0
+    if (!mark.favorite && !mark.watched && !notes && userRating <= 0) continue
+
+    const provider = 'catalogue:' + row.source_id
+    const existingLink = d
+      .prepare(
+        `SELECT s.resource_id FROM video_sources s
+         JOIN resource r ON r.id = s.resource_id
+         WHERE s.provider = ? COLLATE NOCASE AND s.external_id = ? COLLATE NOCASE AND r.is_archived = 0
+         LIMIT 1`
+      )
+      .get(provider, row.entry_id) as { resource_id: string } | undefined
+
+    const entry = sourcePayloads.get(row.source_id)?.entries.get(row.entry_id)
+    if (existingLink) {
+      // 已关联本地作品：仅补全远端标识字段，不动现有本地记录
+      d.prepare(
+        `UPDATE video_meta
+         SET remote_source_id = CASE WHEN remote_source_id = '' THEN ? ELSE remote_source_id END,
+             remote_id = CASE WHEN remote_id = '' THEN ? ELSE remote_id END,
+             remote_cover_url = CASE WHEN remote_cover_url = '' THEN ? ELSE remote_cover_url END,
+             remote_play_url = CASE WHEN remote_play_url = '' THEN ? ELSE remote_play_url END
+         WHERE resource_id = ?`
+      ).run(
+        provider,
+        row.entry_id,
+        String(entry?.coverUrl ?? ''),
+        String(entry?.mediaUrl || entry?.playUrl || entry?.pageUrl || ''),
+        existingLink.resource_id
+      )
+      continue
+    }
+
+    const virtualPath = makeRemoteVideoPath(provider, row.entry_id)
+    const alreadyVirtual = d
+      .prepare("SELECT id FROM resource WHERE path = ? COLLATE NOCASE")
+      .get(virtualPath) as { id: string } | undefined
+    if (alreadyVirtual) continue
+
+    const resourceId = randomUUID()
+    const title = String(entry?.title ?? row.entry_id).trim() || row.entry_id
+    const description = String(entry?.description ?? '')
+    const tags = Array.isArray(entry?.tags) ? entry.tags.filter((t: unknown): t is string => typeof t === 'string') : []
+    const year = typeof entry?.year === 'number' && Number.isFinite(entry.year) ? Math.round(entry.year) : 0
+    const rating = userRating > 0 ? Math.min(10, Math.round(userRating * 20) / 10) : 0
+    const officialUrl = String(entry?.pageUrl || entry?.playUrl || '')
+    const coverUrl = String(entry?.coverUrl || '')
+    const playUrl = String(entry?.mediaUrl || entry?.playUrl || entry?.pageUrl || '')
+    const watchStatus = mark.watched ? 'watched' : 'unwatched'
+
+    d.prepare(
+      `INSERT INTO resource
+         (id, kind, created_at, updated_at, path, icon_path, file_name, file_size, source_dir,
+          name_zh, name_en, summary, description, category, tags, official_url, ai_status, notes)
+       VALUES (?, 'video', ?, ?, ?, '', ?, 0, '', ?, '', ?, ?, '其他', ?, ?, 'done', ?)`
+    ).run(
+      resourceId,
+      now,
+      now,
+      virtualPath,
+      title,
+      title,
+      description.slice(0, 300),
+      description,
+      JSON.stringify(tags),
+      officialUrl,
+      notes
+    )
+
+    d.prepare(
+      `INSERT INTO video_meta
+         (resource_id, video_type, media_kind, poster_source, year, rating, watch_status,
+          storage_state, remote_source_id, remote_id, remote_cover_url, remote_play_url)
+       VALUES (?, 'movie', 'video', ?, ?, ?, ?, 'remote', ?, ?, ?, ?)`
+    ).run(
+      resourceId,
+      coverUrl,
+      year,
+      rating,
+      watchStatus,
+      provider,
+      row.entry_id,
+      coverUrl,
+      playUrl
+    )
+
+    d.prepare(
+      `INSERT OR IGNORE INTO video_sources
+         (id, resource_id, episode_id, provider, external_id, scope, page_url, evidence, confirmed, created_at, updated_at)
+       VALUES (?, ?, NULL, ?, ?, 'work', ?, 'confirmed', 1, ?, ?)`
+    ).run(randomUUID(), resourceId, provider, row.entry_id, officialUrl, now, now)
+  }
+}
+
 export function migrateVideo(d: SqlDb, from: number): void {
   migrateHentaiCategory(d, from)
 
@@ -456,6 +644,12 @@ export function migrateVideo(d: SqlDb, from: number): void {
   if (!cols.has('hanime_tags')) {
     d.exec(`ALTER TABLE video_meta ADD COLUMN hanime_tags TEXT NOT NULL DEFAULT '[]'`)
   }
+  if (!cols.has('storage_state')) {
+    d.exec("ALTER TABLE video_meta ADD COLUMN storage_state TEXT NOT NULL DEFAULT 'local' CHECK (storage_state IN ('local', 'partial', 'remote'))")
+  }
+  for (const column of ['remote_source_id', 'remote_id', 'remote_cover_url', 'remote_play_url']) {
+    if (!cols.has(column)) d.exec(`ALTER TABLE video_meta ADD COLUMN ${column} TEXT NOT NULL DEFAULT ''`)
+  }
   if (!columnsOf(d, 'episode').has('display_label')) {
     d.exec(`ALTER TABLE episode ADD COLUMN display_label TEXT NOT NULL DEFAULT ''`)
   }
@@ -476,13 +670,17 @@ export function migrateVideo(d: SqlDb, from: number): void {
     }
   }
 
+  if (from < 34) {
+    migrateDiscoveryMarksToVideoLibrary(d)
+    const ids = d.prepare("SELECT id FROM resource WHERE kind = 'video'").all() as Array<{ id: string }>
+    const updState = d.prepare('UPDATE video_meta SET storage_state = ? WHERE resource_id = ?')
+    for (const row of ids) {
+      d.prepare('INSERT OR IGNORE INTO video_meta (resource_id) VALUES (?)').run(row.id)
+      updState.run(deriveVideoStorageState(d, row.id), row.id)
+    }
+  }
+
   // 视图缺任何一个新列就撤掉，让 initSchema 紧接着按新定义重建。
-  //
-  // 这里判的是**两列都在不在**，不是只判 user_edited：0.8 之前装过的库
-  // 视图里有 user_edited 但没有 hanime_id，只判前者的话这种库不会重建视图，
-  // 而 getVideo 是从视图读的 —— 每条的 hanime_id 都是 undefined，
-  // 详情页上那个链接永远不出现，重刮也永远走不了精确查询那条路。
-  // 且不报任何错，因为 SQL 层面视图本身是合法的
   if (objectType(d, 'video') === 'view') {
     const v = columnsOf(d, 'video')
     if (
@@ -491,13 +689,15 @@ export function migrateVideo(d: SqlDb, from: number): void {
       !v.has('original_description') ||
       !v.has('hanime_tags') ||
       !v.has('collection_name') ||
-      !v.has('poster_source') || !v.has('thumbnail_path')
+      !v.has('poster_source') || !v.has('thumbnail_path') ||
+      !v.has('storage_state') || !v.has('remote_source_id') ||
+      !v.has('remote_id') || !v.has('remote_cover_url') || !v.has('remote_play_url')
     ) d.exec('DROP VIEW video')
   }
 }
 
 export const videoSchema: KindSchema = {
-  tables: VIDEO_SCAN_STATE_SQL + VIDEO_META_SQL + EPISODE_SQL + VIDEO_LIBRARY_SQL + VIDEO_ORGANIZE_SQL + VIDEO_DISCOVERY_SQL,
+  tables: VIDEO_SCAN_STATE_SQL + VIDEO_META_SQL + EPISODE_SQL + VIDEO_LIBRARY_SQL + VIDEO_ORGANIZE_SQL + VIDEO_DISCOVERY_SQL + VIDEO_SOURCE_PLUGINS_SQL + VIDEO_WATCH_HISTORY_SQL,
   view: VIDEO_VIEW_SQL,
   indexes: VIDEO_INDEXES_SQL,
   migrate(d, context) {

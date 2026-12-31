@@ -3,7 +3,7 @@ import { dialog, type BrowserWindow } from 'electron'
 import { existsSync, statSync } from 'node:fs'
 import path from 'node:path'
 import type { mainWindowIpc } from './main-window.ts'
-import { optBool, optEnum, optRecord, optString, optStringArray, reqArray, reqId, reqNumber, reqRecord, reqString, reqStringArray } from './validate.ts'
+import { optBool, optEnum, optString, optStringArray, reqArray, reqId, reqNumber, reqRecord, reqString, reqStringArray, softwarePatch, softwareQuery } from './validate.ts'
 import type { OrganizeCommand, PendingItem, SoftwareItem, SoftwareQuery } from '../../src/types'
 import {
   clearSkipped,
@@ -23,6 +23,7 @@ import {
 import { listOrganizePlans } from '../services/storage/organize-plans.ts'
 import { listScanUnits, resetScanUnit, resetScanUnits } from '../services/storage/scan-units.ts'
 import { getDb } from '../services/storage/database'
+import { assertResourceVisible, getPrivacyPolicy, isResourceVisible } from '../services/privacy/policy.ts'
 import { launchSoftware, revealInFolder } from '../kinds/software/launcher'
 import {
   deleteSoftwareRecord,
@@ -40,7 +41,7 @@ import { withOrganizeMutation } from '../kinds/software/organize/mutation'
 import { addSingleExe, cancelScan, scanDirectories } from '../kinds/software/scanner'
 import { SOFTWARE_EXTENSIONS } from '../../src/utils/software-package'
 import { ICON_EXTS } from '../kinds/software/icons'
-import { appendSoftwareLauncher, clearSoftwareIcon, refreshSoftwareIcons, relocateSoftware, setSoftwareIcon } from '../kinds/software/service'
+import { appendSoftwareLauncher, checkSoftwareAvailability, clearSoftwareIcon, refreshSoftwareExternalActivity, refreshSoftwareIcons, relocateSoftware, setSoftwareIcon } from '../kinds/software/service'
 
 type MainIpc = ReturnType<typeof mainWindowIpc>
 
@@ -49,28 +50,46 @@ export function registerSoftwareIpc(
   ipcMain: MainIpc,
   send: (channel: string, payload: unknown) => void
 ): void {
+  const requireVisibleSoftware = (id: string) => {
+    const db = getDb()
+    assertResourceVisible(db, getPrivacyPolicy(db), id)
+  }
   ipcMain.handle('software:list', (_e, query: SoftwareQuery = {}) =>
-    listSoftware(getDb(), (optRecord(query, 'query') ?? {}) as SoftwareQuery)
+    listSoftware(getDb(), softwareQuery(query))
   )
-  ipcMain.handle('software:get', (_e, id: string) => getSoftware(getDb(), reqId(id)))
-  ipcMain.handle('software:update', (_e, id: string, patch: Partial<SoftwareItem>) =>
-    updateSoftware(getDb(), reqId(id), reqRecord(patch, 'patch') as Partial<SoftwareItem>)
-  )
-  ipcMain.handle('software:remove', (_e, id: string) =>
-    withOrganizeMutation(() => deleteSoftwareRecord(reqId(id)))
-  )
+  ipcMain.handle('software:get', (_e, id: string) => {
+    const safeId = reqId(id)
+    const db = getDb()
+    if (!isResourceVisible(db, getPrivacyPolicy(db), safeId)) return null
+    return getSoftware(db, safeId)
+  })
+  ipcMain.handle('software:update', (_e, id: string, patch: Partial<SoftwareItem>) => {
+    const safeId = reqId(id)
+    requireVisibleSoftware(safeId)
+    return updateSoftware(getDb(), safeId, softwarePatch(patch))
+  })
+  ipcMain.handle('software:remove', (_e, id: string) => {
+    const safeId = reqId(id)
+    requireVisibleSoftware(safeId)
+    return withOrganizeMutation(() => deleteSoftwareRecord(safeId))
+  })
   ipcMain.handle('software:counts', (_e, unusedDays: number) =>
     counts(getDb(), reqNumber(unusedDays, 'unusedDays', { min: 0, max: 36500, integer: true }))
   )
-  ipcMain.handle('software:launch', (_e, id: string, launcherPath?: string) =>
-    launchSoftware(reqId(id), optString(launcherPath, 'launcherPath', { max: 4096 }))
-  )
-  ipcMain.handle('software:reveal', (_e, id: string, launcherPath?: string) =>
-    revealInFolder(reqId(id), optString(launcherPath, 'launcherPath', { max: 4096 }))
-  )
+  ipcMain.handle('software:launch', (_e, id: string, launcherPath?: string) => {
+    const safeId = reqId(id)
+    requireVisibleSoftware(safeId)
+    return launchSoftware(safeId, optString(launcherPath, 'launcherPath', { max: 4096 }))
+  })
+  ipcMain.handle('software:reveal', (_e, id: string, launcherPath?: string) => {
+    const safeId = reqId(id)
+    requireVisibleSoftware(safeId)
+    return revealInFolder(safeId, optString(launcherPath, 'launcherPath', { max: 4096 }))
+  })
 
   ipcMain.handle('software:pick-icon', async (_e, id: string) => {
     const safeId = reqId(id)
+    requireVisibleSoftware(safeId)
     const win = getWindow()
     if (!win) return null
     const result = await dialog.showOpenDialog(win, {
@@ -84,6 +103,10 @@ export function registerSoftwareIpc(
   })
   ipcMain.handle('software:clear-icon', (_e, id: string) => clearSoftwareIcon(reqId(id)))
   ipcMain.handle('software:refresh-icons', () => refreshSoftwareIcons())
+  ipcMain.handle('software:check-availability', () => checkSoftwareAvailability())
+  ipcMain.handle('software:refresh-activity', (_e, force?: boolean) =>
+    refreshSoftwareExternalActivity(optBool(force, 'force') === true)
+  )
   ipcMain.handle('software:relocate', async (_e, id: string, mode: 'directory' | 'file' = 'directory') => {
     const safeId = reqId(id)
     const safeMode = optEnum(mode, ['directory', 'file'] as const, 'mode') ?? 'directory'

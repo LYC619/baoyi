@@ -226,25 +226,28 @@ async function legacyMergedSeries(h: ReturnType<typeof harness>) {
   h.file('Shared/Alpha.S01E02.mkv')
   return { originalId: alpha.id, betaEpisodeId: betaEpisode.id }
 }
-for (const mode of ['scan', 'reidentify'] as const) {
-  await test(`${mode} splits a legacy mixed series before episode slots can overwrite another work`, async h => {
-    const { originalId, betaEpisodeId } = await legacyMergedSeries(h)
-    if (mode === 'scan') await h.scan()
-    else assert.equal((await h.service.reidentifyVideo(originalId))?.id, originalId)
-    assert.equal(video.listVideos(h.db).length, 2)
-    const beta = video.listVideos(h.db).find(item => item.path.includes('Beta'))!
-    assert.notEqual(beta.id, originalId)
-    const betaEpisodes = video.listEpisodes(h.db, beta.id)
-    assert.equal(betaEpisodes.length, 1)
-    assert.equal(betaEpisodes[0].id, betaEpisodeId); assert.equal(betaEpisodes[0].position_sec, 65)
-    const alphaEpisodes = video.listEpisodes(h.db, originalId)
-    assert.equal(alphaEpisodes.length, 2)
-    assert.equal(alphaEpisodes.find(ep => ep.episode === 2)?.position_sec, 0)
-    await h.scan()
-    assert.equal(video.listVideos(h.db).length, 2)
-    assert.equal(video.getEpisode(h.db, betaEpisodeId)?.position_sec, 65)
-  })
-}
+await test('scan splits a legacy mixed series before episode slots can overwrite another work', async h => {
+  const { originalId, betaEpisodeId } = await legacyMergedSeries(h)
+  await h.scan()
+  assert.equal(video.listVideos(h.db).length, 2)
+  const beta = video.listVideos(h.db).find(item => item.path.includes('Beta'))!
+  assert.notEqual(beta.id, originalId)
+  const betaEpisodes = video.listEpisodes(h.db, beta.id)
+  assert.equal(betaEpisodes.length, 1)
+  assert.equal(betaEpisodes[0].id, betaEpisodeId); assert.equal(betaEpisodes[0].position_sec, 65)
+  const alphaEpisodes = video.listEpisodes(h.db, originalId)
+  assert.equal(alphaEpisodes.length, 2)
+  assert.equal(alphaEpisodes.find(ep => ep.episode === 2)?.position_sec, 0)
+  await h.scan()
+  assert.equal(video.listVideos(h.db).length, 2)
+  assert.equal(video.getEpisode(h.db, betaEpisodeId)?.position_sec, 65)
+})
+await test('reidentify keeps an existing multi-episode collection as one work without spawning new videos', async h => {
+  const { originalId, betaEpisodeId } = await legacyMergedSeries(h)
+  assert.equal((await h.service.reidentifyVideo(originalId))?.id, originalId)
+  assert.equal(video.listVideos(h.db).length, 1)
+  assert.equal(video.getEpisode(h.db, betaEpisodeId)?.position_sec, 65)
+})
 await test('a failed split keeps the old owner and episode progress intact', async h => {
   const { originalId, betaEpisodeId } = await legacyMergedSeries(h)
   h.failSplits(); h.calls.length = 0

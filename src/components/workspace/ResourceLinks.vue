@@ -7,7 +7,7 @@ import { latestOnly, STALE } from '@/composables/latestOnly'
 import { ref, computed, watch, onBeforeUnmount, nextTick } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import { Plus, Link2, Search as SearchIcon, X } from 'lucide-vue-next'
-import ProjectDialog from '@/components/project/ProjectDialog.vue'
+import BaseDialog from '@/components/ui/BaseDialog.vue'
 import ProjectFiles from './ProjectFiles.vue'
 import { workspace, openResource, kindLabels } from '@/utils/workspace-api'
 import type { LinkOwner, ResourceLink, ResourceOption, DocumentAnnotation } from '@/types/workspace'
@@ -201,7 +201,7 @@ async function open(row: ResourceLink) {
       </article>
     </div>
 
-    <ProjectDialog v-if="show" :title="$t('关联资源')" :busy="busy" @close="closeDialog">
+    <BaseDialog v-if="show" :title="$t('关联资源')" :busy="busy" @close="closeDialog">
       <div class="ws ws-form">
         <p v-if="error" class="ws-error" role="alert">{{ $systemMessage(error) }}</p>
         <search class="ws-candidate-search">
@@ -257,7 +257,7 @@ async function open(row: ResourceLink) {
           <button class="ws-button primary" :disabled="busy || !selected" @click="add">{{ $t("保存关联") }}</button>
         </div>
       </template>
-    </ProjectDialog>
+    </BaseDialog>
   </section>
 </template>
 <style scoped>

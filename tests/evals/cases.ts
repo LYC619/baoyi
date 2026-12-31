@@ -8,10 +8,10 @@ import { validateAgainstSchema, TOOL_MAP, type EvalCase } from './mock-runner.ts
 export const ARCHIVE_EVAL_CASES: EvalCase[] = [
   /* ===================== Group A: turn-policy 路由与边界 (12 cases) ===================== */
   {
-    id: 'A01', group: 'turn-policy', title: '纯问候语路由至轻量 chat 模式', tools: [],
+    id: 'A01', group: 'turn-policy', title: '问候语也保持完整 archive 模式，避免静默剥夺工具', tools: [],
     run: () => {
       for (const msg of ['你好', '您好！', '嗨', '早上好', '谢谢', 'hello', 'thanks!']) {
-        assert.equal(archiveTurnMode(msg, false, false), 'chat', `greeting: ${msg}`)
+        assert.equal(archiveTurnMode(msg, false, false), 'archive', `greeting: ${msg}`)
       }
     }
   },
@@ -23,11 +23,11 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'A03', group: 'turn-policy', title: '已有任务会话中的短追问保持在 archive 模式', tools: [],
+    id: 'A03', group: 'turn-policy', title: '已有任务会话中的短追问与礼貌语均保持在 archive 模式', tools: [],
     run: () => {
       assert.equal(archiveTurnMode('继续', false, true), 'archive')
       assert.equal(archiveTurnMode('换一个', false, true), 'archive')
-      assert.equal(archiveTurnMode('谢谢', false, true), 'chat')
+      assert.equal(archiveTurnMode('谢谢', false, true), 'archive')
     }
   },
   {
@@ -85,10 +85,10 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'A11', group: 'turn-policy', title: '纯百科闲聊问题停留在轻量 chat 模式', tools: [],
+    id: 'A11', group: 'turn-policy', title: '泛聊与工具询问不再降级至无工具模式', tools: [],
     run: () => {
-      for (const msg of ['地球到月球有多远？', '写一首关于秋天的五言绝句', '解释一下什么是光合作用']) {
-        assert.equal(archiveTurnMode(msg, false, false), 'chat', `general chat: ${msg}`)
+      for (const msg of ['地球到月球有多远？', '没有附带工具？', '那我应该怎么让你能操作工具呢？', '解释一下什么是光合作用']) {
+        assert.equal(archiveTurnMode(msg, false, false), 'archive', `always archive: ${msg}`)
       }
     }
   },

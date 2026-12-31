@@ -176,7 +176,7 @@ test('IPC handler modules reject invalid runtime arguments before hitting databa
 
   const load = createRendererLoader({
     electron: { app: { getPath: () => process.cwd(), getVersion: () => '0.20.3' }, dialog: {}, shell: {}, nativeImage: {} },
-    '../services/storage/database.ts': { getDb: () => db, coversDir: () => process.cwd() },
+    '../services/storage/database.ts': { getDb: () => db, coversDir: () => process.cwd(), vaultDir: () => process.cwd() },
     '../services/storage/settings-store.ts': { getSettings: () => ({ hide_hentai: false, ai: {}, video_scan_dirs: [] }) },
     './library-backup.ts': { assertLibraryIdle: () => {}, libraryRestoreInProgress: () => false },
     '../kinds/game/service.ts': { replaceCoverFile: () => ({ ok: true }), validateCoverFile: () => ({ ok: true }), invalidateGameCoverRequests: () => {} }
@@ -220,8 +220,8 @@ test('English validation messages translate reasons and limits without changing 
     assert.equal(systemMessage('文件不在了：D:\\Media\\demo.mp4'), 'File not found: D:\\Media\\demo.mp4')
     assert.equal(systemMessage('来源目录格式版本不受支持，请使用第 1 版目录文件'), 'This source catalog format is not supported. Use a version 1 catalog file.')
     assert.equal(
-      systemMessage('网站连接失败（ERR_CONNECTION_TIMED_OUT）。请在「设置 → 网络代理」检查线路，或打开来源网页完成验证后重试。已缓存的资料仍保留。'),
-      'Connection failed (ERR_CONNECTION_TIMED_OUT). Check your route in Settings → Network proxy, or open the source webpage to complete verification and try again. Cached items are kept.'
+      systemMessage('网站连接失败（ERR_CONNECTION_TIMED_OUT）。请在「设置 → 影视 → 网络与代理」检查线路，或打开来源网页完成验证后重试。已缓存的资料仍保留。'),
+      'Connection failed (ERR_CONNECTION_TIMED_OUT). Check your route in Settings → Video → Network & proxy, or open the source webpage to complete verification and try again. Cached items are kept.'
     )
   } finally { applyLanguage('zh-CN') }
   assert.equal(

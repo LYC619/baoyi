@@ -12,10 +12,10 @@ import { locale as appLocale, tr } from '../../i18n/index.ts'
 import { computed, getCurrentInstance, inject, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { routerKey } from 'vue-router'
 import { Check, ChevronDown, CircleAlert, ExternalLink, FolderOpen, Loader2, Minus, RefreshCw, ScrollText, Square, Trash2, X } from 'lucide-vue-next'
-import { useTaskCenter, type TaskScanEntry, type TaskWithResults } from '@/composables/useTaskCenter'
+import { taskModules, useTaskCenter, type TaskScanEntry, type TaskWithResults } from '@/composables/useTaskCenter'
 import { useVideoWorkflow, videoJobRetryStages } from '@/composables/useVideoWorkflow'
 import { reidentifyVideo, useMediaScan } from '@/composables/useMediaScan'
-import { activeModule } from '@/composables/useModules'
+import { activeModule, moduleTarget, type ModuleKey } from '@/composables/useModules'
 import { useProjectLaunch } from '@/composables/useProjectLaunch'
 import {useDocumentInsights} from '@/composables/useDocumentInsights'
 import { useToast } from '@/composables/useToast'
@@ -37,16 +37,19 @@ const TABS: Array<{ key: Tab; label: string }> = [
   { key: 'tasks', get label() { return tr("任务") } }, { key: 'downloads', get label() { return tr("下载记录") } }, { key: 'organize', get label() { return tr("整理记录") } }, { key: 'identify', get label() { return tr("识别与调用") } }
 ]
 
+const overrideModule = ref<ModuleKey | null>(null)
+const viewedModule = computed<ModuleKey>(() => overrideModule.value ?? activeModule.value)
 const projectLauncher=useProjectLaunch()
 const insightQueue=useDocumentInsights()
-const insightRuns=computed(()=>activeModule.value==='document'?insightQueue.runs.value:[])
+const insightRuns=computed(()=>viewedModule.value==='document'?insightQueue.runs.value:[])
 const activeInsights=computed(()=>insightRuns.value.filter(run=>['queued','running'].includes(run.status)))
 onMounted(()=>insightQueue.initialize())
-const projectRuns=computed(()=>activeModule.value==='project'?projectLauncher.runs.value.slice(0,40):[])
+const projectRuns=computed(()=>viewedModule.value==='project'?projectLauncher.runs.value.slice(0,40):[])
 const activeProjectRuns=computed(()=>projectRuns.value.filter(run=>['starting','running','stopping'].includes(run.status)))
 const projectRunLabels={get starting() { return tr('正在启动') },get running() { return tr('运行中') },get stopping() { return tr('正在停止') },get exited() { return tr('已结束') },get failed() { return tr('失败') },get interrupted() { return tr('上次中断') }}
 function showProjectRuns(){closePanel();projectLauncher.showRuns.value=true}
-const center = useTaskCenter(() => activeModule.value)
+const center = useTaskCenter(() => viewedModule.value)
+const globalCenter = useTaskCenter()
 const { runningTasks, history } = center
 const workflow = useVideoWorkflow()
 const imageDownloads = useImageDownloads()
@@ -63,24 +66,76 @@ const privateHidden = computed(() => !workflow.privacyReady.value || workflow.hi
 watch(() => settings?.loaded ? settings.settings : null, value => {
   if (value) workflow.applyPreferences(value)
 }, { immediate: true, deep: true, flush: 'sync' })
-const downloadJobs = computed(() => activeModule.value === 'video' ? workflow.jobs.value : [])
-const imageJobs = computed(() => activeModule.value === 'image' ? [...imageDownloads.jobs.value,...comicIngest.jobs.value] : [])
-const activeImageJobs = computed(() => activeModule.value === 'image' ? [...imageDownloads.active.value,...comicIngest.active.value] : [])
-const imageAttention = computed(() => activeModule.value === 'image' ? imageDownloads.attention.value.length+comicIngest.attention.value.length : 0)
+const downloadJobs = computed(() => viewedModule.value === 'video' ? workflow.jobs.value : [])
+const imageJobs = computed(() => viewedModule.value === 'image' ? [...imageDownloads.jobs.value,...comicIngest.jobs.value] : [])
+const activeImageJobs = computed(() => viewedModule.value === 'image' ? [...imageDownloads.active.value,...comicIngest.active.value] : [])
+const imageAttention = computed(() => viewedModule.value === 'image' ? imageDownloads.attention.value.length+comicIngest.attention.value.length : 0)
 const activeJob = (job: VideoDownloadJob) => job.status === 'running' || job.status === 'queued'
 const needsAttention = (job: VideoDownloadJob) => !activeJob(job) && (videoJobRetryStages(job).length > 0 || job.status === 'failed')
 const runningDownloads = computed(() => downloadJobs.value.filter(job => job.status === 'running').length + activeImageJobs.value.filter(j=>j.status==='running').length)
-const runningCount = computed(() => center.runningCount.value + runningDownloads.value + activeProjectRuns.value.length + activeInsights.value.length)
 const queuedCount = computed(() => downloadJobs.value.filter(job => job.status === 'queued').length + activeImageJobs.value.filter(j=>j.status==='queued').length)
 const downloadAttention = computed(() => downloadJobs.value.filter(needsAttention).length + imageAttention.value)
-const failedCount = computed(() => center.attentionCount.value + downloadAttention.value)
+
+/* 全应用聚合计数（遵守隐私隐藏），切走模块后顶栏仍保持后台下载与失败感知 */
+const allVideoRunning = computed(() => workflow.jobs.value.filter(job => job.status === 'running').length)
+const allVideoQueued = computed(() => workflow.jobs.value.filter(job => job.status === 'queued').length)
+const allVideoAttention = computed(() => workflow.jobs.value.filter(needsAttention).length)
+const allImageActive = computed(() => privateHidden.value ? [] : [...imageDownloads.active.value, ...comicIngest.active.value])
+const allImageRunning = computed(() => allImageActive.value.filter(j => j.status === 'running').length)
+const allImageQueued = computed(() => allImageActive.value.filter(j => j.status === 'queued').length)
+const allImageAttention = computed(() => privateHidden.value ? 0 : imageDownloads.attention.value.length + comicIngest.attention.value.length)
+const allProjectRunning = computed(() => projectLauncher.runs.value.filter(run => ['starting', 'running', 'stopping'].includes(run.status)).length)
+const allInsightRunning = computed(() => insightQueue.runs.value.filter(run => ['queued', 'running'].includes(run.status)).length)
+const badgeRunningCount = computed(() => globalCenter.runningCount.value + allVideoRunning.value + allImageRunning.value + allProjectRunning.value + allInsightRunning.value)
+const badgeQueuedCount = computed(() => allVideoQueued.value + allImageQueued.value)
+const badgeFailedCount = computed(() => globalCenter.attentionCount.value + allVideoAttention.value + allImageAttention.value)
+
+const moduleNameMap = computed<Record<ModuleKey, string>>(() => ({
+  software: tr('软件'), game: tr('游戏'), video: tr('影视'), image: tr('图片'),
+  project: tr('项目'), document: tr('资料'), personal: tr('个人')
+}))
+const otherModuleSummaries = computed(() => {
+  const keys: ModuleKey[] = ['video', 'image', 'software', 'game', 'document', 'project', 'personal']
+  const list: Array<{ module: ModuleKey; label: string; running: number; queued: number; attention: number; targetTab: Tab }> = []
+  for (const mod of keys) {
+    if (mod === viewedModule.value) continue
+    const modTasksRunning = globalCenter.runningTasks.value.filter(t => taskModules[t.kind] === mod).length
+    const modTasksAttention = globalCenter.history.value.filter(t =>
+      taskModules[t.kind] === mod && (t.status === 'failed' || t.status === 'interrupted' || t.scanEntries?.some(e => e.status === 'review' || e.status === 'failed'))
+    ).length
+    const dlRunning = mod === 'video' ? allVideoRunning.value : mod === 'image' ? allImageRunning.value : 0
+    const dlQueued = mod === 'video' ? allVideoQueued.value : mod === 'image' ? allImageQueued.value : 0
+    const dlAttention = mod === 'video' ? allVideoAttention.value : mod === 'image' ? allImageAttention.value : 0
+    const extraRunning = mod === 'project' ? allProjectRunning.value : mod === 'document' ? allInsightRunning.value : 0
+    const running = modTasksRunning + dlRunning + extraRunning
+    const queued = dlQueued
+    const attention = modTasksAttention + dlAttention
+    if (running + queued + attention > 0) {
+      const targetTab: Tab = (mod === 'image' || (mod === 'video' && dlRunning + dlQueued + dlAttention > 0)) ? 'downloads' : 'tasks'
+      list.push({ module: mod, label: moduleNameMap.value[mod], running, queued, attention, targetTab })
+    }
+  }
+  return list
+})
+function inspectModuleLogs(mod: ModuleKey, targetTab: Tab): void {
+  overrideModule.value = mod === activeModule.value ? null : mod
+  tab.value = targetTab
+  if (mod === 'video') void workflow.refresh()
+  if (mod === 'image') { void imageDownloads.refresh(); void comicIngest.refresh() }
+}
+function navigateToViewedModule(): void {
+  const target = viewedModule.value
+  closePanel(false)
+  if (router) void router.push(moduleTarget(target))
+}
+
 const attentionHint = computed(() => [
-  downloadAttention.value ? tr('{p0} 个下载待处理（失败或有剩余项，可重试或移除记录）', {p0: downloadAttention.value}) : '',
-  center.attentionCount.value ? tr('{p0} 个任务失败、中断或有待确认项', {p0: center.attentionCount.value}) : ''
+  allVideoAttention.value + allImageAttention.value ? tr('{p0} 个下载待处理（失败或有剩余项，可重试或移除记录）', {p0: allVideoAttention.value + allImageAttention.value}) : '',
+  globalCenter.attentionCount.value ? tr('{p0} 个任务失败、中断或有待确认项', {p0: globalCenter.attentionCount.value}) : ''
 ].filter(Boolean).join('；'))
 const tab = ref<Tab>('tasks')
-const availableTabs = computed(() => TABS.filter(t => activeModule.value === 'image' ? t.key === 'downloads'
-  : activeModule.value === 'video' || t.key === 'tasks' || t.key === 'identify'))
+const availableTabs = computed(() => TABS.filter(t => viewedModule.value === 'image' ? t.key === 'downloads'
+  : viewedModule.value === 'video' || t.key === 'tasks' || t.key === 'identify'))
 const downloadFilter = ref<'attention' | 'all'>('attention')
 const shownJobs = computed(() => downloadFilter.value === 'all' ? downloadJobs.value : downloadJobs.value.filter(job => activeJob(job) || needsAttention(job)))
 const shownImageCount = computed(() => downloadFilter.value === 'all' ? imageJobs.value.length : activeImageJobs.value.length + imageAttention.value)
@@ -119,7 +174,7 @@ const sections = computed(() => [
   { key: 'running', label: tr('运行中'), items: runningTasks.value },
   { key: 'history', label: tr('最近结束'), items: history.value }
 ])
-const entryLabel = computed(() => tr('{p0}日志：{p1} 个运行中，{p2} 个排队，{p3} 个失败或待处理', {p0: identifyKindLabel.value, p1: runningCount.value, p2: queuedCount.value, p3: failedCount.value}))
+const entryLabel = computed(() => tr('{p0}日志：{p1} 个运行中，{p2} 个排队，{p3} 个失败或待处理', {p0: identifyKindLabel.value, p1: badgeRunningCount.value, p2: badgeQueuedCount.value, p3: badgeFailedCount.value}))
 const kindLabels: Record<TaskKind, string> = {
   get 'software-scan'() { return tr('软件扫描') }, get 'game-scan'() { return tr('游戏扫描') }, get 'video-scan'() { return tr('影视扫描') },
   get 'ai-identify'() { return tr('AI 识别') }, get organize() { return tr('目录整理') }, get 'hanime-verify'() { return tr('网络验证') }, get 'video-download'() { return tr('视频下载') },
@@ -131,10 +186,11 @@ const jobStatusLabels: Record<VideoDownloadJob['status'], string> = { get queued
 const stageLabels: Record<VideoJobStage, string> = { get pending() { return tr('待执行') }, get running() { return tr('处理中') }, get complete() { return tr('完成') }, get failed() { return tr('待重试') }, get skipped() { return tr('已跳过') } }
 const retryLabels: Record<VideoJobRetry, string> = { get remaining() { return tr('仅重试剩余视频') }, get metadata() { return tr('补齐资料') }, get registration() { return tr('仅重试入库') } }
 const scanStatusLabels = { get new() { return tr('新增') }, get updated() { return tr('更新') }, get skipped() { return tr('跳过') }, get review() { return tr('待确认') }, get failed() { return tr('失败') } }
-const identifyKindLabel = computed(() => ({ get software() { return tr('软件') }, get game() { return tr('游戏') }, get video() { return tr('影视') }, get image() { return tr('图片') }, get project() { return tr('项目') }, get document() { return tr('资料') }, get personal() { return tr('个人') } })[activeModule.value])
-const scopeNote = computed(() => activeModule.value === 'image' ? tr("仅显示图片下载、修复与连载更新记录。暂停后可继续下载。")
-  : tr("仅显示{p0}模块的记录；切换顶部模块可查看对应日志。", {p0: (identifyKindLabel.value)}))
+const identifyKindLabel = computed(() => ({ get software() { return tr('软件') }, get game() { return tr('游戏') }, get video() { return tr('影视') }, get image() { return tr('图片') }, get project() { return tr('项目') }, get document() { return tr('资料') }, get personal() { return tr('个人') } })[viewedModule.value])
+const scopeNote = computed(() => viewedModule.value === 'image' ? tr("仅显示图片下载、修复与连载更新记录。暂停后可继续下载。")
+  : tr("当前查看{p0}模块的记录；可点下方其他模块胶囊原位切换。", {p0: (identifyKindLabel.value)}))
 watch(activeModule, () => {
+  overrideModule.value = null
   privacyScope.abort(); privacyScope = new AbortController()
   tab.value = activeModule.value === 'image' ? 'downloads' : 'tasks'
   actionError.value = ''; expanded.value.clear(); identifyLogs.value.clear()
@@ -177,7 +233,7 @@ async function retryUnit(dir: string): Promise<void> {
 
 /* ------------------------------ 整理记录 ------------------------------ */
 async function loadJournals(): Promise<void> {
-  if (activeModule.value !== 'video' || journalBusy.value || !workflow.privacyReady.value || typeof window === 'undefined' || !window.baoyi?.videoOrganize) return
+  if (viewedModule.value !== 'video' || journalBusy.value || !workflow.privacyReady.value || typeof window === 'undefined' || !window.baoyi?.videoOrganize) return
   const { signal } = privacyScope
   journalBusy.value = true
   journalError.value = ''
@@ -219,9 +275,11 @@ function taskProgress(task: { kind: TaskKind; processed: number; total: number }
 }
 async function togglePanel(): Promise<void> {
   if (opened.value) { closePanel(); return }
+  overrideModule.value = null
+  tab.value = activeModule.value === 'image' ? 'downloads' : (availableTabs.value.some(t => t.key === tab.value) ? tab.value : 'tasks')
   opened.value = true
-  if (activeModule.value === 'video') void workflow.refresh()
-  if (activeModule.value === 'image') {void imageDownloads.refresh();void comicIngest.refresh()}
+  if (viewedModule.value === 'video') void workflow.refresh()
+  if (viewedModule.value === 'image') {void imageDownloads.refresh();void comicIngest.refresh()}
   if (tab.value === 'organize') void loadJournals()
   await nextTick()
   if (opened.value) closeButton.value?.focus()
@@ -230,6 +288,7 @@ function closePanel(restoreFocus = true): void {
   opened.value = false
   if (restoreFocus) trigger.value?.focus()
 }
+watch(workflow.showRecords, show => { if (show) { workflow.showRecords.value = false; tab.value = 'downloads'; downloadFilter.value = 'all'; if (!opened.value) void togglePanel() } })
 watch(comicIngest.showRecords,show=>{if(show){comicIngest.showRecords.value=false;tab.value='downloads';downloadFilter.value='all';if(!opened.value)void togglePanel()}})
 function toggleEvents(id: string): void {
   const next = new Set(expanded.value)
@@ -287,7 +346,7 @@ onBeforeUnmount(() => {
       ref="trigger"
       type="button"
       class="task-trigger"
-      :class="{ 'task-trigger--open': opened, 'task-trigger--busy': runningCount + queuedCount > 0 }"
+      :class="{ 'task-trigger--open': opened, 'task-trigger--busy': badgeRunningCount + badgeQueuedCount > 0 }"
       :title="attentionHint || entryLabel"
       :aria-label="entryLabel"
       aria-haspopup="dialog"
@@ -295,12 +354,12 @@ onBeforeUnmount(() => {
       :aria-expanded="opened"
       @click="togglePanel"
     >
-      <Loader2 v-if="runningCount" :size="15" class="task-spin" />
+      <Loader2 v-if="badgeRunningCount" :size="15" class="task-spin" />
       <ScrollText v-else :size="15" />
       <span>{{ $t("日志") }}</span>
-      <span v-if="runningCount" class="task-trigger__count">{{ runningCount }}</span>
-      <span v-else-if="queuedCount" class="task-trigger__count">{{ queuedCount }}</span>
-      <span v-if="failedCount" class="task-trigger__failed" :title="attentionHint">{{ failedCount }}</span>
+      <span v-if="badgeRunningCount" class="task-trigger__count">{{ badgeRunningCount }}</span>
+      <span v-else-if="badgeQueuedCount" class="task-trigger__count">{{ badgeQueuedCount }}</span>
+      <span v-if="badgeFailedCount" class="task-trigger__failed" :title="attentionHint">{{ badgeFailedCount }}</span>
     </button>
 
     <Teleport to="body">
@@ -331,13 +390,47 @@ onBeforeUnmount(() => {
             </button>
           </nav>
 
+          <div v-if="otherModuleSummaries.length || overrideModule" class="task-cross-bar" :aria-label="$t('其他模块活跃任务')">
+            <span class="task-cross-bar__label">{{ $t("切换查看") }}</span>
+            <button
+              v-if="overrideModule && overrideModule !== activeModule"
+              type="button"
+              class="task-cross-pill"
+              @click="inspectModuleLogs(activeModule, activeModule === 'image' ? 'downloads' : 'tasks')"
+            >
+              <strong>{{ $t("返回{p0}", { p0: moduleNameMap[activeModule] }) }}</strong>
+            </button>
+            <button
+              v-if="overrideModule && overrideModule !== activeModule"
+              type="button"
+              class="task-cross-pill"
+              :title="$t('跳转到该模块页面')"
+              @click="navigateToViewedModule"
+            >
+              <ExternalLink :size="11" /><span>{{ $t("前往{p0}", { p0: moduleNameMap[overrideModule] }) }}</span>
+            </button>
+            <button
+              v-for="row in otherModuleSummaries"
+              :key="row.module"
+              type="button"
+              class="task-cross-pill"
+              :class="{ 'task-cross-pill--warn': row.attention > 0 && row.running === 0 }"
+              @click="inspectModuleLogs(row.module, row.targetTab)"
+            >
+              <strong>{{ row.label }}</strong>
+              <span v-if="row.running">{{ $t("{p0} 进行中", { p0: row.running }) }}</span>
+              <span v-else-if="row.queued">{{ $t("{p0} 排队中", { p0: row.queued }) }}</span>
+              <span v-if="row.attention" class="task-cross-pill__warn">{{ $t("{p0} 待处理", { p0: row.attention }) }}</span>
+            </button>
+          </div>
+
           <div class="task-panel__body">
-            <p v-if="actionError || activeModule === 'video' && workflow.jobsError.value" class="task-card__error" role="alert">{{ actionError || workflow.jobsError.value }}</p>
+            <p v-if="actionError || viewedModule === 'video' && workflow.jobsError.value" class="task-card__error" role="alert">{{ actionError || workflow.jobsError.value }}</p>
             <template v-if="tab === 'tasks'">
               <div v-if="runningTasks.length === 0 && history.length === 0 && projectRuns.length === 0 && insightRuns.length===0" class="task-panel__empty">
                 <ScrollText :size="30" :stroke-width="1.3" />
                 <h3>{{ $t("暂无任务") }}</h3>
-                <p>{{ $t("{p0}模块的任务进度和历史会显示在这里。", {p0: (identifyKindLabel)}) }}<template v-if="activeModule === 'video'">{{ ($locale === 'en' ? ' ' : '') + $t("下载在「下载记录」页签。") }}</template></p>
+                <p>{{ $t("{p0}模块的任务进度和历史会显示在这里。", {p0: (identifyKindLabel)}) }}<template v-if="viewedModule === 'video'">{{ ($locale === 'en' ? ' ' : '') + $t("下载在「下载记录」页签。") }}</template></p>
               </div>
               <section v-if="insightRuns.length" class="task-group" :aria-label="$t('资料精读任务')"><h3 class="task-group__heading">{{ $t("资料精读") }}<span>{{insightRuns.length}}</span></h3><article v-for="run in insightRuns" :key="run.id" class="task-card"><div class="task-card__head"><h4>{{run.name}}</h4><span class="task-card__status">{{ $systemMessage(run.phase) }}</span></div><p v-if="run.error" class="task-card__error">{{ $systemMessage(run.error) }}</p><div class="task-card__actions"><button v-if="['queued','running'].includes(run.status)" @click="insightQueue.cancel(run.id)">{{ $t("停止精读") }}</button><button v-else @click="insightQueue.open([run.documentId]);closePanel()">{{ $t("重新精读") }}</button></div></article></section>
               <section v-if="projectRuns.length" class="task-group" :aria-label="$t('项目命令运行')"><h3 class="task-group__heading">{{ $t("项目命令") }}<span>{{projectRuns.length}}</span></h3><article v-for="run in projectRuns" :key="run.id" class="task-card"><div class="task-card__head"><h4>{{run.profileName}}</h4><span class="task-card__status">{{projectRunLabels[run.status]}}</span></div><p class="task-card__meta">{{ $t("{p0} · 仅保留本机运行记录", {p0: (new Date(run.startedAt).toLocaleString($locale))}) }}</p><p v-if="run.error" class="task-card__error">{{ $systemMessage(run.error) }}</p><div class="task-card__actions"><button type="button" @click="showProjectRuns">{{ $t("查看输出与运行详情") }}</button></div></article></section>
@@ -489,9 +582,9 @@ onBeforeUnmount(() => {
 .task-center { flex-shrink:0;white-space:nowrap;display: flex; align-items: center; margin-left: auto; padding: 0 12px; -webkit-app-region: no-drag; }
 .task-trigger { display: flex; align-items: center; gap: 6px; height: 27px; padding: 0 9px; border-radius: var(--radius-btn); color: var(--text-sub); font-size: var(--fs-tag); }
 .task-trigger:hover, .task-trigger--open { background: var(--hover-surface); color: var(--text-main); }
-.task-trigger--busy { color: var(--accent); }
+.task-trigger--busy { color: var(--accent-ink, var(--accent)); }
 .task-trigger__count, .task-trigger__failed { min-width: 16px; padding: 0 4px; border-radius: 5px; font-size: 11px; line-height: 17px; text-align: center; font-variant-numeric: tabular-nums; }
-.task-trigger__count { background: var(--active-surface); color: var(--accent); }
+.task-trigger__count { background: var(--active-surface); color: var(--accent-ink, var(--accent)); }
 .task-trigger__failed { background: var(--danger-bg); color: var(--danger); }
 .task-trigger:focus-visible, .task-panel button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .task-panel { position: fixed; z-index: 120; top: calc(var(--titlebar-h) + 8px); right: 12px; display: flex; flex-direction: column; width: min(560px, calc(100vw - 24px)); max-height: calc(100vh - var(--titlebar-h) - 20px); color: var(--text-main); background: var(--bg-elevated); border: 1px solid var(--divider); border-radius: var(--radius-card); box-shadow: var(--shadow-pop); overflow: hidden; -webkit-app-region: no-drag; }
@@ -506,8 +599,14 @@ onBeforeUnmount(() => {
 .task-tabs button { display: flex; align-items: center; gap: 5px; padding: 8px 0; font-size: 12px; color: var(--text-sub); border-bottom: 2px solid transparent; }
 .task-tabs button:hover { color: var(--text-main); }
 .task-tabs button[aria-current] { color: var(--text-main); border-color: var(--accent); }
-.task-tabs__count { min-width: 16px; padding: 0 4px; border-radius: 5px; background: var(--active-surface); color: var(--accent); font-size: 10px; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; }
+.task-tabs__count { min-width: 16px; padding: 0 4px; border-radius: 5px; background: var(--active-surface); color: var(--accent-ink, var(--accent)); font-size: 10px; line-height: 16px; text-align: center; font-variant-numeric: tabular-nums; }
 .task-tabs__count--warn { background: var(--danger-bg); color: var(--danger); }
+.task-cross-bar { flex: none; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 7px 14px; background: color-mix(in srgb, var(--active-surface) 55%, transparent); border-bottom: 1px solid var(--divider); font-size: 11px; }
+.task-cross-bar__label { color: var(--text-sub); flex: none; }
+.task-cross-pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--divider); background: var(--bg-card); color: var(--text-main); font-size: 11px; cursor: pointer; }
+.task-cross-pill:hover { border-color: var(--accent); color: var(--accent-ink, var(--accent)); }
+.task-cross-pill strong { font-weight: 500; }
+.task-cross-pill__warn { color: var(--danger); }
 .task-panel__header, .task-panel__footer { flex: none; }
 .task-panel__body { flex: 1 1 auto; min-height: 0; padding: 12px; overflow-y: auto; overscroll-behavior: contain; }
 .task-filter { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 4px 10px; color: var(--text-sub); font-size: var(--fs-tag); }
@@ -522,20 +621,20 @@ onBeforeUnmount(() => {
 .task-group__heading { display: flex; gap: 8px; align-items: center; margin: 0 4px 9px; font-weight: 500; font-size: var(--fs-tag); color: var(--text-sub); }
 .task-group__heading span { font-size: 11px; color: var(--text-faint); font-variant-numeric: tabular-nums; }
 .task-identify { margin-top: 10px; }
-.task-identify > summary { cursor: pointer; font-size: 12px; color: var(--accent); }
+.task-identify > summary { cursor: pointer; font-size: 12px; color: var(--accent-ink, var(--accent)); }
 .task-card { padding: 12px; border: 1px solid var(--divider); border-radius: var(--radius-input); background: var(--bg-side); }
 .task-card + .task-card { margin-top: 8px; }
 .task-card__head { display: flex; align-items: flex-start; gap: 7px; }
 .task-card__head h4 { min-width: 0; flex: 1; font-size: var(--fs-body); font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; user-select: text; }
 .task-card__icon { margin-top: 2px; flex: none; }
 .task-card__status { flex: none; font-size: 11px; line-height: 20px; }
-.task-card--running .task-card__icon, .task-card--running .task-card__status { color: var(--accent); }
+.task-card--running .task-card__icon, .task-card--running .task-card__status { color: var(--accent-ink, var(--accent)); }
 .task-card--success .task-card__icon, .task-card--success .task-card__status { color: var(--success); }
 .task-card--failed .task-card__icon, .task-card--failed .task-card__status { color: var(--danger); }
-.task-card--partial .task-card__icon, .task-card--interrupted .task-card__icon { color: var(--warning); }
+.task-card--partial .task-card__icon, .task-card--interrupted .task-card__icon { color: var(--warning-ink, var(--warning)); }
 .task-card--cancelled .task-card__icon, .task-card--cancelled .task-card__status { color: var(--text-sub); }
 .task-card__meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; margin-top: 6px; color: var(--text-sub); font-size: 10px; font-variant-numeric: tabular-nums; }
-.task-card__warning { color: var(--warning); }
+.task-card__warning { color: var(--warning-ink, var(--warning)); }
 .task-progress { display: flex; align-items: center; gap: 10px; margin-top: 11px; }
 .task-progress > span { flex: none; color: var(--text-sub); font-size: 11px; font-variant-numeric: tabular-nums; }
 .task-progress__bar { flex: 1; height: 4px; overflow: hidden; background: var(--active-surface); border-radius: 4px; }
@@ -545,13 +644,13 @@ onBeforeUnmount(() => {
 .task-card__error { color: var(--danger); }
 .task-card__current { margin-top: 5px; font-size: 11px; font-family: var(--font-mono); color: var(--text-sub); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; user-select: text; }
 .task-card__logs { display: flex; align-items: center; gap: 4px; margin-top: 10px; padding: 2px 0; font-size: 11px; color: var(--text-sub); }
-.task-card__logs:hover { color: var(--accent); }
+.task-card__logs:hover { color: var(--accent-ink, var(--accent)); }
 .task-card__chevron--open { transform: rotate(180deg); }
 .task-events { display: grid; gap: 8px; margin-top: 9px; padding-top: 10px; border-top: 1px solid var(--divider); max-height: 240px; overflow-y: auto; list-style: none; user-select: text; }
 .task-events li { display: grid; grid-template-columns: auto auto minmax(0, 1fr); gap: 7px; align-items: baseline; font-size: 11px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
 .task-events time { font-variant-numeric: tabular-nums; color: var(--text-sub); }
 .task-events__level { color: var(--text-sub); }
-.task-event--warn .task-events__level { color: var(--warning); }
+.task-event--warn .task-events__level { color: var(--warning-ink, var(--warning)); }
 .task-event--error { color: var(--danger); }
 .task-event--error .task-events__level { color: inherit; }
 .task-event--success .task-events__level { color: var(--success); }
@@ -570,7 +669,6 @@ onBeforeUnmount(() => {
 .task-card--partial .task-card__status, .task-card--interrupted .task-card__status, .task-card__warning { color: var(--text-main); }
 .task-card--queued .task-card__status { color: var(--text-main); }
 .task-panel summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-:global([data-theme='light']) .task-panel .task-card__error, :global([data-theme='light']) .task-trigger__failed, :global([data-theme='light']) .task-tabs__count--warn { color: #b42332; }
 .task-panel-enter-active, .task-panel-leave-active { transition: opacity var(--t-fast) ease, transform var(--t-fast) ease; }
 .task-panel-enter-from, .task-panel-leave-to { opacity: 0; transform: translateY(-5px); }
 @keyframes task-spin { to { transform: rotate(360deg); } }

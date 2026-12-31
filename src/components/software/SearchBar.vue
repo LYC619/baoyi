@@ -1,22 +1,15 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { ref } from 'vue'
 import { Search, X } from 'lucide-vue-next'
 import { useSearch } from '@/composables/useSearch'
 
 const { text, clear } = useSearch()
 const input = ref<HTMLInputElement | null>(null)
 
-function onKeydown(e: KeyboardEvent): void {
-  if (e.isComposing || document.querySelector?.('dialog[open]')) return
-  if (e.key === 'Escape' && document.activeElement === input.value) {
-    e.preventDefault()
-    clear()
-    input.value?.blur()
-  }
+function onEscape(): void {
+  if (text.value) clear()
+  input.value?.blur()
 }
-
-onMounted(() => window.addEventListener('keydown', onKeydown))
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
 </script>
 
 <template>
@@ -30,6 +23,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
       :aria-label="$t('搜索软件')"
       :placeholder="$t('搜索名称、说明或标签…')"
       spellcheck="false"
+      @keydown.esc.prevent="onEscape"
     />
     <button v-if="text" class="search__clear" :title="$t('清除')" @click="clear">
       <X :size="13" />
@@ -44,8 +38,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
   display: flex;
   align-items: center;
   gap: 8px;
-  height: var(--search-h);
-  padding: 0 12px;
+  height: 30px;
+  padding: 0 10px;
   border-radius: var(--radius-input);
   background: var(--bg-card);
   border: 1px solid var(--card-border);

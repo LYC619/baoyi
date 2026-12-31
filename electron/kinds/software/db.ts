@@ -4,9 +4,11 @@ import { randomUUID } from 'node:crypto'
 import { readExternalActiveAt } from '../../services/storage/activity.ts'
 import { insertCategories, insertTag } from '../../services/storage/schema.ts'
 import { FALLBACK_CATEGORY } from '../../services/taxonomy/taxonomy.ts'
+import { normalizeTagList } from '../../../src/utils/tags.ts'
 import type { Category, ConfirmResult, Launcher, MoveRisk, PendingItem, RegisterPayload, ScannedFile, SidebarCounts, SkippedItem, SoftwareItem, SoftwareQuery } from '../../../src/types/index.ts'
 import { listCategories, tagPool, pruneOrphanAiTags } from '../../services/taxonomy/taxonomy-store.ts'
 import type { SqlDb } from '../../services/storage/schema.ts'
+import { getPrivacyPolicy, softwarePrivacySql } from '../../services/privacy/policy.ts'
 import { transaction } from '../../workspace/validation.ts'
 
 type Row = Record<string, any>
@@ -84,6 +86,7 @@ function rowToItem(row: Row): SoftwareItem {
     last_used_at: row.last_used_at ?? 0,
     use_count: row.use_count ?? 0,
     is_archived: row.is_archived === 1,
+    favorite: Number(row.favorite) === 1,
     external_active_at: row.external_active_at ?? 0,
     is_portable: safeTriBool(row.is_portable),
     move_risk: safeRisk(row.move_risk),
@@ -128,7 +131,8 @@ const META_COLUMNS = new Map<string, string>([
   ['launchers', 'launchers'],
   ['is_portable', 'is_portable'],
   ['move_risk', 'move_risk'],
-  ['link_target', 'link_target']
+  ['link_target', 'link_target'],
+  ['favorite', 'favorite']
 ])
 
 const WRITABLE_COLUMNS = new Set([...RESOURCE_COLUMNS.keys(), ...META_COLUMNS.keys()])
@@ -141,7 +145,7 @@ function toColumnValue(key: string, value: unknown): string | number | null {
   }
   // 三态列：null 要真的写成 NULL，不能被下面的 `value == null → ''` 压成空串
   if (key === 'is_portable') return value === null || value === undefined ? null : value ? 1 : 0
-  if (key === 'is_archived') return value ? 1 : 0
+  if (key === 'is_archived' || key === 'favorite') return value ? 1 : 0
   if (typeof value === 'number') return value
   if (typeof value === 'boolean') return value ? 1 : 0
   return value == null ? '' : String(value)
@@ -158,17 +162,30 @@ const ACTIVE_AT = 'MAX(last_used_at, external_active_at)'
 const NOT_MOBILE_SQL = `(LOWER(exe_path) NOT LIKE '%.apk' AND LOWER(exe_path) NOT LIKE '%.apks' AND LOWER(exe_path) NOT LIKE '%.apkm' AND LOWER(exe_path) NOT LIKE '%.xapk' AND LOWER(exe_path) NOT LIKE '%.ipa' AND LOWER(exe_path) NOT LIKE '%.hap')`
 
 export function listSoftware(d: SqlDb, query: SoftwareQuery = {}): SoftwareItem[] {
-
+  const policy = getPrivacyPolicy(d)
   const where: string[] = []
   const params: Row = {}
+  if (policy.enabled) {
+    if (policy.rules.hidden_modules.includes('software')) {
+      where.push('0 = 1')
+    } else if (policy.rules.software_categories.length > 0) {
+      const marks = policy.rules.software_categories.map((_, idx) => `@privCat${idx}`).join(', ')
+      where.push(`COALESCE(category, '') NOT IN (${marks})`)
+      policy.rules.software_categories.forEach((cat, idx) => { params[`privCat${idx}`] = cat })
+    }
+  }
 
   const group = query.group ?? 'all'
   if (group === 'archived') {
     where.push('is_archived = 1')
   } else {
     where.push('is_archived = 0')
-    if (group === 'unused') {
-      const days = query.unused_days ?? 60
+    if (group === 'favorite') {
+      where.push('favorite = 1')
+    } else if (group === 'recent') {
+      where.push(`${ACTIVE_AT} > 0`)
+    } else if (group === 'unused') {
+      const days = Number.isFinite(query.unused_days) ? Math.max(0, Math.floor(query.unused_days!)) : 60
       params.cutoff = Date.now() - days * 86400_000
       // 两边都读不到时间的（= 0）同样算长期未用
       where.push(`${ACTIVE_AT} < @cutoff AND ${NOT_MOBILE_SQL}`)
@@ -177,6 +194,15 @@ export function listSoftware(d: SqlDb, query: SoftwareQuery = {}): SoftwareItem[
     } else if (group === 'portable') {
       where.push('is_portable = 1')
     }
+  }
+  if (query.favorite && group !== 'favorite') where.push('favorite = 1')
+  if (query.recent && group !== 'recent') where.push(`${ACTIVE_AT} > 0`)
+  if (query.portable && group !== 'portable') where.push('is_portable = 1')
+  if (query.pending && group !== 'pending') where.push(`ai_status IN ('pending', 'failed')`)
+  if (query.unused && group !== 'unused') {
+    const days = Number.isFinite(query.unused_days) ? Math.max(0, Math.floor(query.unused_days!)) : 60
+    params.cutoff = Date.now() - days * 86400_000
+    where.push(`${ACTIVE_AT} < @cutoff AND ${NOT_MOBILE_SQL}`)
   }
 
   if (query.category) {
@@ -229,12 +255,16 @@ export function getSoftwareByPath(d: SqlDb, exePath: string): SoftwareItem | nul
 }
 
 export function updateSoftware(d: SqlDb, id: string, patch: Partial<SoftwareItem>): SoftwareItem | null {
+  if (!getSoftware(d, id)) return null
+  const normalizedPatch: Partial<SoftwareItem> =
+    Array.isArray(patch.tags) ? { ...patch, tags: normalizeTagList(patch.tags) } : patch
 
-  const entries = Object.entries(patch).filter(([k]) => WRITABLE_COLUMNS.has(k))
+  const entries = Object.entries(normalizedPatch).filter(([k, v]) => WRITABLE_COLUMNS.has(k) && v !== undefined)
   if (entries.length === 0) return getSoftware(d, id)
 
   transaction(d, () => {
-    if (patch.category !== undefined) {
+    if (normalizedPatch.category !== undefined) {
+      d.prepare('INSERT OR IGNORE INTO software_meta (resource_id) VALUES (?)').run(id)
       d.prepare('UPDATE software_meta SET category_locked = 1 WHERE resource_id = ?').run(id)
     }
     for (const [table, cols, key] of [
@@ -243,13 +273,23 @@ export function updateSoftware(d: SqlDb, id: string, patch: Partial<SoftwareItem
     ] as Array<[string, Map<string, string>, string]>) {
       const mine = entries.filter(([k]) => cols.has(k))
       if (mine.length === 0) continue
+      if (table === 'software_meta') {
+        d.prepare('INSERT OR IGNORE INTO software_meta (resource_id) VALUES (?)').run(id)
+      }
       const sets = mine.map(([k]) => `${cols.get(k)} = @${k}`).join(', ')
       const params: Row = { id }
       for (const [k, v] of mine) params[k] = toColumnValue(k, v)
-      d.prepare(`UPDATE ${table} SET ${sets} WHERE ${key} = @id`).run(params)
+      const scope = table === 'resource' ? " AND kind = 'software'" : ''
+      d.prepare(`UPDATE ${table} SET ${sets} WHERE ${key} = @id${scope}`).run(params)
+    }
+    // 用户手动添加的新标签（包括二级标签）同步进软件标签池，方便复用和管理
+    if (Array.isArray(normalizedPatch.tags)) {
+      for (const tag of normalizedPatch.tags) {
+        insertTag(d, tag, 'user', 'software')
+      }
     }
     // updated_at 只在总表上，改哪张表都要动它
-    d.prepare('UPDATE resource SET updated_at = ? WHERE id = ?').run(Date.now(), id)
+    d.prepare("UPDATE resource SET updated_at = ? WHERE id = ? AND kind = 'software'").run(Date.now(), id)
   })
 
   return getSoftware(d, id)
@@ -409,7 +449,7 @@ export function pruneStaleBySourceDir(d: SqlDb, dir: string, olderThan: number):
          AND (TRIM(COALESCE(category, '')) = '' OR category = '其他')
          AND COALESCE(ai_status, 'pending') != 'done'
          AND NOT EXISTS (SELECT 1 FROM software_meta m
-           WHERE m.resource_id = resource.id AND m.category_locked = 1)`
+           WHERE m.resource_id = resource.id AND (m.category_locked = 1 OR m.favorite = 1))`
     )
     .run(dir, olderThan)
   return Number(info.changes)
@@ -846,47 +886,106 @@ export function recordLaunch(d: SqlDb, id: string): void {
     .run(Date.now(), id)
 }
 
+export function listSoftwareActivityTargets(d: SqlDb): Array<{
+  id: string
+  exe_path: string
+  source_dir: string
+  link_target: string
+  launchers: Launcher[]
+  external_active_at: number
+}> {
+  const rows = d
+    .prepare(
+      `SELECT id, exe_path, source_dir, link_target, launchers, external_active_at
+       FROM software WHERE is_archived = 0`
+    )
+    .all() as Row[]
+  return rows.map((row) => ({
+    id: String(row.id),
+    exe_path: String(row.exe_path ?? ''),
+    source_dir: String(row.source_dir ?? ''),
+    link_target: String(row.link_target ?? ''),
+    launchers: safeLaunchers(row.launchers, String(row.exe_path ?? '')),
+    external_active_at: Number(row.external_active_at) || 0
+  }))
+}
+
+export function updateSoftwareExternalActivity(
+  d: SqlDb,
+  updates: Array<{ id: string; external_active_at: number }>
+): number {
+  if (updates.length === 0) return 0
+  let changed = 0
+  transaction(d, () => {
+    const stmt = d.prepare(
+      `UPDATE resource SET external_active_at = ? WHERE id = ? AND kind = 'software' AND external_active_at < ?`
+    )
+    for (const u of updates) {
+      const info = stmt.run(u.external_active_at, u.id, u.external_active_at)
+      if (Number(info.changes) > 0) changed++
+    }
+  })
+  return changed
+}
+
 export function counts(d: SqlDb, unusedDays: number): SidebarCounts {
+  const policy = getPrivacyPolicy(d)
+  const vis = softwarePrivacySql(policy, 'software')
+  const visClause = vis.sql === '1 = 1' ? '' : ` AND (${vis.sql})`
+  const hiddenCatSet = new Set(policy.enabled ? policy.rules.software_categories : [])
+  const hideModule = policy.enabled && policy.rules.hidden_modules.includes('software')
 
   const one = (sql: string, ...args: any[]) =>
     (d.prepare(sql).get(...args) as { n: number }).n
 
   const cutoff = Date.now() - unusedDays * 86400_000
-  const categories = d
+  const rawCategoryRows = d
     .prepare(
       `SELECT category AS name, COUNT(*) AS count FROM software
-       WHERE is_archived = 0 GROUP BY category
-       ORDER BY COALESCE((SELECT c.sort_order FROM categories c WHERE c.kind = 'software' AND c.name = software.category), 2147483647), name`
+       WHERE is_archived = 0${visClause} GROUP BY category`
     )
-    .all() as Array<{ name: string; count: number }>
+    .all(...vis.params) as Array<{ name: string; count: number }>
+  const countByCategory = new Map(rawCategoryRows.map((r) => [r.name, r.count]))
+  const definedCategories = hideModule ? [] : listCategories(d, 'software').filter((c) => !hiddenCatSet.has(c.name))
+  const categories: Array<{ name: string; count: number }> = definedCategories.map((c) => ({
+    name: c.name,
+    count: countByCategory.get(c.name) ?? 0
+  }))
+  const definedNames = new Set(definedCategories.map((c) => c.name))
+  for (const row of rawCategoryRows) {
+    if (!definedNames.has(row.name)) {
+      categories.push({ name: row.name, count: row.count })
+    }
+  }
 
-  // 标签存在 JSON 数组里，直接在 JS 里聚合（数据量在千级以内，够用）
-  const tagRows = d.prepare('SELECT tags FROM software WHERE is_archived = 0').all() as Row[]
+  const tagRows = d.prepare(`SELECT tags FROM software WHERE is_archived = 0${visClause}`).all(...vis.params) as Row[]
   const tagMap = new Map<string, number>()
   for (const r of tagRows) {
     for (const t of parseJsonArray(r.tags).filter((value): value is string => typeof value === 'string')) tagMap.set(t, (tagMap.get(t) ?? 0) + 1)
   }
 
-  // 待识别目录还不是条目，和「待补全的条目」分开计，
-  // 否则侧边栏点进去会出现「计数 30、列表 0」。失败的目录同样算待办，能被下一次识别捡起来。
-  const pendingUnits = one(
+  const pendingUnits = hideModule ? 0 : one(
     `SELECT COUNT(*) AS n FROM scan_units WHERE status IN ('pending','failed')`
   )
   const pendingItems = one(
-    `SELECT COUNT(*) AS n FROM software WHERE is_archived = 0 AND ai_status IN ('pending','failed')`
+    `SELECT COUNT(*) AS n FROM software WHERE is_archived = 0${visClause} AND ai_status IN ('pending','failed')`,
+    ...vis.params
   )
 
   return {
-    all: one('SELECT COUNT(*) AS n FROM software WHERE is_archived = 0'),
-    archived: one('SELECT COUNT(*) AS n FROM software WHERE is_archived = 1'),
+    all: one(`SELECT COUNT(*) AS n FROM software WHERE is_archived = 0${visClause}`, ...vis.params),
+    favorite: one(`SELECT COUNT(*) AS n FROM software WHERE is_archived = 0${visClause} AND favorite = 1`, ...vis.params),
+    recent: one(`SELECT COUNT(*) AS n FROM software WHERE is_archived = 0${visClause} AND ${ACTIVE_AT} > 0`, ...vis.params),
+    archived: one(`SELECT COUNT(*) AS n FROM software WHERE is_archived = 1${visClause}`, ...vis.params),
     unused: one(
-      `SELECT COUNT(*) AS n FROM software WHERE is_archived = 0 AND ${ACTIVE_AT} < ? AND ${NOT_MOBILE_SQL}`,
+      `SELECT COUNT(*) AS n FROM software WHERE is_archived = 0${visClause} AND ${ACTIVE_AT} < ? AND ${NOT_MOBILE_SQL}`,
+      ...vis.params,
       cutoff
     ),
     pending: pendingItems,
     pending_units: pendingUnits,
-    pending_confirm: one('SELECT COUNT(*) AS n FROM pending_software'),
-    portable: one('SELECT COUNT(*) AS n FROM software WHERE is_archived = 0 AND is_portable = 1'),
+    pending_confirm: hideModule ? 0 : one('SELECT COUNT(*) AS n FROM pending_software'),
+    portable: one(`SELECT COUNT(*) AS n FROM software WHERE is_archived = 0${visClause} AND is_portable = 1`, ...vis.params),
     categories,
     tags: [...tagMap.entries()]
       .map(([name, count]) => ({ name, count }))

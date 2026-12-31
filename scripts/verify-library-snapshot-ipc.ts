@@ -14,7 +14,7 @@ const event = { sender: contents, senderFrame: contents.mainFrame }, opened: str
 class TestDatabase extends DatabaseSync { constructor(file: string, options: { readonly: boolean }) { super(file, { readOnly: options.readonly }) } }
 const load = createRendererLoader({
   electron: { app: { getPath: () => root, getVersion: () => '0.10.0' }, shell: { openPath: async (file: string) => { opened.push(file); return '' } } },
-  'better-sqlite3': { default: TestDatabase }, '../services/storage/database.ts': { getDb: () => db },
+  'better-sqlite3': { default: TestDatabase }, '../services/storage/database.ts': { getDb: () => db, vaultDir: () => root },
   'node:fs': { ...fs, default: fs }, 'node:path': { ...path, default: path }
 }, { Buffer, Date })
 load('electron/ipc/library-snapshots.ts').registerLibrarySnapshotIpc(() => win, { handle: (name: string, callback: (...args: any[]) => any) => events.set(name, callback) })

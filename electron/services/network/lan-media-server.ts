@@ -16,7 +16,9 @@ import {
 } from '../../kinds/video/db.ts'
 import { listVideoAssets } from '../../kinds/video/library.ts'
 import { persistVideoWorkBundle } from '../../kinds/video/local-sync.ts'
+import { recordVideoWatchHistory } from '../../kinds/video/watch-history.ts'
 import { HENTAI_CATEGORY } from '../../kinds/video/taxonomy.ts'
+import { isRemoteVideoPath } from '../../kinds/video/remote-path.ts'
 
 export interface LanNetworkAddress {
   ip: string
@@ -224,7 +226,12 @@ function parseCookies(header = ''): Record<string, string> {
   for (const part of header.split(';')) {
     const idx = part.indexOf('=')
     if (idx <= 0) continue
-    out[part.slice(0, idx).trim()] = decodeURIComponent(part.slice(idx + 1).trim())
+    const rawVal = part.slice(idx + 1).trim()
+    try {
+      out[part.slice(0, idx).trim()] = decodeURIComponent(rawVal)
+    } catch {
+      out[part.slice(0, idx).trim()] = rawVal
+    }
   }
   return out
 }
@@ -527,6 +534,7 @@ export class LanMediaServer {
   }
 
   private resolvePlayableTargets(d: SqlDb, item: VideoItem, requestedKey?: string, withSubtitles = true): PlayableTarget[] {
+    if (item.storage_state === 'remote' && isRemoteVideoPath(item.path)) return []
     const selectedEpisode = requestedKey ? getEpisode(d, requestedKey) : null
     const episodes = !requestedKey ? listEpisodes(d, item.id) : selectedEpisode?.resource_id === item.id ? [selectedEpisode] : []
     const directoryCache = new Map<string, fs.Dirent[]>()
@@ -534,7 +542,7 @@ export class LanMediaServer {
     const targets: PlayableTarget[] = []
 
     const fileValid = (p: string): { ok: boolean; size: number } => {
-      if (!p || !path.isAbsolute(p)) return { ok: false, size: 0 }
+      if (!p || isRemoteVideoPath(p) || !path.isAbsolute(p)) return { ok: false, size: 0 }
       try {
         const st = fs.statSync(p)
         return st.isFile() ? { ok: true, size: st.size } : { ok: false, size: 0 }
@@ -628,7 +636,13 @@ export class LanMediaServer {
     }
 
     const hostHeader = req.headers.host || '127.0.0.1'
-    const url = new URL(req.url || '/', `http://${hostHeader}`)
+    let url: URL
+    try {
+      url = new URL(req.url || '/', `http://${hostHeader}`)
+    } catch {
+      res.writeHead(400).end()
+      return
+    }
     const segments = url.pathname.split('/').filter(Boolean).map((s) => {
       try { return decodeURIComponent(s) } catch { return s }
     })
@@ -702,7 +716,7 @@ export class LanMediaServer {
         : [...listVideos(d, {}, false), ...listVideos(d, { type: 'hentai' }, false)]
       const seenIds = new Set<string>()
       const all = rawRows.filter((v) => {
-        if (v.is_archived || v.media_kind === 'audio' || seenIds.has(v.id)) return false
+        if (v.storage_state === 'remote' || v.is_archived || v.media_kind === 'audio' || seenIds.has(v.id)) return false
         seenIds.add(v.id)
         return true
       })
@@ -848,6 +862,15 @@ export class LanMediaServer {
       if (d.prepare('SELECT resource_id FROM video_directories WHERE resource_id = ?').get(item.id)) {
         try { persistVideoWorkBundle(d, item.id) } catch { /* best-effort bundle sync */ }
       }
+      try {
+        recordVideoWatchHistory(d, {
+          entryKind: 'library',
+          resourceId: item.id,
+          episodeId: episodeId || undefined,
+          positionSec: positionSec ?? undefined,
+          watchedAt: now
+        })
+      } catch { /* best-effort */ }
       this.deps.notifyLibraryChanged?.(item.id)
 
       const updatedItem = getVideo(d, item.id)

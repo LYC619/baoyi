@@ -22,6 +22,7 @@ const FALLBACK: AppSettings = {
   game_scan_dirs: [],
   video_scan_dirs: [],
   video_import_agent: false,
+  game_organize_root: '',
   video_organize_root: '',
   video_download_root: '',
   video_download_quality: '',
@@ -37,11 +38,34 @@ const FALLBACK: AppSettings = {
   hanime_builtin_hosts: true,
   hanime_hosts_active_ip: '',
   hide_hentai: false,
+  privacy_rules: {
+    show_titlebar_toggle: false,
+    hidden_modules: [],
+    video_categories: ['里番'],
+    video_collections: [],
+    hide_adult_video_sources: true,
+    image_types: [],
+    image_group_ids: [],
+    hide_online_comics: true,
+    game_categories: [],
+    software_categories: [],
+    document_submodules: [],
+    document_category_ids: [],
+    document_group_ids: []
+  },
+  video_ignored_issues: {},
+  video_ignore_local_missing_desc: true,
+  image_library_root: '',
+  image_photo_root: '',
+  image_misc_root: '',
+  image_comic_root: '',
+  image_filter_noisy_tags: false,
   theme: 'dark',
   language: 'system',
   view_mode: 'grid',
   video_card_size: 150,
   group_by_category: false,
+  software_group_by: 'none',
   unused_days: 60,
   title_lang: 'zh',
   onboarded: false
@@ -67,8 +91,13 @@ export const useSettingsStore = defineStore('settings', () => {
 
   function applyTheme(): void {
     if (typeof document === 'undefined') return
-    document.documentElement.dataset.theme = settings.value.theme
-    document.querySelector?.('meta[name="color-scheme"]')?.setAttribute('content', settings.value.theme)
+    const t = settings.value.theme
+    const isLight = t === 'light' || t === 'ink-light'
+    const isInk = t === 'ink-light' || t === 'ink-dark'
+    document.documentElement.dataset.theme = isLight ? 'light' : 'dark'
+    document.documentElement.dataset.skin = isInk ? 'ink' : 'default'
+    document.documentElement.dataset.themePreset = t
+    document.querySelector?.('meta[name="color-scheme"]')?.setAttribute('content', isLight ? 'light' : 'dark')
   }
 
   async function load(): Promise<AppSettings> {
@@ -79,15 +108,23 @@ export const useSettingsStore = defineStore('settings', () => {
     return settings.value
   }
 
+  let patchQueue: Promise<unknown> = Promise.resolve()
+
   async function patch(p: Partial<AppSettings>): Promise<AppSettings> {
-    settings.value = await window.baoyi.settings.patch(plain(p))
-    applyTheme()
-    applyLanguage(settings.value.language)
-    return settings.value
+    const task = patchQueue.then(async () => {
+      settings.value = await window.baoyi.settings.patch(plain(p))
+      applyTheme()
+      applyLanguage(settings.value.language)
+      return settings.value
+    })
+    patchQueue = task.catch(() => {})
+    return task
   }
 
   async function toggleTheme(): Promise<void> {
-    await patch({ theme: settings.value.theme === 'dark' ? 'light' : 'dark' })
+    const t = settings.value.theme
+    const next = t === 'ink-dark' ? 'ink-light' : t === 'ink-light' ? 'ink-dark' : t === 'dark' ? 'light' : 'dark'
+    await patch({ theme: next })
   }
 
   return { settings, loaded, load, patch, applyTheme, toggleTheme, scanUnits, scanningKind, scanBusy, loadScanUnits, retryScanUnit }

@@ -180,7 +180,7 @@ export class DocumentInsightService {
           if(invalid>1)throw new Error('本次结果校验已终止，请重试')
           try{
             const {requestId:request,sourceFingerprint,expectedRevision,...content}=args
-            if(request!==requestId||sourceFingerprint!==extraction.fingerprint||expectedRevision!==payload.expectedRevision)throw new Error('请求编号、来源指纹或版本不匹配，请读取 archive_get')
+            if(request!==requestId||sourceFingerprint!==extraction.fingerprint||expectedRevision!==payload.expectedRevision)throw new Error('请求编号、来源指纹或版本不匹配，请重新获取资料信息后再试')
             submitted=verifyInsightEvidence(content,{...extraction,fragments:allowed},!merge)
             if(submitted.suggestedCategoryId&&!catalog.some(category=>category.id===submitted!.suggestedCategoryId)){submitted=undefined;throw new Error('建议分类不在给定范围')}
             return {accepted:true}

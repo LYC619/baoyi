@@ -17,7 +17,7 @@ export function useLibrarySelection(items: () => ReadonlyArray<{ id: string }>, 
   function key(event: KeyboardEvent) {
     if (!selecting.value || locked() || event.defaultPrevented) return
     const target = event.target as HTMLElement | null
-    if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName || '') || target?.closest?.('[role="dialog"]')) return
+    if (target?.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target?.tagName || '') || target?.closest?.('dialog, [role="dialog"]')) return
     if (event.key === 'Escape') { event.preventDefault(); toggleMode() }
     if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'a') { event.preventDefault(); selectAll() }
   }

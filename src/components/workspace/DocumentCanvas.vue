@@ -1197,18 +1197,15 @@ onBeforeUnmount(() => {
   padding-top: 24px;
   border-top: 1px solid var(--divider);
 }
-.text-surface.theme-light,
-.text-surface.theme-light .novel-prose {
+.text-surface.theme-light {
   background: #ffffff;
   color: #1f2328;
 }
-.text-surface.theme-sepia,
-.text-surface.theme-sepia .novel-prose {
+.text-surface.theme-sepia {
   background: #fbf0d9;
   color: #5f4b32;
 }
-.text-surface.theme-eye,
-.text-surface.theme-eye .novel-prose {
+.text-surface.theme-eye {
   background: #e8f5e9;
   color: #2e4d34;
 }
@@ -1224,8 +1221,11 @@ onBeforeUnmount(() => {
   --ws-paper: rgba(255, 255, 255, 0.72);
   --ws-tint: rgba(0, 0, 0, 0.05);
 }
-.text-surface.theme-dark,
-.text-surface.theme-dark .novel-prose {
+.text-surface .novel-prose {
+  background: transparent;
+  color: inherit;
+}
+.text-surface.theme-dark {
   background: #18181b;
   color: #d4d4d8;
 }

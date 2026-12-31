@@ -68,7 +68,7 @@ function fixture() {
       }
     },
     'node:fs': { ...fs, default: fs }, 'node:path': { ...path, default: path },
-    '../services/storage/database.ts': { getDb: () => db, exportAll: () => backup.buildLibraryBackup(db) },
+    '../services/storage/database.ts': { getDb: () => db, vaultDir: () => root, exportAll: () => backup.buildLibraryBackup(db) },
     '../services/storage/library-backup.ts': backup,
     '../kinds/video/bundle.ts': { atomicWrite },
     './video-organize.ts': { videoOrganizationBusy: () => controls.busy },

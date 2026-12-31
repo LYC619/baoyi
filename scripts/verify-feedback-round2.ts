@@ -93,7 +93,7 @@ test('archive IPC sends while downloads are busy, while writes and restore remai
   let restore=false,sent=0,operation:Function=()=>{}
   class Assistant{constructor(options:any){operation=options.operation}async send(){sent++;return {status:'running'}}}
   const load=createRendererLoader({'node:path':{default:path},electron:{app:{getPath:()=>os.tmpdir(),getAppPath:()=>process.cwd(),on:()=>{}},},
-    '../services/storage/database.ts': { getDb:()=>db },
+    '../services/storage/database.ts': { getDb:()=>db, vaultDir:()=>os.tmpdir() },
     '../services/storage/settings-store.ts': { getSettings:()=>({hide_hentai:false,ai:{},ai_profiles:[]}) },
     '../kinds/game/service.ts':{},'../kinds/video/service.ts':{},'../kinds/project/handoff.ts':{},'../workspace/timeline.ts':{},
     '../workspace/document-insight-service.ts':{},'../workspace/document-insights.ts':{},'../workspace/documents.ts':{},'../workspace/preferences.ts':{},

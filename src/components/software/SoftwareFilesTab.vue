@@ -215,7 +215,7 @@ const emit = defineEmits<{
   color: var(--text-faint);
 }
 .sec-title__act:hover {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .sec-note {
   font-size: 11px;
@@ -284,7 +284,7 @@ const emit = defineEmits<{
 }
 .launchers__go:hover {
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .launchers__body {
   flex: 1;
@@ -343,7 +343,7 @@ const emit = defineEmits<{
   transition: color var(--t-fast) ease;
 }
 .launchers__set:hover {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .launchers__del {
   color: var(--text-faint);
@@ -361,7 +361,7 @@ const emit = defineEmits<{
   transition: color var(--t-fast) ease;
 }
 .link-btn:hover {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .row--foot {
   display: flex;

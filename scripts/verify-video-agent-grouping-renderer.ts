@@ -51,7 +51,7 @@ await test('a failed grouping plan remains available for artwork and is never la
   await f.session.prepare()
   assert.equal(f.tasks.history.value[0].status, 'failed')
   const html = await panel(f.session)
-  assert.match(html, /分组分析未完成/); assert.match(html, /模型已回复，但未提交可用分组/)
+  assert.match(html, /合集分析未完成/); assert.match(html, /模型已回复，但未提交可用分组/)
   assert.match(html, /重新生成预览/); assert.match(html, /确认执行所选操作/)
   assert.doesNotMatch(html, /没有找到证据充分的同系列分组/)
 })
@@ -76,7 +76,7 @@ await test('a cancelled analysis is recorded as cancelled and a new attempt clea
   f.setPrepare(async () => samplePlan({ groupingStatus: 'no-candidates', log: '本轮无需请求 Agent' }))
   await f.session.prepare()
   assert.doesNotMatch(f.session.analysisLog.value, /上一轮分析/)
-  const html = await panel(f.session); assert.match(html, /片名和集数/); assert.doesNotMatch(html, /分组分析未完成/)
+  const html = await panel(f.session); assert.match(html, /片名和集数/); assert.doesNotMatch(html, /合集分析未完成/)
 })
 
 await test('English cancellation uses raw IPC errors and English grouping summaries contain no Chinese fragments', async () => {

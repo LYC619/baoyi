@@ -3,9 +3,9 @@ export interface VideoPreviewSelection {resourceId:string;title:string;assets:Vi
 export interface VideoPreviewSession {token:string;url:string;title:string;asset:VideoPreviewAsset}
 export interface VideoFrameState {id:string;status:'queued'|'running'|'ready'|'failed';url:string;times:number[];duration:number;partial:boolean;message:string;completed:number;audioTracks:number|null;videoCodec:string}
 export interface VideoPreviewApi {
-  onClosed(callback:()=>void):()=>void
+  onClosed(callback:(reason?:'privacy'|'reset'|'shutdown')=>void):()=>void
   choices(resourceId:string,episodeId?:string):Promise<VideoPreviewSelection>
-  open(resourceId:string,assetKey:string):Promise<VideoPreviewSession>
+  open(resourceId:string,assetKey:string,recordHistory?:boolean):Promise<VideoPreviewSession>
   release(token:string):Promise<void>
   external(token:string,custom?:boolean):Promise<void>
   pickPlayer():Promise<string|null>

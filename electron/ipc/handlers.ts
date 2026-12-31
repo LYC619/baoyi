@@ -13,6 +13,7 @@ import { registerGameProjectIpc } from './game-project.ts'
 import { registerVideoCoreIpc } from './video-core.ts'
 import { registerVideoDownloadIpc } from './video-download.ts'
 import { registerVideoWorkflowIpc } from './video-workflow.ts'
+import { registerVideoSourcesIpc } from './video-sources.ts'
 import { registerVideoOrganizeIpc } from './video-organize.ts'
 import { registerVideoImportIpc } from './video-import.ts'
 import { registerVideoAgentOrganizeIpc } from './video-agent-organize.ts'
@@ -41,6 +42,11 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null, activ
   }
 
   const videoWorkflow = registerVideoWorkflowIpc(getWindow, ipcMain)
+  const videoSources = registerVideoSourcesIpc(getWindow, ipcMain, send, {
+    catalogue: videoWorkflow.catalogue,
+    savePoster: videoWorkflow.savePoster
+  })
+  videoWorkflow.bindUnified(videoSources.unifiedDownloads)
   registerVideoPreviewIpc(getWindow, ipcMain)
   registerVideoOrganizeIpc(getWindow, ipcMain)
   registerVideoImportIpc(getWindow, ipcMain)
@@ -81,6 +87,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null, activ
       stopWorkspace,
       stopMusic,
       videoWorkflow.stop,
+      videoSources.stop,
       stopComicIngest,
       imageSource.stop,
       closeVideoPreview,

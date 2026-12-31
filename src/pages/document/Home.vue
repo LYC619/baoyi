@@ -17,9 +17,9 @@ import {
   SlidersHorizontal,
   ChevronDown,
   FolderPlus,
-  Check,
 } from 'lucide-vue-next'
 import { useDocumentsStore } from '@/stores/documents'
+import { useSettingsStore } from '@/stores/settings'
 import { useToast } from '@/composables/useToast'
 import { workspace } from '@/utils/workspace-api'
 import {
@@ -38,6 +38,12 @@ import DocumentGroupModal from '@/components/workspace/DocumentGroupModal.vue'
 import DocumentTagDialog from '@/components/workspace/DocumentTagDialog.vue'
 import DocumentRowItem from '@/components/workspace/DocumentRowItem.vue'
 import DocumentImportDialog from '@/components/workspace/DocumentImportDialog.vue'
+import DocumentExcerptsView from '@/components/workspace/DocumentExcerptsView.vue'
+import DocumentSettings from '@/components/workspace/DocumentSettings.vue'
+import RecycleBin from '@/components/workspace/RecycleBin.vue'
+import BaseDialog from '@/components/ui/BaseDialog.vue'
+import PaginationBar from '@/components/ui/PaginationBar.vue'
+import CardContextMenu, { type ContextMenuItem } from '@/components/ui/CardContextMenu.vue'
 import { useFileDrop } from '@/composables/useFileDrop'
 import DropZoneOverlay from '@/components/ui/DropZoneOverlay.vue'
 import DocumentSidebar from '@/components/workspace/DocumentSidebar.vue'
@@ -55,6 +61,7 @@ import {
 import '@/styles/workspace.css'
 
 const store = useDocumentsStore()
+const settingsStore = useSettingsStore()
 const router = useRouter()
 const toast = useToast()
 const details = ref(false)
@@ -112,12 +119,88 @@ const activeGroupId = ref('')
 const creatingGroup = ref(false)
 const shelfMode = ref<'all' | 'groups'>('all')
 const categoryTagDialog = ref(false)
-const ctxMenu = ref<{ x: number; y: number; item: DocumentItem } | null>(null)
+const showingExcerpts = ref(false)
+const organizeDialog = ref(false)
+const recycleDialog = ref(false)
+const recycleCount = ref(0)
+const excerptCount = ref(0)
+
+async function refreshSidebarCounts() {
+  try {
+    const [recycled, allAnns] = await Promise.all([
+      workspace.recycle.list(),
+      workspace.documents.allAnnotations(),
+    ])
+    recycleCount.value = recycled.length
+    excerptCount.value = allAnns.length
+  } catch {
+    // best-effort
+  }
+}
+const docCtx = ref<InstanceType<typeof CardContextMenu>>()
+const ctxItem = ref<DocumentItem | null>(null)
 const contextGroups = computed(() => {
-  const item = ctxMenu.value?.item
+  const item = ctxItem.value
   return item ? store.customGroups.filter((g) =>
     g.submodule === item.submodule && (!g.categoryId || g.categoryId === item.type)
   ) : []
+})
+const docCtxItems = computed<ContextMenuItem[]>(() => {
+  const item = ctxItem.value
+  if (!item) return []
+  return [
+    ...(item.available ? [{ id: 'open', label: item.submodule === 'reading' ? tr('立即阅读') : tr('查看文件'), onSelect: () => open(item) }] : []),
+    { id: 'detail', label: tr('查看详情'), onSelect: () => showDetails(item.id) },
+    {
+      id: 'favorite',
+      label: item.favorite ? tr('取消收藏') : tr('收藏'),
+      onSelect: () => void run(async () => {
+        await workspace.documents.update(item.id, { favorite: !item.favorite })
+        await store.refresh()
+      })
+    },
+    ...(item.available
+      ? [
+          {
+            id: 'external',
+            label: tr('用系统程序打开'),
+            separatorBefore: true,
+            onSelect: () => void run(() => workspace.documents.open(item.id))
+          },
+          {
+            id: 'reveal',
+            label: tr('打开所在文件夹'),
+            onSelect: () => void run(() => workspace.documents.reveal(item.id))
+          }
+        ]
+      : []),
+    ...contextGroups.value.map((g, idx) => ({
+      id: `group:${g.id}`,
+      label: tr('归入：{p0}', { p0: g.name }),
+      checked: item.customGroupId === g.id,
+      separatorBefore: idx === 0,
+      onSelect: () => void assignItemToGroup(item, g.id)
+    })),
+    ...(item.customGroupId
+      ? [{ id: 'group:none', label: tr('移出当前分组'), onSelect: () => void assignItemToGroup(item, '') }]
+      : []),
+    {
+      id: 'group:new',
+      label: tr('新建分组并归入…'),
+      separatorBefore: !contextGroups.value.length && !item.customGroupId,
+      onSelect: () => void promptCreateGroupForItem(item)
+    },
+    {
+      id: 'remove',
+      label: tr('移除资料索引…'),
+      danger: true,
+      separatorBefore: true,
+      onSelect: () => {
+        store.selected = item.id
+        removing.value = true
+      }
+    }
+  ]
 })
 
 watch([activeGroupId, creatingGroup], () => { error.value = '' })
@@ -142,16 +225,12 @@ function toggleGroupView(groupId: string) {
 
 function openItemContextMenu(event: MouseEvent, item: DocumentItem) {
   if (bulk.value) return
-  ctxMenu.value = { x: 0, y: 0, item }
-  const menuW = 210
-  const menuH = Math.min(340, 140 + contextGroups.value.length * 32)
-  const x = Math.min(event.clientX, window.innerWidth - menuW - 12)
-  const y = Math.min(event.clientY, window.innerHeight - menuH - 12)
-  ctxMenu.value = { x: Math.max(8, x), y: Math.max(8, y), item }
+  ctxItem.value = item
+  docCtx.value?.openAt(event)
 }
 
 async function assignItemToGroup(item: DocumentItem, groupId: string) {
-  ctxMenu.value = null
+  ctxItem.value = null
   await run(async () => {
     await workspace.documents.update(item.id, { customGroupId: groupId })
     await store.refresh()
@@ -165,7 +244,7 @@ async function assignItemToGroup(item: DocumentItem, groupId: string) {
 }
 
 async function promptCreateGroupForItem(item: DocumentItem) {
-  ctxMenu.value = null
+  ctxItem.value = null
   const name = await promptDialog({
     title: tr('新建分组并归入'),
     placeholder: tr('请输入新分组名称'),
@@ -317,8 +396,34 @@ function getSectionEntries(section: (typeof sections.value)[number]): ShelfEntry
   return buildMixedEntries(section.items)
 }
 
+const hiddenDocSubmodules = computed<DocumentSubmodule[]>(() =>
+  settingsStore.settings.hide_hentai ? (settingsStore.settings.privacy_rules?.document_submodules ?? []) : []
+)
+const hiddenDocCategoryIds = computed(() =>
+  new Set(settingsStore.settings.hide_hentai ? (settingsStore.settings.privacy_rules?.document_category_ids ?? []) : [])
+)
+const hiddenDocGroupIds = computed(() =>
+  new Set(settingsStore.settings.hide_hentai ? (settingsStore.settings.privacy_rules?.document_group_ids ?? []) : [])
+)
+const visibleCurrentCategories = computed(() =>
+  store.currentCategories.filter((c) => !hiddenDocCategoryIds.value.has(c.id))
+)
+watch(hiddenDocSubmodules, (hidden) => {
+  if (hidden.includes(store.submodule)) {
+    const fallback = (['reading', 'archive'] as const).find((s) => !hidden.includes(s))
+    if (fallback) store.submodule = fallback
+  }
+}, { immediate: true })
+watch(hiddenDocCategoryIds, (hidden) => {
+  if (store.type && hidden.has(store.type)) store.type = ''
+})
+watch(hiddenDocGroupIds, (hidden) => {
+  if (activeGroupId.value && hidden.has(activeGroupId.value)) activeGroupId.value = ''
+})
+
 const sidebarGroups = computed(() =>
   store.customGroups.filter((g) => {
+    if (hiddenDocGroupIds.value.has(g.id)) return false
     if (g.submodule !== store.submodule) return false
     if (store.type && g.categoryId && g.categoryId !== store.type) return false
     return true
@@ -339,12 +444,25 @@ function sectionKey(key: string) {
 }
 function dismissMenu(event: MouseEvent) {
   if (!(event.target as Element).closest('.toolbar-menu')) menu.value = ''
-  if (!(event.target as Element).closest('.doc-context-menu')) ctxMenu.value = null
 }
 watch(rows, (value) => {
   const visible = new Set(value.map((i) => i.id))
   checked.value = checked.value.filter((id) => visible.has(id))
 })
+
+const page = ref(1)
+const pageSize = ref(Number(localStorage.getItem('baoyi.document.pageSize')) || 60)
+watch(pageSize, (v) => localStorage.setItem('baoyi.document.pageSize', String(v)))
+watch(() => [store.submodule, store.type, store.tag, store.search, store.favorite, store.state, store.sourceDir, store.sort, shelfMode.value], () => { page.value = 1 })
+const readingTotalPages = computed(() => Math.max(1, Math.ceil(readingFlatEntries.value.length / Math.max(1, pageSize.value))))
+watch(readingTotalPages, (max) => { if (page.value > max) page.value = max })
+const pagedReadingEntries = computed(() =>
+  readingFlatEntries.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value)
+)
+function changePage(next: number) {
+  page.value = next
+  main.value?.scrollTo({ top: 0 })
+}
 
 const detailTrigger = ref<HTMLButtonElement>()
 const assistant = ref<InstanceType<typeof DocumentAssistant>>()
@@ -366,10 +484,11 @@ function assistantOpened() {
 }
 
 function switchSubmodule(target: DocumentSubmodule) {
+  showingExcerpts.value = false
   checked.value = []
   details.value = false
   menu.value = ''
-  ctxMenu.value = null
+  ctxItem.value = null
   shelfMode.value = 'all'
   creatingGroup.value = false
   activeGroupId.value = ''
@@ -407,11 +526,18 @@ watch(
 
 const unsubscribe = workspace.onChanged(() => {
   void detail()
+  void refreshSidebarCounts()
   invalidateDocumentCovers()
 })
 
+function onDocumentSearchEscape() {
+  if (store.search) store.search = ''
+  searchInput.value?.blur()
+}
+
 onMounted(async () => {
   resumeDocumentCovers()
+  void refreshSidebarCounts()
   await store.refresh()
   await nextTick()
   if (main.value) main.value.scrollTop = store.getSavedScroll(store.submodule)
@@ -488,13 +614,18 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
 </script>
 
 <template>
-  <main class="ws ws-layout document-home" v-on="dropHandlers" @click="dismissMenu" @keydown.esc="menu = ''; ctxMenu = null">
+  <main class="ws ws-layout document-home" v-on="dropHandlers" @click="dismissMenu" @keydown.esc="menu = ''">
     <DropZoneOverlay :active="dropActive" :title="$t('松开以导入到{p0}', {p0: currentTitle})" :hint="$t('支持拖入 PDF、EPUB、TXT、Markdown、Word 文档或整个资料文件夹')" />
     <DocumentSidebar
       :submodule="store.submodule"
+      :hidden-submodules="hiddenDocSubmodules"
       :favorite="store.favorite"
       :favorite-count="moduleRows.filter((i) => i.favorite).length"
-      :current-categories="store.currentCategories"
+      :showing-excerpts="showingExcerpts"
+      :showing-groups-only="shelfMode === 'groups'"
+      :excerpt-count="excerptCount"
+      :recycle-count="recycleCount"
+      :current-categories="visibleCurrentCategories"
       :items="store.items"
       :selected-type="store.type"
       :sidebar-groups="sidebarGroups"
@@ -505,19 +636,30 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
       :selected-tag="store.tag"
       :selected-state="store.state"
       @switch-submodule="switchSubmodule"
-      @toggle-favorite="store.favorite = !store.favorite"
-      @select-category="(id) => { store.type = id; store.customGroupId = ''; activeGroupId = '' }"
-      @toggle-group="toggleGroupView"
+      @toggle-favorite="showingExcerpts = false; shelfMode = 'all'; store.favorite = !store.favorite"
+      @open-excerpts="showingExcerpts = !showingExcerpts"
+      @toggle-groups-view="showingExcerpts = false; shelfMode = shelfMode === 'groups' ? 'all' : 'groups'"
+      @create-group="showingExcerpts = false; creatingGroup = true"
+      @open-organize="organizeDialog = true"
+      @open-recycle="recycleDialog = true"
+      @select-category="(id) => { showingExcerpts = false; shelfMode = 'all'; store.favorite = false; store.type = id; store.customGroupId = ''; activeGroupId = '' }"
+      @toggle-group="(id) => { showingExcerpts = false; toggleGroupView(id) }"
       @manage-tags="categoryTagDialog = true"
-      @clear-tag="store.tag = ''; store.state = ''"
-      @toggle-tag="(t) => (store.tag = store.tag === t ? '' : t)"
+      @clear-tag="showingExcerpts = false; shelfMode = 'all'; store.tag = ''; store.state = ''"
+      @toggle-tag="(t) => { showingExcerpts = false; shelfMode = 'all'; store.tag = store.tag === t ? '' : t }"
     />
 
     <section ref="main" class="ws-main">
+      <DocumentExcerptsView
+        v-if="showingExcerpts"
+        @close="showingExcerpts = false"
+        @count="excerptCount = $event"
+      />
+      <template v-else>
       <header class="document-compact-header">
         <div class="header-left">
           <h1>
-            {{ currentTitle }} <small>{{ $t("{p0} 份", {p0: (rows.length)}) }}</small>
+            {{ currentTitle }}
           </h1>
         </div>
 
@@ -529,7 +671,9 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
             type="search"
             :aria-label="$t('搜索资料')"
             :placeholder="store.searchAll ? $t('搜索全库标题、作者或标签…') : $t('搜索当前{p0}…', {p0: currentTitle})"
+            @keydown.esc.prevent="onDocumentSearchEscape"
           />
+          <kbd v-if="!store.search" class="header-search__kbd">Ctrl K</kbd>
           <button
             type="button"
             class="scope-toggle"
@@ -544,7 +688,6 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
         <p v-if="insightImportMessage" class="ws-muted" role="status">{{ insightImportMessage }}</p>
         <div class="header-controls">
           <div class="ws-tabs view-switcher">
-            <button type="button" :class="{ active: store.view === 'insights' }" :aria-label="$t('精要视图')" @click="store.view = 'insights'">{{ $t("精要") }}</button>
             <button type="button" :class="{ active: store.view === 'list' }" :aria-label="$t('列表视图')" @click="store.view = 'list'">
               <List :size="16" />
             </button>
@@ -606,7 +749,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
           </div>
 
           <button type="button" class="ws-button" :class="{ active: bulk }" @click="bulk = !bulk; checked = []; menu = ''">
-            {{ bulk ? $t('退出批量') : $t('批量管理') }}
+            {{ bulk ? $t('完成') : $t('批量管理') }}
           </button>
 
           <DocumentAssistant
@@ -629,58 +772,39 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
         </div>
       </header>
 
-      <!-- 番茄小说风格书架顶部切换栏：全部 / 分组 / 分类胶囊 + 新建分组 -->
-      <div class="shelf-mode-bar">
-        <div class="shelf-mode-pills" role="group" :aria-label="$t('书架范围切换')">
-          <button
-            type="button"
-            class="shelf-pill"
-            :class="{ active: shelfMode === 'all' && !store.type }"
-            @click="shelfMode = 'all'; store.type = ''; store.customGroupId = ''"
-          >
-            {{ $t('全部') }}
-          </button>
-          <button
-            type="button"
-            class="shelf-pill"
-            :class="{ active: shelfMode === 'groups' }"
-            @click="shelfMode = 'groups'"
-          >
-            {{ $t('分组') }}
-            <small v-if="sidebarGroups.length">{{ sidebarGroups.length }}</small>
-          </button>
-          <button
-            v-for="cat in store.currentCategories"
-            :key="cat.id"
-            type="button"
-            class="shelf-pill"
-            :class="{ active: shelfMode === 'all' && store.type === cat.id }"
-            @click="shelfMode = 'all'; store.type = store.type === cat.id ? '' : cat.id; store.customGroupId = ''"
-          >
-            {{ cat.name }}
-          </button>
-        </div>
-
-        <button
-          type="button"
-          class="ws-button ghost small shelf-new-group-btn"
-          :disabled="busy"
-          @click="creatingGroup = true"
-        >
-          <FolderPlus :size="14" />{{ $t('新建分组') }}
-        </button>
-      </div>
-
-      <div v-if="store.type || store.favorite || store.sourceDir || store.tag" class="active-filter-strip">
+      <div v-if="store.type || store.favorite || store.sourceDir || store.tag || store.search.trim() || shelfMode === 'groups'" class="active-filter-strip">
+        <span v-if="shelfMode === 'groups'" class="ws-badge">{{ $t('仅看分组') }}</span>
         <span v-if="store.type" class="ws-badge">{{ currentCategoryName }}</span>
         <span v-if="store.favorite" class="ws-badge">{{ $t("仅看收藏") }}</span>
         <span v-if="store.tag" class="ws-badge">{{ $t("标签：{p0}", {p0: (store.tag)}) }}</span>
         <span v-if="store.sourceDir" class="ws-badge">{{ $t("目录筛选") }}</span>
+        <span class="ws-muted filter-count">{{ $t('共 {p0} 项', { p0: shelfMode === 'groups' ? sidebarGroups.length : rows.length }) }}</span>
         <button type="button" class="ws-button ghost small" @click="store.resetFilters(); shelfMode = 'all'; activeGroupId = ''">{{ $t("显示全部{p0}", {p0: (currentTitle)}) }}</button>
       </div>
       <p v-if="error || store.error" class="ws-error" role="alert">
         {{ error || store.error }}
       </p>
+
+      <div v-if="bulk" class="ws-toolbar bulk-selection">
+        <label>
+          <input
+            type="checkbox"
+            :aria-label="$t('全选当前资料')"
+            :checked="rows.length > 0 && rows.every((i) => checked.includes(i.id))"
+            @change="checked = ($event.target as HTMLInputElement).checked ? rows.map((i) => i.id) : []"
+          />{{ $t("全选当前结果") }}</label>
+        <span>{{ $t("已选 {p0} 份", {p0: (checked.length)}) }}</span>
+      </div>
+      <DocumentBulk
+        v-if="bulk && checked.length"
+        :items="store.items.filter((i) => checked.includes(i.id))"
+        :categories="store.categories"
+        :groups="store.customGroups"
+        :available-tags="tags.map((t) => t.name)"
+        @failure="error = $event"
+        @updated="store.refresh"
+        @removed="checked = []; store.refresh()"
+      />
 
       <!-- 专属「分组」页签视图 -->
       <template v-if="shelfMode === 'groups'">
@@ -695,7 +819,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
               :key="group.id"
               :group="group"
               :items="rows.filter((i) => i.customGroupId === group.id)"
-              :view="store.view === 'insights' ? 'list' : store.view"
+              :view="store.view"
               :category-name="store.categories.find((c) => c.id === group.categoryId)?.name"
               :submodule="store.submodule"
               :bulk="bulk"
@@ -708,8 +832,8 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
         </div>
         <div v-else class="ws-empty">
           <FolderPlus :size="36" />
-          <h2>{{ $t('还没有创建书架分组') }}</h2>
-          <p>{{ $t('把同一作者、同一题材或正在追读的小说收进一个分组，书架更清爽。') }}</p>
+          <h2>{{ store.submodule === 'reading' ? $t('还没有创建书架分组') : $t('还没有创建资料分组') }}</h2>
+          <p>{{ store.submodule === 'reading' ? $t('把同一作者、同一题材或正在追读的小说收进一个分组，书架更清爽。') : $t('把同一主题、同一年度或关联项目的资料收进一个分组，查找更省心。') }}</p>
           <button type="button" class="ws-button primary" @click="creatingGroup = true">
             {{ $t('新建第一个分组') }}
           </button>
@@ -732,7 +856,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
           <p>
             {{
               !atHome && moduleRows.length
-                ? $t('尝试调整搜索词或筛选条件，查看书架中的其他藏书。')
+                ? (store.submodule === 'reading' ? $t('尝试调整搜索词或筛选条件，查看书架中的其他藏书。') : $t('尝试调整搜索词或筛选条件，查看其他资料记录。'))
                 : store.submodule === 'reading'
                   ? $t('导入小说、书籍或论文。断网也能随时翻阅，书签与笔记永久留存。')
                   : $t('导入证书、证件或档案文件。快速检索、预览与关联项目记录。')
@@ -747,40 +871,19 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
           <button v-else type="button" class="ws-button primary" :disabled="busy" @click="scan(false)">{{ $t("选择导入文件") }}</button>
         </div>
 
-        <div v-if="bulk" class="ws-toolbar bulk-selection">
-          <label>
-            <input
-              type="checkbox"
-              :aria-label="$t('全选当前资料')"
-              :checked="rows.length > 0 && rows.every((i) => checked.includes(i.id))"
-              @change="checked = ($event.target as HTMLInputElement).checked ? rows.map((i) => i.id) : []"
-            />{{ $t("全选当前结果") }}</label>
-          <span>{{ $t("已选 {p0} 份", {p0: (checked.length)}) }}</span>
-        </div>
-        <DocumentBulk
-          v-if="bulk && checked.length"
-          :items="store.items.filter((i) => checked.includes(i.id))"
-          :categories="store.categories"
-          :groups="store.customGroups"
-          :available-tags="tags.map((t) => t.name)"
-          @failure="error = $event"
-          @updated="store.refresh"
-          @removed="checked = []; store.refresh()"
-        />
-
         <!-- 阅读模式：纯正番茄小说单层平铺书架（不再保留旧式折叠分段与独立最近在读外框） -->
+        <template v-if="store.submodule === 'reading' && readingFlatEntries.length">
         <div
-          v-if="store.submodule === 'reading' && readingFlatEntries.length"
           class="document-list document-section"
           :class="{ 'document-grid': store.view === 'grid' }"
           :style="{ '--card-size': store.cardSize + 'px' }"
         >
-          <template v-for="entry in readingFlatEntries" :key="entry.key">
+          <template v-for="entry in pagedReadingEntries" :key="entry.key">
             <DocumentGroupCard
               v-if="entry.isGroup"
               :group="entry.group"
               :items="entry.items"
-              :view="store.view === 'insights' ? 'list' : store.view"
+              :view="store.view"
               :category-name="store.categories.find((c) => c.id === entry.group.categoryId)?.name"
               :submodule="store.submodule"
               :bulk="bulk"
@@ -807,6 +910,8 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
             />
           </template>
         </div>
+        <PaginationBar :total="readingFlatEntries.length" :page="page" :page-size="pageSize" @update:page="changePage" @update:page-size="pageSize = $event" />
+        </template>
 
         <!-- 资料档案模式：保留可选分类分段 -->
         <template v-else-if="store.submodule !== 'reading'">
@@ -832,12 +937,12 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
               :class="{ 'document-grid': store.view === 'grid' }"
               :style="{ '--card-size': store.cardSize + 'px' }"
             >
-              <template v-for="entry in getSectionEntries(section)" :key="entry.key">
+              <template v-for="entry in (store.groupBy === 'none' ? getSectionEntries(section).slice((page - 1) * pageSize, page * pageSize) : getSectionEntries(section))" :key="entry.key">
                 <DocumentGroupCard
                   v-if="entry.isGroup"
                   :group="entry.group"
                   :items="entry.items"
-                  :view="store.view === 'insights' ? 'list' : store.view"
+                  :view="store.view"
                   :category-name="store.categories.find((c) => c.id === entry.group.categoryId)?.name"
                   :submodule="store.submodule"
                   :bulk="bulk"
@@ -865,7 +970,16 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
               </template>
             </div>
           </section>
+          <PaginationBar
+            v-if="store.groupBy === 'none' && sections.length === 1 && getSectionEntries(sections[0]).length > pageSize"
+            :total="getSectionEntries(sections[0]).length"
+            :page="page"
+            :page-size="pageSize"
+            @update:page="changePage"
+            @update:page-size="pageSize = $event"
+          />
         </template>
+      </template>
       </template>
     </section>
 
@@ -885,6 +999,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
           :item="current"
           :categories="store.categories"
           :groups="store.customGroups"
+          :available-tags="tags.map((t) => t.name)"
           @open="open(current)"
           @updated="store.refresh"
         />
@@ -938,60 +1053,8 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
       @dissolve-group="dissolveGroup"
     />
 
-    <!-- 右键书卡快捷菜单：阅读 / 详情 / 移入分组 -->
-    <Teleport to="body">
-      <div
-        v-if="ctxMenu"
-        class="doc-context-menu"
-        :style="{ left: ctxMenu.x + 'px', top: ctxMenu.y + 'px' }"
-        @click.stop
-      >
-        <button
-          v-if="ctxMenu.item.available"
-          type="button"
-          class="ctx-item"
-          @click="open(ctxMenu.item); ctxMenu = null"
-        >
-          {{ ctxMenu.item.submodule === 'reading' ? $t('立即阅读') : $t('查看文件') }}
-        </button>
-        <button
-          type="button"
-          class="ctx-item"
-          @click="showDetails(ctxMenu.item.id); ctxMenu = null"
-        >
-          {{ $t('查看详情') }}
-        </button>
-        <hr class="ctx-divider" />
-        <div class="ctx-label">{{ $t('归入书架分组') }}</div>
-        <button
-          v-for="g in contextGroups"
-          :key="g.id"
-          type="button"
-          class="ctx-item"
-          :class="{ active: ctxMenu.item.customGroupId === g.id }"
-          @click="assignItemToGroup(ctxMenu.item, g.id)"
-        >
-          <span>{{ g.name }}</span>
-          <Check v-if="ctxMenu.item.customGroupId === g.id" :size="13" />
-        </button>
-        <button
-          v-if="ctxMenu.item.customGroupId"
-          type="button"
-          class="ctx-item ctx-item--muted"
-          @click="assignItemToGroup(ctxMenu.item, '')"
-        >
-          {{ $t('移出当前分组') }}
-        </button>
-        <button
-          type="button"
-          class="ctx-item ctx-item--accent"
-          @click="promptCreateGroupForItem(ctxMenu.item)"
-        >
-          <FolderPlus :size="13" />
-          <span>{{ $t('新建分组并归入…') }}</span>
-        </button>
-      </div>
-    </Teleport>
+    <!-- 右键书卡快捷菜单：统一复用 CardContextMenu -->
+    <CardContextMenu ref="docCtx" :label="ctxItem?.name || $t('资料操作')" :items="docCtxItems" />
 
     <DocumentRemove v-if="removing && current" :id="current.id" @close="removing = false" @removed="removed" />
 
@@ -1014,11 +1077,30 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
       @close="categoryTagDialog = false"
       @updated="store.refresh"
     />
+
+    <BaseDialog
+      v-if="organizeDialog"
+      :title="$t('文库归档整理')"
+      wide
+      @close="organizeDialog = false"
+    >
+      <DocumentSettings section="organize" hide-recycle />
+    </BaseDialog>
+
+    <BaseDialog
+      v-if="recycleDialog"
+      :title="$t('文库回收站')"
+      wide
+      @close="recycleDialog = false"
+    >
+      <RecycleBin />
+    </BaseDialog>
   </main>
 </template>
 
 <style scoped>
 .active-filter-strip { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.filter-count { font-size: 12px; font-variant-numeric: tabular-nums; }
 .document-home {
   position: relative;
 }
@@ -1092,36 +1174,55 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
   gap: 8px;
   white-space: nowrap;
 }
-.header-left small {
-  font-size: 13px;
-  color: var(--text-sub);
-  font-weight: normal;
-}
 .header-search {
   flex: 1;
-  min-width: 150px;
-  position: relative;
+  min-width: 180px;
   display: flex;
   align-items: center;
+  gap: 6px;
+  padding: 0 6px 0 10px;
+  height: 32px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--divider);
+  background: var(--bg-card);
+  transition: border-color var(--t-fast) ease;
+}
+.header-search:focus-within {
+  border-color: var(--accent);
 }
 .header-search .search-icon {
-  position: absolute;
-  left: 10px;
+  flex: none;
   color: var(--text-faint);
   pointer-events: none;
 }
 .header-search input {
-  width: 100%;
-  padding: 6px 54px 6px 32px;
-  border-radius: var(--radius-btn);
-  border: 1px solid var(--divider);
+  flex: 1;
+  min-width: 0;
+  width: auto;
+  padding: 0;
+  border: none;
+  outline: none;
   font-size: 13px;
-  background: var(--bg-card);
+  background: transparent;
   color: var(--text-main);
 }
+.header-search input:focus {
+  outline: none;
+  border: none;
+}
+.header-search__kbd {
+  flex: none;
+  white-space: nowrap;
+  font: 10px var(--font-mono);
+  color: var(--text-faint);
+  border: 1px solid var(--divider);
+  border-radius: 4px;
+  padding: 1px 4px;
+  pointer-events: none;
+}
 .scope-toggle {
-  position: absolute;
-  right: 6px;
+  flex: none;
+  white-space: nowrap;
   font-size: 11px;
   padding: 2px 6px;
   border-radius: 4px;
@@ -1241,7 +1342,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
   background: var(--hover-surface);
 }
 .ctx-item.active {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-weight: 500;
 }
 .ctx-item--muted {
@@ -1249,7 +1350,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
 }
 .ctx-item--accent {
   justify-content: flex-start;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   margin-top: 2px;
 }
 .ctx-divider {
@@ -1350,7 +1451,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
     position: absolute;
     z-index: 30;
     right: 0;
-    top: 65px;
+    top: 96px;
     bottom: 0;
     width: min(320px, 70%);
     padding: 25px 16px;

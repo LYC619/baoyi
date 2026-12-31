@@ -86,7 +86,7 @@ function requestOnce(url: URL, ip: string, init: FetchInit, timeout: number): Pr
     const body = init?.body
     if (body === undefined || body === null) req.end()
     else if (typeof body === 'string' || body instanceof Uint8Array) req.end(body)
-    else reject(new Error('当前请求内容无法通过备用直连发送，请检查「设置 → 网络代理」后重试'))
+    else reject(new Error('当前请求内容无法通过备用直连发送，请检查「设置 → 影视 → 网络与代理」后重试'))
   })
 }
 

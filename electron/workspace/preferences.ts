@@ -16,7 +16,10 @@ export class ModulePreferences {
     next.profileId=v.text(next.profileId,'模型配置',200)
     if(next.profileId&&!this.settings().ai_profiles.some(p=>p.id===next.profileId))throw new Error('所选模型配置不存在，请重新选择')
     next.instructions=v.text(next.instructions,'助手偏好',2000)
-    next.fontSize=v.number(next.fontSize,'字号',12,28);next.pdfZoom=v.number(next.pdfZoom,'PDF 缩放',.4,2.5)
+    next.fontSize=Math.round(v.number(next.fontSize,'字号',12,28));next.pdfZoom=Math.round(v.number(next.pdfZoom,'PDF 缩放',.4,2.5)*100)/100
+    next.lineHeight=Math.round(v.number(next.lineHeight,'行距',1.4,2.6)*10)/10
+    if(!['auto','light','sepia','eye','dark'].includes(next.readerTheme))throw new Error('阅读纸色无效')
+    if(!['width','page'].includes(next.pdfFit))throw new Error('PDF 适应方式无效')
     next.remindDays=v.number(next.remindDays,'提醒天数',0,365)
     for(const key of ['showCompleted','showCounts'] as const)if(typeof next[key]!=='boolean')throw new Error('显示偏好无效')
     next.defaultCategory=v.text(next.defaultCategory,'默认分类',128)

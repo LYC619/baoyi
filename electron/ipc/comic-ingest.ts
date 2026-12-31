@@ -2,10 +2,10 @@ import { tr } from '../services/system/language.ts'
 import {app,dialog,session,type BrowserWindow,type IpcMain} from 'electron'
 import path from 'node:path'
 import {randomUUID} from 'node:crypto'
-import {rememberDownloadRoot,validateDownloadRoot} from '../kinds/image/download-target.ts'
+import {rememberDownloadRoot,resolveDownloadTargetRoot,resolveEffectiveImageRoot,sanitizeImageDirName,validateDownloadRoot} from '../kinds/image/download-target.ts'
 import fs from 'node:fs/promises'
 import {pathToFileURL} from 'node:url'
-import { getDb } from '../services/storage/database.ts'
+import { getDb, vaultDir } from '../services/storage/database.ts'
 import { getSettings, patchSettings } from '../services/storage/settings-store.ts'
 import { mergeJmApiHosts, refreshJmDomainPool } from '../services/network/builtin-pool-updater.ts'
 import { ComicSourceError } from '../kinds/image/comic-runtime.ts'
@@ -31,7 +31,7 @@ export function registerComicIngestIpc(getWindow:()=>BrowserWindow|null,ipc:Pick
   let jobNotice:ReturnType<typeof setTimeout>|undefined
   const jobsChanged=()=>{if(!jobNotice)jobNotice=setTimeout(()=>{jobNotice=undefined;send('image:jobs-changed')},250)}
   let proxySequence=Promise.resolve<Record<string,string>>({})
-  const defaultsFile=path.join(app.getPath('userData'),'comic-preferences.json')
+  const defaultsFile=path.join(vaultDir(),'comic-preferences.json')
   let defaults:{proxy:ComicProxy;root:string}={proxy:{mode:'builtin'},root:''}
   const loaded=fs.readFile(defaultsFile,'utf8').then(text=>{const value=JSON.parse(text);defaults={proxy:comicProxy(value.proxy),root:typeof value.root==='string'?value.root:''}}).catch(()=>{ /* 偏好文件不存在或无效时默认沿用图片设置中的代理配置。 */ })
   const remember=async(patch:Partial<typeof defaults>)=>{await loaded;defaults={...defaults,...patch};await writeComicJson(defaultsFile,defaults)}
@@ -76,22 +76,40 @@ export function registerComicIngestIpc(getWindow:()=>BrowserWindow|null,ipc:Pick
     token=reqString(token,'token',{max:256});chapters=reqStringArray(chapters,'chapters',{min:1,max:5000});directory=reqString(directory,'directory',{allowEmpty:true,max:512});groupId=optId(groupId,'groupId')??null;root=optString(root,'root',{max:4096})
     if(getSettings(getDb()).hide_hentai)throw new Error('请先开启隐私内容访问')
     await loaded
-    if(root!==undefined){const target=await validateDownloadRoot(root);const id=await queue.enqueue(token,chapters,target,directory,groupId);await rememberDownloadRoot(app.getPath('userData'),'jm',target);return id}
+    const protectedDirs=[app.getPath('userData'),vaultDir()]
+    const previewInfo=queue.peekPreview(token)
+    if(root!==undefined){
+      const target=previewInfo.existingRoot
+        ? await validateDownloadRoot(root,protectedDirs)
+        : await resolveDownloadTargetRoot(getDb(),root,protectedDirs,groupId)
+      const id=await queue.enqueue(token,chapters,target,directory,groupId)
+      const selectedGroup=groupId?new ImageLibrary(getDb()).groups().find(g=>g.id===groupId&&g.type==='comic'&&!g.hidden):undefined
+      const effectiveComicRoot=resolveEffectiveImageRoot(getDb(),'comic')
+      const resolvedComicRoot=effectiveComicRoot?path.resolve(effectiveComicRoot.derivedTypeDir).toLowerCase():''
+      const targetLower=path.resolve(target).toLowerCase()
+      const isGroupDir=Boolean(selectedGroup?.directory&&path.resolve(selectedGroup.directory).toLowerCase()===targetLower)
+      const isManagedComicRoot=Boolean(resolvedComicRoot&&(targetLower===resolvedComicRoot||(selectedGroup&&targetLower===path.join(resolvedComicRoot,sanitizeImageDirName(selectedGroup.name)).toLowerCase())))
+      if(!previewInfo.existingRoot&&!isGroupDir&&!isManagedComicRoot)await rememberDownloadRoot(vaultDir(),'jm',target)
+      return id
+    }
     const lib=new ImageLibrary(getDb()),group=lib.groups().find(g=>g.id===groupId)
-    const selected=await dialog.showOpenDialog(getWindow()!,{title:tr("选择漫画存放根目录（补章请选择原根目录）"),defaultPath:group?.directory||defaults.root||undefined,properties:['openDirectory','createDirectory']})
+    const selected=await dialog.showOpenDialog(getWindow()!,{title:tr("选择漫画存放根目录（补章请选择原根目录）"),defaultPath:previewInfo.existingRoot||group?.directory||defaults.root||undefined,properties:['openDirectory','createDirectory']})
     restoreWindowFocus(getWindow());if(selected.canceled||!selected.filePaths[0])return null
-    const id=await queue.enqueue(token,chapters,selected.filePaths[0],directory,groupId)
-    await remember({root:selected.filePaths[0]});return id
+    const safeRoot=await validateDownloadRoot(selected.filePaths[0],protectedDirs,'漫画存放目录',true)
+    const id=await queue.enqueue(token,chapters,safeRoot,directory,groupId)
+    if(!previewInfo.existingRoot)await remember({root:safeRoot});return id
   })
   handle('stop',(id:string,cancel=false)=>queue.stop(reqId(id),(optBool(cancel,'cancel')??false)?'cancelled':'paused'))
   handle('retry',async(id:string,proxy?:ComicProxy)=>{await queue.retry(reqId(id),optRecord(proxy,'proxy') as ComicProxy|undefined);if(proxy)await remember({proxy:comicProxy(proxy)})});handle('dismiss',id=>queue.dismiss(reqId(id)))
   handle('revalidate',async(id:string,token:string,root?:string)=>{
     id=reqId(id);token=reqString(token,'token',{max:256});root=optString(root,'root',{max:4096})
     const job=queue.list().find(j=>j.id===id);if(!job)throw new Error('漫画任务不可用')
-    if(root!==undefined){await queue.revalidate(id,token,await validateDownloadRoot(root));return true}
+    const protectedDirs=[app.getPath('userData'),vaultDir()]
+    if(root!==undefined){await queue.revalidate(id,token,await validateDownloadRoot(root,protectedDirs));return true}
     const selected=await dialog.showOpenDialog(getWindow()!,{title:tr("重新选择并核验任务原根目录"),defaultPath:job.root,properties:['openDirectory']})
     restoreWindowFocus(getWindow());if(selected.canceled||!selected.filePaths[0])return false
-    await queue.revalidate(id,token,selected.filePaths[0]);await remember({root:selected.filePaths[0]});return true
+    const safeRoot=await validateDownloadRoot(selected.filePaths[0],protectedDirs,'漫画存放目录',true)
+    await queue.revalidate(id,token,safeRoot);await remember({root:safeRoot});return true
   })
   handle('clean',async(id:string)=>{
     id=reqId(id)

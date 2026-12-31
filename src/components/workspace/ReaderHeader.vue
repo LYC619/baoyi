@@ -15,12 +15,12 @@ import {
   Search,
   SlidersHorizontal,
 } from 'lucide-vue-next'
-import type { DocumentItem, NovelIndexResult } from '@/types/workspace'
+import type { DocumentItem, NovelIndexResult, ReaderPaperTheme } from '@/types/workspace'
 
 export interface ReaderSettingsModel {
   fontSize: number
   lineHeight: number
-  theme: 'light' | 'sepia' | 'eye' | 'dark'
+  theme: ReaderPaperTheme
   encoding: string
   immersive: boolean
   pdfFit?: 'width' | 'page'
@@ -234,7 +234,7 @@ function onEncodingChange(e: Event) {
                 type="button"
                 class="ws-icon"
                 :disabled="readerSettings.fontSize <= 12"
-                @click="patchSetting('fontSize', readerSettings.fontSize - 2)"
+                @click="patchSetting('fontSize', Math.max(12, readerSettings.fontSize - 2))"
               >
                 <Minus :size="13" />
               </button>
@@ -243,7 +243,7 @@ function onEncodingChange(e: Event) {
                 type="button"
                 class="ws-icon"
                 :disabled="readerSettings.fontSize >= 28"
-                @click="patchSetting('fontSize', readerSettings.fontSize + 2)"
+                @click="patchSetting('fontSize', Math.min(28, readerSettings.fontSize + 2))"
               >
                 <Plus :size="13" />
               </button>
@@ -257,7 +257,7 @@ function onEncodingChange(e: Event) {
                 type="button"
                 class="ws-icon"
                 :disabled="readerSettings.lineHeight <= 1.4"
-                @click="patchSetting('lineHeight', Number((readerSettings.lineHeight - 0.2).toFixed(1)))"
+                @click="patchSetting('lineHeight', Math.max(1.4, Number((readerSettings.lineHeight - 0.2).toFixed(1))))"
               >
                 <Minus :size="13" />
               </button>
@@ -266,7 +266,7 @@ function onEncodingChange(e: Event) {
                 type="button"
                 class="ws-icon"
                 :disabled="readerSettings.lineHeight >= 2.6"
-                @click="patchSetting('lineHeight', Number((readerSettings.lineHeight + 0.2).toFixed(1)))"
+                @click="patchSetting('lineHeight', Math.min(2.6, Number((readerSettings.lineHeight + 0.2).toFixed(1))))"
               >
                 <Plus :size="13" />
               </button>
@@ -276,6 +276,13 @@ function onEncodingChange(e: Event) {
           <div class="setting-row">
             <span>{{ $t("配色") }}</span>
             <div class="theme-chips">
+              <button
+                type="button"
+                class="theme-chip auto"
+                :class="{ active: readerSettings.theme === 'auto' }"
+                :title="$t('跟随外观')"
+                @click="patchSetting('theme', 'auto')"
+              >{{ $t("随") }}</button>
               <button
                 type="button"
                 class="theme-chip light"
@@ -470,6 +477,11 @@ function onEncodingChange(e: Event) {
 .theme-chip.active {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+.theme-chip.auto {
+  background: linear-gradient(135deg, #ffffff 50%, #18181b 50%);
+  color: var(--accent-ink, var(--accent));
+  text-shadow: 0 0 3px var(--bg-card);
 }
 .theme-chip.light {
   background: #ffffff;

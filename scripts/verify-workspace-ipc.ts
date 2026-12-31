@@ -20,7 +20,7 @@ test('workspace IPC rejects other windows/frames and imports only approved previ
   t.after(() => { db.close(); assert.ok(path.resolve(root).startsWith(path.resolve(os.tmpdir())+path.sep)); fs.rmSync(root, {recursive:true,force:true}) })
   const selected = path.join(root, 'selected.md'), outside = path.join(root, 'outside.md')
   fs.writeFileSync(selected, '# selected'); fs.writeFileSync(outside, '# outside')
-  const controls = { cancelled:false, busy:false }
+  const controls = { cancelled:false, busy:false, restoring:false }
   const contents = { mainFrame:{}, send:()=>{} }, win = {isDestroyed:()=>false,webContents:contents}
   const event = {sender:contents,senderFrame:contents.mainFrame}, handlers = new Map<string,Function>()
   const load = createRendererLoader({
@@ -28,7 +28,7 @@ test('workspace IPC rejects other windows/frames and imports only approved previ
     electron:{app:{on(){},getPath:(name:string)=>{assert.equal(name,'userData');return root}},dialog:{showOpenDialog:async()=>({canceled:controls.cancelled,filePaths:[selected]}),showSaveDialog:async()=>({canceled:false,filePath:selected})},shell:{}},
     '../services/storage/database.ts': { getDb:()=>db },
     '../services/storage/settings-store.ts': { getSettings:()=>({hide_hentai:true,ai:{}}) },
-    './library-backup.ts':{assertLibraryIdle:()=>{if(controls.busy||workspaceBusy())throw new Error('busy')}},
+    './library-backup.ts':{assertLibraryIdle:()=>{if(controls.busy||workspaceBusy())throw new Error('busy')},libraryRestoreInProgress:()=>controls.restoring},
     './archive.ts':{startImportedInsights:async()=>''},
     '../workspace/documents.ts':{DocumentLibrary},'../workspace/links.ts':{WorkspaceLinks},
     '../workspace/personal.ts':{PersonalLibrary},'../workspace/timeline.ts':{TimelineLibrary},
@@ -63,5 +63,11 @@ test('workspace IPC rejects other windows/frames and imports only approved previ
   controls.cancelled=true;assert.equal(await invoke('documents:prepare-import',false),null)
   controls.busy=true
   await assert.rejects(invoke('personal:save',{kind:'skill',name:'test',body:'',data:{}}),/busy/)
+  // lightWrite: reading position & annotations stay unblocked while other modules are busy, but still reject during full DB restore.
+  await invoke('documents:position',doc.id,{page:2,offset:0.25},10)
+  assert.equal(new DocumentLibrary(db).get(doc.id)?.position.page,2)
+  controls.restoring=true
+  await assert.rejects(invoke('documents:position',doc.id,{page:3,offset:0},10),/资料库正在恢复/)
+  controls.restoring=false
   assert.equal(new PersonalLibrary(db).list().length,0)
 })

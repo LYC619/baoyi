@@ -23,7 +23,7 @@ const load = createRendererLoader({
   '@/stores/categories': { useCategoriesStore: () => ({ list: [], load: async () => {} }) },
   '@/stores/software': { useSoftwareStore: () => ({ reload: async () => {} }) },
   '@/components/software/OrganizedSoftware.vue': { default: { name: 'OrganizedSoftware' } }
-}, { window: { confirm: () => true } }, true)
+}, { window: { confirm: () => true, baoyi: { organize: { plans: async () => [] } } } }, true)
 const render = scope.run(() => load('src/pages/software/Organize.vue').default.setup({}, { expose() {} }))
 function nodes(node: any): any[] {
   return !node || typeof node !== 'object' ? [] : [node, ...(Array.isArray(node.children) ? node.children.flatMap(nodes) : [])]

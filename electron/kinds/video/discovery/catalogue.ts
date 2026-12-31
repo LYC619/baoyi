@@ -110,7 +110,7 @@ export function createDiscoveryCatalogue(db: SqlDb) {
   function sources(): DiscoverySourceSummary[] {
     return (db.prepare('SELECT payload,updated_at FROM video_discovery_sources ORDER BY updated_at DESC,id').all() as Array<{ payload: string; updated_at: number }>).map(row => {
       const value: DiscoverySource = JSON.parse(row.payload)
-      return { id: value.id, name: value.name, homeUrl: value.homeUrl, count: value.entries.length, updatedAt: row.updated_at, online: value.online }
+      return { id: value.id, name: value.name, homeUrl: value.homeUrl, count: value.entries.length, updatedAt: row.updated_at, online: value.online, disabled: Boolean(value.disabled) }
     })
   }
   function entries(id: string): DiscoveryCard[] {
@@ -118,7 +118,7 @@ export function createDiscoveryCatalogue(db: SqlDb) {
     const marks = new Map((db.prepare('SELECT entry_id,payload FROM video_discovery_marks WHERE source_id=?').all(id) as Array<{ entry_id: string; payload: string }>).map(row => [row.entry_id, JSON.parse(row.payload) as DiscoveryMark]))
     const local = new Map((db.prepare(`SELECT s.external_id,s.resource_id FROM video_sources s JOIN resource r ON r.id=s.resource_id
       WHERE s.provider=? AND r.is_archived=0`).all('catalogue:' + id) as Array<{ external_id: string; resource_id: string }>).map(row => [row.external_id, row.resource_id]))
-    return source.entries.map(entry => ({ entry, mark: marks.get(entry.id) || blankMark(), resourceId: local.get(entry.id) || '' }))
+    return source.entries.map(entry => ({ entry, mark: marks.get(entry.id) || blankMark(), resourceId: local.get(entry.id) || '', storageState: local.get(entry.id) ? (db.prepare('SELECT storage_state FROM video_meta WHERE resource_id=?').get(local.get(entry.id)) as {storage_state:'local'|'partial'|'remote'} | undefined)?.storage_state : undefined }))
   }
   function entry(sourceId: string, entryId: string): DiscoveryCard {
     const value = entries(sourceId).find(card => card.entry.id === entryId)
@@ -144,7 +144,15 @@ export function createDiscoveryCatalogue(db: SqlDb) {
       ON CONFLICT(source_id,entry_id) DO UPDATE SET payload=excluded.payload`).run(sourceId, entryId, JSON.stringify(next))
     return next
   }
+  function setEnabled(id: string, enabled: boolean): boolean {
+    const row = db.prepare('SELECT payload FROM video_discovery_sources WHERE id=?').get(id) as { payload: string } | undefined
+    if (!row) return false
+    const value: DiscoverySource = JSON.parse(row.payload)
+    value.disabled = !enabled
+    const changes = db.prepare('UPDATE video_discovery_sources SET payload=?, updated_at=? WHERE id=?').run(JSON.stringify(value), Date.now(), id).changes
+    return Number(changes) > 0
+  }
   function remove(id: string): void { db.prepare('DELETE FROM video_discovery_sources WHERE id=?').run(id) }
-  return { get, sources, entries, entry, importSource, mark, remove }
+  return { get, sources, entries, entry, importSource, mark, setEnabled, remove }
 }
 export type DiscoveryCatalogue = ReturnType<typeof createDiscoveryCatalogue>

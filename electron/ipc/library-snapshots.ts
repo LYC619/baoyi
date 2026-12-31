@@ -3,7 +3,7 @@ import { app, dialog, shell, type BrowserWindow, type IpcMain, type IpcMainInvok
 import Database from 'better-sqlite3'
 import fs from 'node:fs'
 import path from 'node:path'
-import { getDb } from '../services/storage/database.ts'
+import { getDb, vaultDir } from '../services/storage/database.ts'
 import { SCHEMA_VERSION } from '../services/storage/schema.ts'
 import { createLibrarySnapshot, librarySafetyInfo } from '../services/storage/library-snapshots.ts'
 import { archiveLibrarySnapshots, exportLibrarySnapshot } from '../services/storage/snapshot-archive.ts'
@@ -14,19 +14,19 @@ export function registerLibrarySnapshotIpc(getWindow: () => BrowserWindow | null
     const win = getWindow()
     if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) throw new Error('只允许主窗口操作资料库快照')
   }
-  ipc.handle('data:snapshot-info', event => { guard(event); return librarySafetyInfo(getDb(), app.getPath('userData'), app.getVersion()) })
+  ipc.handle('data:snapshot-info', event => { guard(event); return librarySafetyInfo(getDb(), vaultDir(), app.getVersion()) })
   ipc.handle('data:create-snapshot', event => {
     guard(event)
-    return createLibrarySnapshot(getDb(), { directory: app.getPath('userData'), version: app.getVersion(), targetSchema: SCHEMA_VERSION, reason: 'manual', open: (file, readonly) => new Database(file, { readonly, fileMustExist: true }) })
+    return createLibrarySnapshot(getDb(), { directory: vaultDir(), version: app.getVersion(), targetSchema: SCHEMA_VERSION, reason: 'manual', open: (file, readonly) => new Database(file, { readonly, fileMustExist: true }) })
   })
   ipc.handle('data:open-snapshot-dir', async event => {
     guard(event)
-    const directory = path.join(app.getPath('userData'), 'library-snapshots')
+    const directory = path.join(vaultDir(), 'library-snapshots')
     fs.mkdirSync(directory, { recursive: true })
     const error = await shell.openPath(directory)
     if (error) throw new Error(error)
   })
-  ipc.handle('data:archive-snapshots', event => { guard(event); return archiveLibrarySnapshots(app.getPath('userData')) })
+  ipc.handle('data:archive-snapshots', event => { guard(event); return archiveLibrarySnapshots(vaultDir()) })
   ipc.handle('data:export-snapshot', async (event, id: unknown) => {
     guard(event)
     const safeId = reqString(id, 'id', { max: 64, trim: true })
@@ -37,6 +37,6 @@ export function registerLibrarySnapshotIpc(getWindow: () => BrowserWindow | null
     })
     if (selection.canceled || !selection.filePath) return null
     guard(event)
-    return exportLibrarySnapshot(app.getPath('userData'), safeId, selection.filePath)
+    return exportLibrarySnapshot(vaultDir(), safeId, selection.filePath)
   })
 }

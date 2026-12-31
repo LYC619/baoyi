@@ -311,14 +311,14 @@ async function importFiles() {
   flex: none;
 }
 .document-import small {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .suggestion-badge {
   display: inline-block;
   margin-left: 6px;
   font-size: 11px;
   background: var(--hover-surface);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 @media (max-width: 860px) {
   .import-candidate {

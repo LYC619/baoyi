@@ -61,15 +61,15 @@ await test('closing the main window closes the site window and releases session 
   h.browser.open();const win=h.windows.at(-1)!;h.main.close();assert.equal(win.destroyed,true)
   assert.equal(h.session.listenerCount('will-download'),0)
 })
-await test('English native menus use the exact download wording shown in discovery guidance', h => {
+await test('English native menus use the exact download wording shown in the download panel', h => {
   const i18n = h.load('src/i18n/index.ts')
   i18n.applyLanguage('en')
   h.browser.open()
   const win = h.windows.at(-1)!
   assert.equal(win.options.title, 'Hanime · BaoYi')
   assert.deepEqual(Array.from(win.menu.items, (item: any) => item.label), ['Home', 'Back', 'Forward', 'Refresh', 'Download current video', 'Copy page link'])
-  const key = '沿用现有浏览窗口。选好后，使用窗口菜单“下载当前视频”保存。'
-  assert.ok(fs.readFileSync('src/pages/video/Discover.vue', 'utf8').includes(key))
+  const key = '在应用内打开 Hanime 站点，挑好视频后用窗口菜单「下载当前视频」'
+  assert.ok(fs.readFileSync('src/components/video/DownloadPanel.vue', 'utf8').includes(key))
   assert.ok(i18n.tr(key).includes(i18n.tr('下载当前视频')))
 })
 console.log(`Hanime browser: ${passed} passed / ${failed} failed`);process.exitCode=failed?1:0

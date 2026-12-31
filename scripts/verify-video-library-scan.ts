@@ -90,7 +90,7 @@ test('folders named other, clips or shorts keep standalone user videos', root =>
 })
 test('identify instructions retain recordings and allow evidence-based collections', () => {
   const system = fillVideoSystem(VIDEO_CATEGORIES, [], false, false)
-  assert.match(system, /收藏分组只能由用户/)
+  assert.match(system, /分组只能由用户修改/)
   assert.match(system, /录屏[\s\S]{0,100}其他|其他[\s\S]{0,100}录屏/)
   assert.doesNotMatch(system, /用 `skip_entry` 跳过并说明原因。比如：[\s\S]*教学录屏/)
 })

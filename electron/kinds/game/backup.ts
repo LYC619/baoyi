@@ -131,7 +131,7 @@ export function restoreBlocked(target: string, backupRoot: string): string {
 
 /** 备份前的检查。和还原共用一部分，但备份只读，门槛低一档 */
 function backupBlocked(savePath: string, backupRoot: string): string {
-  if (!backupRoot) return '还没设置存档备份目录，先去设置 › 数据管理里指一个'
+  if (!backupRoot) return '还没设置存档备份目录，先去「设置 › 游戏 › 存档与备份」里指一个'
   if (!savePath.trim()) return '存档路径是空的，没有可备份的内容'
   // 存档目录在备份根里面 → 复制会一边读一边往自己里面写，走到磁盘满为止
   if (nestedInside(backupRoot, savePath)) {

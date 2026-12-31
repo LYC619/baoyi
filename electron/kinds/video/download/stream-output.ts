@@ -32,7 +32,7 @@ export async function withStreamOutput<T extends {warnings:string[];receivedByte
     signal.throwIfAborted()
     const file=fs.openSync(temporary,'r+')
     try {
-      const head=Buffer.alloc(32); const count=fs.readSync(file,head,0,32,0); checkContainer(head.subarray(0,count)); fs.fsyncSync(file)
+      const head=Buffer.alloc(384); const count=fs.readSync(file,head,0,384,0); checkContainer(head.subarray(0,count)); fs.fsyncSync(file)
       // Remuxing changes the container size; library metadata must describe the published file.
       result.receivedBytes=fs.fstatSync(file).size;result.totalBytes=result.receivedBytes
     } finally { fs.closeSync(file) }

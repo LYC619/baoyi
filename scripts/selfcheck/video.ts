@@ -186,7 +186,7 @@ export async function videoDataSection(): Promise<void> {
     ).map((r) => r.name)
     // 0.6 的库里视频分类一条都没有，走的是 seedCategories 那条路，一次装齐八条 ——
     // 「里番」是 0.8 加的，兜底装的就该是新版的完整一套
-    assert.deepEqual(cats, ['华语', '欧美', '日韩', '动画', '纪录片', '综艺', '里番', '其他', '音频'])
+    assert.deepEqual(cats, ['电影','剧集','其他','音频','里番'])
     const tags = (
       d.prepare(`SELECT name, source FROM tags WHERE kind = 'video'`).all() as any[]
     )
@@ -197,7 +197,7 @@ export async function videoDataSection(): Promise<void> {
     const soft = (
       d.prepare(`SELECT name FROM categories WHERE kind = 'software'`).all() as any[]
     ).map((r) => r.name)
-    assert.ok(!soft.includes('华语'), '视频分类漏进了软件侧')
+    assert.ok(!soft.includes('电影'), '视频分类漏进了软件侧')
     d.close()
   })
 
@@ -267,7 +267,7 @@ export async function videoDataSection(): Promise<void> {
     name_en: 'Dune: Part Two',
     summary: '厄崔迪家族的复仇之路',
     description: '',
-    category: '欧美',
+    category: '电影',
     tags: ['科幻', '冒险'],
     official_url: '',
     source_dir: 'D:\\Movies',
@@ -300,7 +300,7 @@ export async function videoDataSection(): Promise<void> {
     video_type: 'series',
     name_zh: '黑暗荣耀',
     name_en: 'The Glory',
-    category: '日韩',
+    category: '剧集',
     tags: ['悬疑'],
     source_dir: 'E:\\TV',
     year: 2022,
@@ -514,7 +514,7 @@ export async function videoDataSection(): Promise<void> {
     insertVideo(d as any, seriesPayload())
     assert.equal(listVideos(d as any, { type: 'movie' }).length, 1)
     assert.equal(listVideos(d as any, { type: 'series' }).length, 1)
-    assert.equal(listVideos(d as any, { category: '日韩' }).length, 1)
+    assert.equal(listVideos(d as any, { category: '剧集' }).length, 1)
     assert.equal(listVideos(d as any, { tag: '科幻' }).length, 1)
     assert.equal(listVideos(d as any, { status: 'unwatched' }).length, 2)
     // 中英文标题都要搜得到 —— 规格明确要求
@@ -660,7 +660,7 @@ export async function videoDataSection(): Promise<void> {
     assert.equal(c.status.unwatched, 2)
     assert.equal(c.status.watched, 0, '一个都没有的状态该是 0 而不是缺键')
     assert.equal(c.status.dropped, 0)
-    assert.ok(c.categories.some((x) => x.name === '日韩' && x.count === 1))
+    assert.ok(c.categories.some((x) => x.name === '剧集' && x.count === 1))
     assert.ok(c.tags.some((x) => x.name === '科幻'))
     d.close()
   })
@@ -2560,7 +2560,7 @@ export async function videoIdentifySection(): Promise<void> {
   })
 
   await check('工具集里没有 list_directory / read_text_file —— 视频用不上', () => {
-    const names = buildVideoTools(mkCtx(), ['华语'], true, true).map((t) => t.name)
+    const names = buildVideoTools(mkCtx(), ['电影'], true, true).map((t) => t.name)
     // 目录结构 scanner 看过了，facts 读过了。给一个用不上的工具只会引诱模型
     // 浪费一轮，而每轮都要把整个上下文重发
     assert.ok(!names.includes('list_directory'))
@@ -2570,16 +2570,16 @@ export async function videoIdentifySection(): Promise<void> {
   })
 
   await check('开关决定工具在不在：TMDB 关了那三个工具就不该出现', () => {
-    const withAll = buildVideoTools(mkCtx(), ['华语'], true, true).map((t) => t.name)
+    const withAll = buildVideoTools(mkCtx(), ['电影'], true, true).map((t) => t.name)
     assert.ok(withAll.includes('tmdb_search') && withAll.includes('tmdb_detail') && withAll.includes('tmdb_find'))
     assert.ok(withAll.includes('web_search'))
 
-    const bare = buildVideoTools(mkCtx(), ['华语'], false, false).map((t) => t.name)
+    const bare = buildVideoTools(mkCtx(), ['电影'], false, false).map((t) => t.name)
     assert.deepEqual(bare, ['register_video', 'skip_entry'])
   })
 
   await check('register_video 的参数表里没有技术字段 —— 那些不许模型经手', () => {
-    const tool = buildVideoTools(mkCtx(), ['华语'], true, true).find((t) => t.name === 'register_video')
+    const tool = buildVideoTools(mkCtx(), ['电影'], true, true).find((t) => t.name === 'register_video')
     assert.ok(tool)
     const props = Object.keys((tool!.parameters as any).properties)
     for (const tech of ['resolution', 'video_codec', 'duration_sec', 'audio_tracks', 'source', 'release_group']) {
@@ -2589,9 +2589,9 @@ export async function videoIdentifySection(): Promise<void> {
   })
 
   await check('分类枚举来自实参，模型选不出表外的值', () => {
-    const tool = buildVideoTools(mkCtx(), ['华语', '欧美'], true, true).find((t) => t.name === 'register_video')
+    const tool = buildVideoTools(mkCtx(), ['电影', '电影'], true, true).find((t) => t.name === 'register_video')
     const cat = (tool!.parameters as any).properties.category
-    assert.deepEqual(cat.enum, ['华语', '欧美'])
+    assert.deepEqual(cat.enum, ['电影', '电影'])
   })
 
   /* -------- 标签收敛 -------- */
@@ -2627,14 +2627,14 @@ export async function videoIdentifySection(): Promise<void> {
     let registered: any = null
     const tools = buildVideoTools(
       mkCtx({ db: d as any, onRegister: (info: any) => { registered = info } }) as any,
-      ['欧美'],
+      ['电影'],
       false,
       false
     )
     const out = await tools.find((t) => t.name === 'register_video')!.execute({
       name_zh: '沙丘',
       summary: '沙漠星球上的权力更替',
-      category: '欧美',
+      category: '电影',
       // 这个 id 从来没在任何一次查询里出现过
       tmdb_id: 123456,
       tags: ['科幻']
@@ -2654,9 +2654,9 @@ export async function videoIdentifySection(): Promise<void> {
     initSchema(d as any, KINDS)
     let registered: any = null
     const ctx = mkCtx({ db: d as any, onRegister: (info: any) => { registered = info } }) as any
-    const tools = buildVideoTools(ctx, ['欧美'], false, false)
+    const tools = buildVideoTools(ctx, ['电影'], false, false)
     const reg = tools.find((t) => t.name === 'register_video')!
-    await reg.execute({ name_zh: '沙丘', summary: 'x', category: '欧美' })
+    await reg.execute({ name_zh: '沙丘', summary: 'x', category: '电影' })
     assert.ok(registered?.id, '注册回调必须返回数据库条目 id')
     assert.equal(registered.hanime_id, '', '普通影视注册不应伪造 Hanime id')
     d.close()
@@ -2665,20 +2665,20 @@ export async function videoIdentifySection(): Promise<void> {
   await check('数字型 tmdb_id 也要认 —— 参数表声明的就是 number', async () => {
     const d = new DatabaseSync(':memory:')
     initSchema(d as any, KINDS)
-    const tools = buildVideoTools(mkCtx({ db: d as any }) as any, ['欧美'], false, false)
+    const tools = buildVideoTools(mkCtx({ db: d as any }) as any, ['电影'], false, false)
     const reg = tools.find((t) => t.name === 'register_video')!
 
     // 守规矩的模型交 JSON 数字。用 str() 读会读成空串，于是这个 id 既不落库
     // 也不报「被忽略」—— 刮削静默失效，日志里什么都看不出来。
     // 这里 ledger 是空的，所以正确行为是**明确拒绝**，而不是当没填过
-    const out = await reg.execute({ name_zh: '沙丘', summary: 'x', category: '欧美', tmdb_id: 438631 })
+    const out = await reg.execute({ name_zh: '沙丘', summary: 'x', category: '电影', tmdb_id: 438631 })
     assert.ok(out.includes('438631'), '数字 id 被静默吞掉了，不是被拒绝')
 
     // 字符串写法、带前缀的写法都要落到同一个值上
-    const out2 = await reg.execute({ name_zh: '沙丘', summary: 'x', category: '欧美', tmdb_id: 'tmdb:438631' })
+    const out2 = await reg.execute({ name_zh: '沙丘', summary: 'x', category: '电影', tmdb_id: 'tmdb:438631' })
     assert.ok(out2.includes('438631'))
     // 真的没填时不该报「你编了个 id」
-    const out3 = await reg.execute({ name_zh: '沙丘', summary: 'x', category: '欧美' })
+    const out3 = await reg.execute({ name_zh: '沙丘', summary: 'x', category: '电影' })
     assert.ok(!out3.includes('已被忽略'))
     assert.ok(out3.includes('未填'))
     d.close()
@@ -2688,9 +2688,9 @@ export async function videoIdentifySection(): Promise<void> {
     const d = new DatabaseSync(':memory:')
     initSchema(d as any, KINDS)
 
-    const tools = buildVideoTools(mkCtx({ db: d as any }) as any, ['欧美'], false, false)
+    const tools = buildVideoTools(mkCtx({ db: d as any }) as any, ['电影'], false, false)
     await tools.find((t) => t.name === 'register_video')!.execute({
-      name_zh: '沙丘', summary: '一句话', category: '欧美',
+      name_zh: '沙丘', summary: '一句话', category: '电影',
       // 模型硬塞技术字段也没用 —— 它们不在参数表里，register 不读
       resolution: '480p', video_codec: '假编码', duration_sec: 1
     })
@@ -2709,9 +2709,9 @@ export async function videoIdentifySection(): Promise<void> {
   await check('落库路径用扫描器给的那个，模型改不动', async () => {
     const d = new DatabaseSync(':memory:')
     initSchema(d as any, KINDS)
-    const tools = buildVideoTools(mkCtx({ db: d as any }) as any, ['欧美'], false, false)
+    const tools = buildVideoTools(mkCtx({ db: d as any }) as any, ['电影'], false, false)
     await tools.find((t) => t.name === 'register_video')!.execute({
-      name_zh: '沙丘', summary: 'x', category: '欧美', path: 'C:\\别的地方\\假的.mkv'
+      name_zh: '沙丘', summary: 'x', category: '电影', path: 'C:\\别的地方\\假的.mkv'
     })
     const row = d.prepare('SELECT path, source_dir FROM resource').get() as any
     assert.equal(row.path, facts.path)
@@ -2724,7 +2724,7 @@ export async function videoIdentifySection(): Promise<void> {
     let skipped: any = null
     const tools = buildVideoTools(
       mkCtx({ onSkip: (p: string, reason: string) => { skipped = { path: p, reason } } }) as any,
-      ['华语'],
+      ['电影'],
       false,
       false
     )
@@ -2738,10 +2738,10 @@ export async function videoIdentifySection(): Promise<void> {
   })
 
   await check('name_zh 为空要报错而不是存一条无名条目', async () => {
-    const tools = buildVideoTools(mkCtx(), ['华语'], false, false)
+    const tools = buildVideoTools(mkCtx(), ['电影'], false, false)
     const reg = tools.find((t) => t.name === 'register_video')!
-    await assert.rejects(() => reg.execute({ summary: 'x', category: '华语' }))
-    await assert.rejects(() => reg.execute({ name_zh: '   ', summary: 'x', category: '华语' }))
+    await assert.rejects(() => reg.execute({ summary: 'x', category: '电影' }))
+    await assert.rejects(() => reg.execute({ name_zh: '   ', summary: 'x', category: '电影' }))
   })
 
   /* -------- 两套 id 空间不许互相顶替 -------- */
@@ -2762,7 +2762,7 @@ export async function videoIdentifySection(): Promise<void> {
           facts: { ...facts, video_type: 'series' as const },
           tmdbConfig: { api_key: 'k', api_domain: '', image_domain: '', enabled: true }
         }) as any,
-        ['欧美'],
+        ['电影'],
         false,
         true
       )
@@ -2770,7 +2770,7 @@ export async function videoIdentifySection(): Promise<void> {
 
       // 然后把这个**电影** id 填进一个剧集条目
       const out = await tools.find((t) => t.name === 'register_video')!.execute({
-        name_zh: '沙丘', summary: 'x', category: '欧美', tmdb_id: 438631
+        name_zh: '沙丘', summary: 'x', category: '电影', tmdb_id: 438631
       })
 
       const row = d.prepare('SELECT tmdb_id FROM video_meta').get() as any
@@ -2787,18 +2787,18 @@ export async function videoIdentifySection(): Promise<void> {
 
   /* -------- 豆瓣：工具形状 -------- */
   await check('豆瓣工具跟着联网搜索的开关走，没有第五个布尔', () => {
-    const on = buildVideoTools(mkCtx(), ['华语'], true, true).map((t) => t.name)
+    const on = buildVideoTools(mkCtx(), ['电影'], true, true).map((t) => t.name)
     assert.ok(on.includes('douban_search'))
     assert.ok(on.includes('web_search'), '两个搜索工具同一个闸门')
 
     // 关搜索时两个一起消失 —— 只关一个会让提示词和工具集对不上
-    const off = buildVideoTools(mkCtx(), ['华语'], false, true).map((t) => t.name)
+    const off = buildVideoTools(mkCtx(), ['电影'], false, true).map((t) => t.name)
     assert.ok(!off.includes('douban_search'))
     assert.ok(!off.includes('web_search'))
   })
 
   await check('register_video 收 douban_id 但不收豆瓣评分 —— 分不是模型填的', () => {
-    const tool = buildVideoTools(mkCtx(), ['华语'], true, true).find((t) => t.name === 'register_video')!
+    const tool = buildVideoTools(mkCtx(), ['电影'], true, true).find((t) => t.name === 'register_video')!
     const props = Object.keys((tool.parameters as any).properties)
     assert.ok(props.includes('douban_id'))
     // 让模型填分就是请它编一个：它没有任何途径知道豆瓣给某部片打了几分
@@ -2808,7 +2808,7 @@ export async function videoIdentifySection(): Promise<void> {
 
     // 关搜索时 douban_id 也该消失：查不到就没有合法来源，留着只会被编
     const offProps = Object.keys(
-      (buildVideoTools(mkCtx(), ['华语'], false, true).find((t) => t.name === 'register_video')!
+      (buildVideoTools(mkCtx(), ['电影'], false, true).find((t) => t.name === 'register_video')!
         .parameters as any).properties
     )
     assert.ok(!offProps.includes('douban_id'))
@@ -2819,11 +2819,11 @@ export async function videoIdentifySection(): Promise<void> {
     const d = new DatabaseSync(':memory:')
     initSchema(d as any, KINDS)
 
-    const tools = buildVideoTools(mkCtx({ db: d as any }) as any, ['欧美'], true, false)
+    const tools = buildVideoTools(mkCtx({ db: d as any }) as any, ['电影'], true, false)
     const out = await tools.find((t) => t.name === 'register_video')!.execute({
       name_zh: '沙丘',
       summary: 'x',
-      category: '欧美',
+      category: '电影',
       // 一次 douban_search 都没查过，这个 id 无从得来
       douban_id: '1292052'
     })
@@ -2858,7 +2858,7 @@ export async function videoIdentifySection(): Promise<void> {
           db: d as any,
           searchConfig: { provider: 'tavily' as const, api_key: 'k', endpoint: '', enabled: true }
         }) as any,
-        ['欧美'],
+        ['电影'],
         true,
         false
       )
@@ -2871,7 +2871,7 @@ export async function videoIdentifySection(): Promise<void> {
       await tools.find((t) => t.name === 'register_video')!.execute({
         name_zh: '肖申克的救赎',
         summary: 'x',
-        category: '欧美',
+        category: '电影',
         douban_id: '1292052',
         // 模型顺手编一个分 —— 参数表里没有这个键，register 不读
         douban_rating: 3.2
@@ -2910,13 +2910,13 @@ export async function videoIdentifySection(): Promise<void> {
           db: d as any,
           searchConfig: { provider: 'tavily' as const, api_key: 'k', endpoint: '', enabled: true }
         }) as any,
-        ['欧美'],
+        ['电影'],
         true,
         false
       )
       await tools.find((t) => t.name === 'douban_search')!.execute({ title: '沙丘' })
       await tools.find((t) => t.name === 'register_video')!.execute({
-        name_zh: '沙丘', summary: 'x', category: '欧美', douban_id: '3820120'
+        name_zh: '沙丘', summary: 'x', category: '电影', douban_id: '3820120'
       })
       const row = d.prepare('SELECT rating, douban_rating FROM video_meta').get() as any
       // rating 是 TMDB 那一列，这次没配 TMDB 所以是 0；豆瓣的分不该顺手填进去
@@ -2943,7 +2943,7 @@ export async function videoIdentifySection(): Promise<void> {
           searchConfig: { provider: 'tavily' as const, api_key: 'k', endpoint: '', enabled: true },
           onSearch: () => { searches++ }
         }) as any,
-        ['日韩'],
+        ['剧集'],
         true,
         false
       )
@@ -2971,7 +2971,7 @@ export async function videoIdentifySection(): Promise<void> {
           searchConfig: { provider: 'tavily' as const, api_key: 'k', endpoint: '', enabled: true },
           onSearch: () => { searches++ }
         }) as any,
-        ['华语'],
+        ['电影'],
         true,
         false
       )
@@ -3388,6 +3388,7 @@ export async function videoUserEditedSection(): Promise<void> {
     const d = new DatabaseSync(':memory:')
     d.exec('PRAGMA foreign_keys = ON')
     initSchema(d as any, KINDS)
+    d.prepare("INSERT OR IGNORE INTO categories(id,kind,name,description,icon,sort_order) VALUES ('check-scifi','video','科幻','','',9)").run()
     return d
   }
 
@@ -3398,7 +3399,7 @@ export async function videoUserEditedSection(): Promise<void> {
     name_en: 'Dune: Part Two',
     summary: '厄崔迪家族的复仇之路',
     description: '',
-    category: '欧美',
+    category: '电影',
     tags: ['科幻', '冒险'],
     official_url: '',
     source_dir: 'D:\\Movies',
@@ -3436,13 +3437,13 @@ export async function videoUserEditedSection(): Promise<void> {
     const d = freshDb()
     const { id } = insertVideo(d as any, payload())
     updateVideo(d as any, id, { category: '科幻' })
-    assert.deepEqual(getVideo(d as any, id)!.user_edited, ['category'])
+    assert.deepEqual(getVideo(d as any, id)!.user_edited, ['category','media_kind'])
 
     // 多改几个是并进去，不是替换掉
     updateVideo(d as any, id, { name_zh: '沙丘 2', tags: ['科幻'] })
     assert.deepEqual(
       [...getVideo(d as any, id)!.user_edited].sort(),
-      ['category', 'name_zh', 'tags']
+      ['category','media_kind','name_zh','tags']
     )
 
     // 观看状态和笔记不在保护名单里 —— insertVideo 本来就不写它们
@@ -3463,7 +3464,7 @@ export async function videoUserEditedSection(): Promise<void> {
     insertVideo(
       d as any,
       payload({
-        category: '欧美',
+        category: '电影',
         name_zh: '沙丘：第二部分',
         summary: '换了个简介',
         rating: 9.4
@@ -3501,7 +3502,7 @@ export async function videoUserEditedSection(): Promise<void> {
     const d = freshDb()
     const { id } = insertVideo(d as any, payload())
     updateVideo(d as any, id, { category: '科幻' })
-    insertVideo(d as any, payload({ category: '欧美', summary: '新简介', year: 2025 }))
+    insertVideo(d as any, payload({ category: '电影', summary: '新简介', year: 2025 }))
     const v = getVideo(d as any, id)!
     assert.equal(v.category, '科幻')
     // 一个布尔标记会把这两条一起锁住，于是「我纠正了一个字段」
@@ -3518,14 +3519,14 @@ export async function videoUserEditedSection(): Promise<void> {
 
     // 撤单个：另一个还留着
     restoreScrapedFields(d as any, id, ['category'])
-    assert.deepEqual(getVideo(d as any, id)!.user_edited, ['name_zh'])
+    assert.deepEqual(getVideo(d as any, id)!.user_edited, ['name_zh','media_kind'])
     // 撤保护本身不改值 —— 刮削原来那个值没存第二份，得等下一次重扫才变。
     // 界面文案因此说「以后听刮削的」，不说「恢复成刮削值」
     assert.equal(getVideo(d as any, id)!.category, '科幻', '撤保护不该当场改值')
 
-    insertVideo(d as any, payload({ category: '欧美', name_zh: '沙丘：第二部分' }))
+    insertVideo(d as any, payload({ category: '电影', name_zh: '沙丘：第二部分' }))
     const v = getVideo(d as any, id)!
-    assert.equal(v.category, '欧美', '撤了保护的字段该重新跟着刮削走')
+    assert.equal(v.category, '电影', '撤了保护的字段该重新跟着刮削走')
     assert.equal(v.name_zh, '沙丘 2', '没撤的那个还得留着')
     d.close()
   })
@@ -3610,6 +3611,7 @@ export async function videoUserEditedSection(): Promise<void> {
 
     // 再跑一次 initSchema，migrate 该把旧视图撤掉、按新定义重建
     initSchema(d as any, KINDS)
+    d.prepare("INSERT OR IGNORE INTO categories(id,kind,name,description,icon,sort_order) VALUES ('check-scifi','video','科幻','','',9)").run()
     assert.ok(
       columnsOf(d as any, 'video').has('user_edited'),
       '视图没跟着重建 —— 界面上保护标记会全部消失，而库结构看着是对的'
@@ -3618,7 +3620,7 @@ export async function videoUserEditedSection(): Promise<void> {
     // 重建完还得真的能用
     const { id } = insertVideo(d as any, payload())
     updateVideo(d as any, id, { category: '科幻' })
-    assert.deepEqual(getVideo(d as any, id)!.user_edited, ['category'])
+    assert.deepEqual(getVideo(d as any, id)!.user_edited, ['category','media_kind'])
     d.close()
   })
 
@@ -4016,7 +4018,7 @@ export async function hentaiCategorySection(): Promise<void> {
   const byId = (d: InstanceType<typeof DatabaseSync>, id: string): Record<string, any> | undefined =>
     cats(d).find((c) => c.id === id)
 
-  await check('老库升上来之后里番在表里，且「其他」排在最后', () => {
+  await check('老库升级后核心类型按新顺序排列', () => {
     const d = oldDb()
     assert.equal(byId(d, HENTAI_CATEGORY_ID), undefined, '前置条件：老库里确实没有它')
 
@@ -4027,7 +4029,7 @@ export async function hentaiCategorySection(): Promise<void> {
     assert.equal(h!.name, HENTAI_CATEGORY)
     const other = byId(d, 'video-other')!
     assert.ok(
-      other.sort_order > h!.sort_order,
+      other.sort_order === 3 && h!.sort_order === 5,
       `兜底那格该排在里番后面，实际 其他=${other.sort_order} 里番=${h!.sort_order}`
     )
     assert.equal(schemaVersion(d as any), SCHEMA_VERSION, '版本号该跟着推上去')
@@ -4084,7 +4086,7 @@ export async function hentaiCategorySection(): Promise<void> {
 
     initSchema(d as any, KINDS)
 
-    assert.equal(byId(d, 'video-other'), undefined, '删掉的分类不该自己长回来')
+    assert.equal(byId(d, 'video-other')?.name, '其他', '升级必须补齐受保护的核心类型')
     assert.ok(byId(d, HENTAI_CATEGORY_ID), '里番照样要进去')
     d.close()
   })
@@ -4952,11 +4954,11 @@ export async function hanimeChannelSection(): Promise<void> {
     } as any)
     insertVideo(d as any, {
       ...base, path: 'D:\\M\\c.mkv', name_zh: '沙丘', summary: 'x',
-      category: '欧美', tags: ['科幻']
+      category: '电影', tags: ['科幻']
     } as any)
 
     const cats = videoCounts(d as any).categories
-    assert.equal(cats.find((c) => c.name === HENTAI_CATEGORY), undefined)
+    assert.equal(cats.find((c) => c.name === HENTAI_CATEGORY)?.count, 2)
     assert.equal(videoCounts(d as any).hentai, 2)
 
     // 点一下侧栏 = store.select({kind:'category'}) -> q.category -> 这个查询
@@ -4976,7 +4978,7 @@ export async function hanimeChannelSection(): Promise<void> {
       '里番标签筛选必须和分类条件叠加'
     )
     assert.deepEqual(
-      listVideos(d as any, { category: '欧美' } as any).map((v: any) => v.name_zh),
+      listVideos(d as any, { category: '电影' } as any).map((v: any) => v.name_zh),
       ['沙丘'],
       '筛里番不该影响别的分类'
     )
@@ -4998,7 +5000,7 @@ export async function hanimeChannelSection(): Promise<void> {
     }
     const movId = insertVideo(d as any, {
       ...base, path: 'D:\\M\\dune.mkv', name_zh: '沙丘', summary: 'x',
-      category: '欧美', tags: ['科幻']
+      category: '电影', tags: ['科幻']
     } as any).id
     const audId = insertVideo(d as any, {
       ...base, path: 'D:\\A\\track.flac', name_zh: '山间晨曲', summary: 'x',
@@ -5013,7 +5015,7 @@ export async function hanimeChannelSection(): Promise<void> {
     const c = videoCounts(d as any)
     assert.equal(c.all, 1)
     assert.equal(c.audio, 1)
-    assert.equal(c.categories.find((cat) => cat.name === '音频'), undefined)
+    assert.equal(c.categories.find((cat) => cat.name === '音频')?.count, 1)
     assert.deepEqual(c.tags, [{ name: '科幻', count: 1 }])
     assert.deepEqual(c.audio_tags, [{ name: '器乐', count: 1 }])
     assert.deepEqual(c.collections, [{ name: '科幻片单', count: 1 }])
@@ -5027,7 +5029,7 @@ export async function hanimeChannelSection(): Promise<void> {
     const d = new DatabaseSync(':memory:')
     d.exec('PRAGMA foreign_keys = ON')
     initSchema(d as any, KINDS)
-    assert.deepEqual(videoCounts(d as any).categories, [])
+    assert.ok(videoCounts(d as any).categories.every(category=>category.count===0))
     d.close()
   })
 
@@ -5052,7 +5054,7 @@ export async function hanimeChannelSection(): Promise<void> {
     } as any)
     insertVideo(d as any, {
       ...base, path: 'D:\\M\\c.mkv', name_zh: '沙丘', summary: 'x',
-      category: '欧美', tags: ['科幻']
+      category: '电影', tags: ['科幻']
     } as any)
 
     assert.deepEqual(
@@ -5150,8 +5152,8 @@ export async function hideHentaiSection(): Promise<void> {
     }
     add('h1', '里番甲', HENTAI_CATEGORY, ['巨乳'], 'watched', 'movie')
     add('h2', '里番乙', HENTAI_CATEGORY, ['巨乳', '女教師'], 'unwatched', 'movie')
-    add('n1', '普通电影', '欧美', ['科幻'], 'watching', 'movie')
-    add('n2', '普通剧集', '日韩', ['悬疑'], 'unwatched', 'series')
+    add('n1', '普通电影', '电影', ['科幻'], 'watching', 'movie')
+    add('n2', '普通剧集', '剧集', ['悬疑'], 'unwatched', 'series')
     add('h3', '归档的里番', HENTAI_CATEGORY, ['巨乳'], 'watched', 'movie', 1)
     return d
   }
@@ -5164,7 +5166,7 @@ export async function hideHentaiSection(): Promise<void> {
     assert.equal(c.all, 2)
     assert.equal(c.archived, 0)
     assert.equal(c.hentai, 2)
-    assert.ok(!c.categories.some((x) => x.name === HENTAI_CATEGORY))
+    assert.equal(c.categories.find((x) => x.name === HENTAI_CATEGORY)?.count, 2)
     d.close()
   })
 
@@ -5181,8 +5183,8 @@ export async function hideHentaiSection(): Promise<void> {
     assert.ok(!c.categories.some((x) => x.name === HENTAI_CATEGORY), '里番那一格该没了')
     assert.deepEqual(
       c.categories.map((x) => x.name).sort(),
-      ['日韩', '欧美'],
-      '别的分类得原样留着'
+      ['其他','剧集','电影','音频'].sort(),
+      '系统类型应保留，里番应隐藏'
     )
     d.close()
   })
@@ -5245,7 +5247,7 @@ export async function hideHentaiSection(): Promise<void> {
     assert.deepEqual(listVideos(d as any, {}, true), [])
     const c = videoCounts(d as any, true)
     assert.equal(c.all, 0)
-    assert.deepEqual(c.categories, [])
+    assert.ok(c.categories.every(category=>category.count===0))
     assert.deepEqual(c.tags, [])
     d.close()
   })

@@ -13,7 +13,7 @@ const key = (value: string) => value.normalize('NFKC').replace(/\s+/g, ' ').trim
 /**
  * 作品名能不能提升为系列名（B7）。
  *
- * 之前只靠字符串比对：某集标题 == 作品名，或 numberedEpisode(作品名).title == 系列名。单集刮削写进
+ * 之前只靠字符串比对：某集标题 == 作品名，或 numberedEpisode(作品名).title == 系列名。单集补全资料写进
  * 去的 name_zh 是页面的中文标题（可能带全角空格、`＃1`），字符串对不上就永远不提升。
  * 现在**按来源编号**判：作品的 hanime_id 或它任一单集的来源编号命中系列目录里的任一条，就是同一部作品；
  * 字符串比对只留作没有编号时的兜底。用户手改过名字（user_edited 含 name_zh）仍然不动。

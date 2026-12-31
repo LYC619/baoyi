@@ -47,7 +47,7 @@ try {
     }
   }
   const load = createRendererLoader({ electron,
-    '../services/storage/database.ts': { getDb: () => db },
+    '../services/storage/database.ts': { getDb: () => db, vaultDir: () => root },
     '../services/storage/settings-store.ts': { getSettings: () => ({ hide_hentai: hidden }) },
     '../kinds/video/organize.ts': organize
   })

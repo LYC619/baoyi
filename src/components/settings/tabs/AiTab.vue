@@ -309,7 +309,7 @@ async function loadModels(): Promise<void> {
     {{ $systemMessage(testResult.message) }}
   </p>
 
-  <p class="sec-desc sec-desc--foot">{{ $t("需要") }}<b>{{ $t("支持工具调用") }}</b>{{ $t("的模型，兼容 OpenAI 接口格式的服务商均可使用。 deepseek-chat、qwen-plus、gpt-4o-mini 都够用。 「测试连接」会真的发一次工具调用来验证，而不只是看能不能连通 —— 模型列表里哪些支持工具调用，接口不会告诉你，挑完还是得测一次。 多套配置存在本地库里，Key 明文存放，和其他设置一样。") }}</p>
+  <p class="sec-desc sec-desc--foot">{{ $t("需要") }}<b>{{ $t("支持工具调用") }}</b>{{ $t("的模型，兼容 OpenAI 接口格式的服务商均可使用。 deepseek-chat、qwen-plus、gpt-4o-mini 都够用。 「测试连接」会真的发一次工具调用来验证，而不只是看能不能连通 —— 模型列表里哪些支持工具调用，接口不会告诉你，挑完还是得测一次。 多套配置存在本地资料库中，API 密钥已由系统密钥链加密保护；如将资料库迁移至新电脑，需在新设备重新填写密钥。") }}</p>
 </section>
 </template>
 
@@ -362,6 +362,6 @@ async function loadModels(): Promise<void> {
 
 .dirty {
   font-size: var(--fs-tag);
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
 }
 </style>

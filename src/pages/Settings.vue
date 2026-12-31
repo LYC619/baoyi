@@ -5,7 +5,29 @@ import { computed, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { activeModule, lastNonSettingsPath, moduleTarget, MODULE_TABS, type ModuleKey } from '@/composables/useModules'
 import { returnPath } from '@/utils/workspace-api'
-import { ArrowLeft, Bot, Database, Download, Eye, FolderTree, Globe, Info, Palette, ScrollText, Tags, Telescope } from 'lucide-vue-next'
+import {
+  ArrowLeft,
+  BookOpen,
+  Bot,
+  Briefcase,
+  Database,
+  Download,
+  EyeOff,
+  Folders,
+  FolderSync,
+  Globe,
+  HardDrive,
+  Info,
+  Layers,
+  Network,
+  Palette,
+  ScanSearch,
+  ScrollText,
+  Search,
+  Sparkles,
+  Tags,
+  User
+} from 'lucide-vue-next'
 import ProjectSettings from '@/components/project/ProjectSettings.vue'
 import PersonalSettings from '@/components/personal/PersonalSettings.vue'
 import ModulePreferences from '@/components/workspace/ModulePreferences.vue'
@@ -26,11 +48,9 @@ import LogsTab from '@/components/settings/tabs/LogsTab.vue'
 import SavesTab from '@/components/settings/tabs/SavesTab.vue'
 import DataTab from '@/components/settings/tabs/DataTab.vue'
 import AboutTab from '@/components/settings/tabs/AboutTab.vue'
-import { useSettingsStore } from '@/stores/settings'
 
 const route = useRoute()
 const router = useRouter()
-const settings = useSettingsStore()
 
 const MODULE_LABELS: Record<ModuleKey, string> = {
   get software() { return tr('软件') },
@@ -42,30 +62,28 @@ const MODULE_LABELS: Record<ModuleKey, string> = {
   get personal() { return tr('个人') }
 }
 
-const GLOBAL_TABS = ['appearance', 'ai', 'search', 'data', 'about']
+const GLOBAL_TABS = ['appearance', 'hentai', 'ai', 'search', 'data', 'about']
 
 const globalScope = computed(
-  () => route.query.scope === 'global' || (!route.query.scope && GLOBAL_TABS.includes(String(route.query.tab)))
+  () => route.query.scope === 'global' || GLOBAL_TABS.includes(String(route.query.tab))
 )
 
 const ALL_TABS = [
-  { id: 'personal', get label() { return tr("个人设置") }, icon: Tags, modules: ['personal'] },
-  { id: 'project', get label() { return tr("项目偏好") }, icon: FolderTree, modules: ['project'] },
-  { id: 'scan', get label() { return tr("扫描与识别") }, icon: Telescope, modules: ['software', 'game', 'video', 'image', 'document'] },
-  { id: 'organize', get label() { return tr("目录整理") }, icon: FolderTree, modules: ['software', 'video', 'image', 'document'] },
-  { id: 'categories', get label() { return tr("分类") }, icon: FolderTree, modules: ['software', 'game', 'video', 'image', 'document', 'project'] },
-  { id: 'groups', get label() { return tr("分组") }, icon: FolderTree, modules: ['document'] },
+  { id: 'personal', get label() { return tr("个人设置") }, icon: User, modules: ['personal'] },
+  { id: 'project', get label() { return tr("项目偏好") }, icon: Briefcase, modules: ['project'] },
+  { id: 'scan', get label() { return tr("扫描与识别") }, icon: ScanSearch, modules: ['software', 'game', 'video', 'image', 'document'] },
+  { id: 'organize', get label() { return tr("目录整理") }, icon: FolderSync, modules: ['software', 'game', 'video', 'image', 'document'] },
+  { id: 'categories', get label() { return tr("分类") }, icon: Layers, modules: ['software', 'game', 'video', 'image', 'document', 'project'] },
+  { id: 'groups', get label() { return tr("分组") }, icon: Folders, modules: ['document', 'video'] },
   { id: 'tags', get label() { return tr("标签") }, icon: Tags, modules: ['software', 'game', 'video', 'image', 'document', 'project'] },
-  { id: 'saves', get label() { return tr("存档与备份") }, icon: Database, modules: ['game'] },
-  { id: 'reader', get label() { return tr("阅读偏好") }, icon: Eye, modules: ['image', 'document'] },
-  { id: 'metadata', get label() { return tr("影视刮削") }, icon: Telescope, modules: ['video'] },
-  { id: 'network', get label() { return tr("网络与代理") }, icon: Globe, modules: ['video', 'image'] },
+  { id: 'saves', get label() { return tr("存档与备份") }, icon: HardDrive, modules: ['game'] },
+  { id: 'reader', get label() { return tr("阅读偏好") }, icon: BookOpen, modules: ['image', 'document'] },
+  { id: 'metadata', get label() { return tr("影视补全资料") }, icon: Sparkles, modules: ['video'] },
+  { id: 'network', get label() { return tr("网络与代理") }, icon: Network, modules: ['video', 'image'] },
   { id: 'downloads', get label() { return tr("下载与缓存") }, icon: Download, modules: ['video'] },
   { id: 'logs', get label() { return tr("识别日志") }, icon: ScrollText, modules: ['software', 'game', 'video'] },
-  { id: 'hentai', get label() { return settings.settings.hide_hentai ? tr("内容显示与隐私") : tr("里番区基础设置") }, icon: Eye, modules: ['video'] },
-  { id: 'hentai-groups', get label() { return tr("里番分组") }, icon: FolderTree, modules: ['video'] },
-  { id: 'hentai-tags', get label() { return tr("里番标签") }, icon: Tags, modules: ['video'] },
   { id: 'appearance', get label() { return tr("外观") }, icon: Palette, modules: [] },
+  { id: 'hentai', get label() { return tr("隐私内容显示") }, icon: EyeOff, modules: [] },
   { id: 'ai', get label() { return tr("AI 配置") }, icon: Bot, modules: [] },
   { id: 'search', get label() { return tr("联网搜索") }, icon: Globe, modules: [] },
   { id: 'data', get label() { return tr("数据管理") }, icon: Database, modules: [] },
@@ -74,23 +92,26 @@ const ALL_TABS = [
 
 const moduleTabs = computed(() =>
   ALL_TABS.filter(
-    (t) =>
-      !GLOBAL_TABS.includes(t.id) &&
-      (t.modules as readonly string[]).includes(activeModule.value) &&
-      (!settings.settings.hide_hentai || !['hentai-groups', 'hentai-tags'].includes(t.id))
+    (t) => !GLOBAL_TABS.includes(t.id) && (t.modules as readonly string[]).includes(activeModule.value)
   )
 )
 const globalTabs = computed(() => ALL_TABS.filter((t) => GLOBAL_TABS.includes(t.id)))
-const TABS = computed(() =>
-  globalScope.value ? [...globalTabs.value, ...moduleTabs.value] : [...moduleTabs.value, ...globalTabs.value]
-)
+const TABS = computed(() => (globalScope.value ? globalTabs.value : moduleTabs.value))
 
 type TabId = (typeof ALL_TABS)[number]['id']
 
 function tabFromRoute(value: unknown): TabId {
   const raw = String(Array.isArray(value) ? value[0] : (value ?? ''))
   const id = (
-    ({ online: 'network', proxy: 'network', taxonomy: 'categories', image: 'reader', document: 'scan' } as Record<string, string>)[raw] ||
+    ({
+      online: 'network',
+      proxy: 'network',
+      taxonomy: 'categories',
+      image: 'reader',
+      document: 'scan',
+      'hentai-groups': 'groups',
+      'hentai-tags': 'tags'
+    } as Record<string, string>)[raw] ||
     raw
   ) as TabId
   const availableTabs = TABS.value
@@ -128,6 +149,50 @@ function switchScope(module: ModuleKey | 'global'): void {
             scope: 'module',
             module
           }
+  })
+}
+
+const tabSearch = ref('')
+
+const searchMatches = computed(() => {
+  const q = tabSearch.value.trim().toLowerCase()
+  if (!q) return []
+  const matches: Array<{ id: TabId; label: string; scope: 'global' | ModuleKey; scopeLabel: string; icon: Component }> = []
+  for (const t of ALL_TABS) {
+    const isGlobal = GLOBAL_TABS.includes(t.id)
+    if (isGlobal) {
+      if (t.label.toLowerCase().includes(q) || t.id.includes(q)) {
+        matches.push({ id: t.id, label: t.label, scope: 'global', scopeLabel: tr('全局'), icon: t.icon })
+      }
+      continue
+    }
+    for (const mod of t.modules as readonly ModuleKey[]) {
+      const displayLabel = mod === 'video' && t.id === 'categories' ? tr('类型') : t.label
+      const scopeLabel = MODULE_LABELS[mod]
+      if (
+        displayLabel.toLowerCase().includes(q) ||
+        scopeLabel.toLowerCase().includes(q) ||
+        `${scopeLabel}${displayLabel}`.toLowerCase().includes(q) ||
+        t.id.includes(q)
+      ) {
+        matches.push({ id: t.id, label: displayLabel, scope: mod, scopeLabel, icon: t.icon })
+      }
+    }
+  }
+  return matches
+})
+
+function jumpToSearchMatch(match: { id: TabId; scope: 'global' | ModuleKey }): void {
+  tabSearch.value = ''
+  tab.value = match.id
+  void router.replace({
+    name: 'settings',
+    query: {
+      ...(route.query.from ? { from: route.query.from } : {}),
+      scope: match.scope === 'global' ? 'global' : 'module',
+      module: match.scope === 'global' ? activeModule.value : match.scope,
+      tab: match.id
+    }
   })
 }
 
@@ -179,7 +244,14 @@ const tabComponent = computed(() =>
       )[tab.value]
 )
 
-const tabProps = computed(() => (tab.value === 'categories' || tab.value === 'tags' ? { section: tab.value } : {}))
+const initialHentaiScope = computed(
+  () => route.query.tab === 'hentai-groups' || route.query.tab === 'hentai-tags'
+)
+const tabProps = computed(() =>
+  tab.value === 'categories' || tab.value === 'tags'
+    ? { section: tab.value, hentai: initialHentaiScope.value }
+    : {}
+)
 </script>
 
 <template>
@@ -208,20 +280,61 @@ const tabProps = computed(() => (tab.value === 'categories' || tab.value === 'ta
 
     <div class="layout">
       <nav class="nav no-select">
-        <div class="nav__group-title">{{ $t("{p0}设置", {p0: (MODULE_LABELS[activeModule])}) }}</div>
-        <template v-for="t in moduleTabs" :key="t.id">
-          <div v-if="t.id === 'hentai'" class="nav__divider"><span>{{ settings.settings.hide_hentai ? $t("内容显示") : $t("里番区") }}</span></div>
-          <button class="nav__item" :class="{ on: tab === t.id }" @click="go(t.id)">
-            <component :is="t.icon" :size="15" />
-            {{ t.label }}
+        <div class="nav__search">
+          <Search :size="13" class="nav__search-icon" aria-hidden="true" />
+          <input
+            v-model="tabSearch"
+            type="search"
+            class="nav__search-input"
+            :placeholder="$t('查找设置项…')"
+            :aria-label="$t('查找设置项')"
+          />
+        </div>
+        <template v-if="tabSearch.trim()">
+          <div class="nav__group-title">{{ $t("匹配设置") }}</div>
+          <button
+            v-for="m in searchMatches"
+            :key="m.scope + ':' + m.id"
+            type="button"
+            class="nav__item"
+            @click="jumpToSearchMatch(m)"
+          >
+            <component :is="m.icon" :size="15" aria-hidden="true" />
+            <span>{{ m.label }}</span>
+            <small class="nav__scope-tag">{{ m.scopeLabel }}</small>
+          </button>
+          <p v-if="!searchMatches.length" class="nav__empty">{{ $t("未找到对应设置项") }}</p>
+        </template>
+        <template v-else-if="globalScope">
+          <div class="nav__group-title">{{ $t("通用设置") }}</div>
+          <button
+            v-for="t in globalTabs"
+            :key="t.id"
+            type="button"
+            class="nav__item"
+            :class="{ on: tab === t.id }"
+            :aria-current="tab === t.id ? 'page' : undefined"
+            @click="go(t.id)"
+          >
+            <component :is="t.icon" :size="15" aria-hidden="true" />
+            <span>{{ t.label }}</span>
           </button>
         </template>
-
-        <div class="nav__group-title nav__group-title--spaced">{{ $t("通用设置") }}</div>
-        <button v-for="t in globalTabs" :key="t.id" class="nav__item" :class="{ on: tab === t.id }" @click="go(t.id)">
-          <component :is="t.icon" :size="15" />
-          {{ t.label }}
-        </button>
+        <template v-else>
+          <div class="nav__group-title">{{ $t("{p0}设置", {p0: (MODULE_LABELS[activeModule])}) }}</div>
+          <template v-for="t in moduleTabs" :key="t.id">
+            <button
+              type="button"
+              class="nav__item"
+              :class="{ on: tab === t.id }"
+              :aria-current="tab === t.id ? 'page' : undefined"
+              @click="go(t.id)"
+            >
+              <component :is="t.icon" :size="15" aria-hidden="true" />
+              <span>{{ activeModule === 'video' && t.id === 'categories' ? $t('类型') : t.label }}</span>
+            </button>
+          </template>
+        </template>
       </nav>
 
       <div class="body">
@@ -230,10 +343,10 @@ const tabProps = computed(() => (tab.value === 'categories' || tab.value === 'ta
         <template v-else-if="tab === 'project'"><ModulePreferences module="project" /><ProjectSettings /></template>
         <PersonalSettings v-else-if="tab === 'personal'" />
         <VideoTaxonomySettings
-          v-else-if="tab === 'hentai-groups' || tab === 'hentai-tags'"
-          :key="tab"
-          :section="tab === 'hentai-groups' ? 'groups' : 'tags'"
-          :hentai="true"
+          v-else-if="activeModule === 'video' && tab === 'groups'"
+          :key="`${tab}:${initialHentaiScope}`"
+          section="groups"
+          :hentai="initialHentaiScope"
         />
         <KeepAlive><component v-if="tabComponent" :is="tabComponent" :key="tab === 'tags' ? 'categories' : tab" v-bind="tabProps" /></KeepAlive>
       </div>
@@ -243,10 +356,16 @@ const tabProps = computed(() => (tab.value === 'categories' || tab.value === 'ta
 
 <style scoped>
 .scope-nav { display:flex; gap:4px; flex-wrap:wrap; margin-left:auto; }
+.nav__search { position: relative; display: flex; align-items: center; margin-bottom: 10px; }
+.nav__search-icon { position: absolute; left: 9px; color: var(--text-faint); pointer-events: none; }
+.nav__search-input { width: 100%; height: 28px; padding: 0 8px 0 26px; border-radius: var(--radius-btn); border: 1px solid var(--border); background: var(--bg-card); color: var(--text-main); font-size: var(--fs-meta); outline: none; }
+.nav__search-input:focus { border-color: var(--accent); }
+.nav__scope-tag { margin-left: auto; font-size: 10px; color: var(--text-faint); }
+.nav__empty { margin: 8px 6px; font-size: var(--fs-meta); color: var(--text-mute); }
 
 .scope-nav button { padding:7px 12px; border-radius:var(--radius-btn); color:var(--text-sub); }
 
-.scope-nav button:hover, .scope-nav .on { background:var(--active-surface); color:var(--accent); }
+.scope-nav button:hover, .scope-nav .on { background:var(--active-surface); color: var(--accent-ink); }
 
 .nav__group-title {
   padding: 2px 12px 6px;
@@ -278,7 +397,8 @@ const tabProps = computed(() => (tab.value === 'categories' || tab.value === 'ta
   gap: 14px;
   flex-wrap: wrap;
   padding: 14px 24px;
-  background: var(--bg-main);
+  background: color-mix(in srgb, var(--bg-main) 88%, transparent);
+  backdrop-filter: blur(12px);
   border-bottom: 1px solid var(--divider);
 }
 
@@ -320,15 +440,21 @@ const tabProps = computed(() => (tab.value === 'categories' || tab.value === 'ta
   display: flex;
   align-items: center;
   gap: 10px;
-  height: 34px;
-  padding: 0 12px;
+  min-height: 34px;
+  height: auto;
+  padding: 7px 12px;
   border-radius: var(--radius-btn);
   font-size: var(--fs-body);
+  line-height: 1.35;
   color: var(--text-sub);
   text-align: left;
   transition:
     background var(--t-fast) ease,
     color var(--t-fast) ease;
+}
+
+.nav__item svg {
+  flex: none;
 }
 
 .nav__item:hover {
@@ -338,7 +464,7 @@ const tabProps = computed(() => (tab.value === 'categories' || tab.value === 'ta
 
 .nav__item.on {
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .body {

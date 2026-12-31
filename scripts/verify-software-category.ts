@@ -7,6 +7,7 @@ import { initSchema } from '../electron/services/storage/schema.ts'
 import { KINDS } from '../electron/kinds/index.ts'
 import type { RegisterPayload } from '../src/types/index.ts'
 import * as api from '../electron/kinds/software/db.ts'
+import { createTag, upsertCategory } from '../electron/services/taxonomy/taxonomy-store.ts'
 import { getSettings, patchSettings } from '../electron/services/storage/settings-store.ts'
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'baoyi-category-'))
 const db = new DatabaseSync(':memory:')
@@ -83,6 +84,36 @@ try {
   api.updateSoftware(db, item.id, { summary: 'inside outer transaction' })
   db.exec('ROLLBACK')
   assert.deepEqual(api.getSoftware(db, item.id), beforeFailure, 'the shared transaction helper must preserve an enclosing transaction')
+
+  // 新建的 0 条目分类（例如「工作相关」）必须在主界面侧边栏 counts().categories 中出现
+  upsertCategory(db, { id: '', name: '工作相关', description: '日常办公软件', icon: 'folder', sort_order: 99 }, 'software')
+  const sidebarAfterCreate = api.counts(db, 60)
+  const workCat = sidebarAfterCreate.categories.find((c) => c.name === '工作相关')
+  assert.ok(workCat, 'newly created empty category must appear in sidebar counts')
+  assert.equal(workCat.count, 0)
+
+  // 二级标签（超 12 字符）不再被截断，且通过 updateSoftware 写入时自动入标签池
+  const tagsAfterCreate = createTag(db, '用途/C盘清理工具箱示例', 'software')
+  assert.ok(tagsAfterCreate.some((t) => t.name === '用途/C盘清理工具箱示例'), 'nested tag longer than 12 chars must not be truncated')
+  api.updateSoftware(db, item.id, { tags: ['用途 / C盘清理', '便携'] })
+  assert.deepEqual(api.getSoftware(db, item.id)!.tags, ['用途/C盘清理', '便携'])
+  assert.ok(
+    db.prepare("SELECT 1 FROM tags WHERE kind = 'software' AND name = ?").get('用途/C盘清理'),
+    'tags written via updateSoftware must be registered in tags table'
+  )
+
+  // 外部活跃时间批量更新只增不减
+  const t1 = Date.now() - 10_000
+  const t2 = Date.now() - 5_000
+  assert.equal(api.updateSoftwareExternalActivity(db, [{ id: item.id, external_active_at: t2 }]), 1)
+  assert.equal(api.getSoftware(db, item.id)!.external_active_at, t2)
+  assert.equal(api.updateSoftwareExternalActivity(db, [{ id: item.id, external_active_at: t1 }]), 0)
+  assert.equal(api.getSoftware(db, item.id)!.external_active_at, t2)
+
+  // 分组模式设置兼容
+  patchSettings(db, { software_group_by: 'tag', group_by_category: false })
+  assert.equal(getSettings(db).software_group_by, 'tag')
+
   console.log('PASS software category: user choices, Other, first recognition, existing AI and legacy categories, other fields and migration')
 } finally {
   db.close()

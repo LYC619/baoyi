@@ -95,7 +95,7 @@ const coverHue = computed(() => {
   color: var(--text-main);
 }
 
-:global(:root[data-theme='light']) .document-cover {
+:global(:root[data-theme='light'] .document-cover) {
   --cover-tint: hsl(var(--book-hue, 210) 32% 92%);
   --cover-tint-deep: hsl(var(--book-hue, 210) 28% 85%);
   --cover-ink: hsl(var(--book-hue, 210) 34% 20%);
@@ -103,8 +103,18 @@ const coverHue = computed(() => {
   --cover-rule: hsl(var(--book-hue, 210) 26% 35% / 0.22);
   box-shadow:
     0 5px 14px rgb(15 23 42 / 0.1),
-    2px 1px 0 #f8fafc,
-    3px 2px 0 #cbd5e1;
+    2px 1px 0 var(--bg-card),
+    3px 2px 0 var(--divider-strong);
+}
+
+:global(:root[data-skin='ink'][data-theme='light'] .document-cover) {
+  --cover-tint: hsl(var(--book-hue, 190) 20% 91%);
+  --cover-tint-deep: hsl(var(--book-hue, 190) 18% 85%);
+  --cover-ink: #22201c;
+  --cover-sub-ink: #5a554c;
+  --cover-rule: rgba(44, 91, 99, 0.26);
+  outline: 1px solid var(--cover-rule);
+  outline-offset: -4px;
 }
 
 /* 左侧仿真精装书脊压槽与折痕微光 */
@@ -190,7 +200,7 @@ const coverHue = computed(() => {
 }
 
 .cover--archive .cover-type {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .cover-book-title {

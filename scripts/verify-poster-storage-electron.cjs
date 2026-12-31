@@ -35,7 +35,7 @@ require('esbuild').buildSync({
     "export { KINDS } from './electron/kinds/index.ts'",
     "export { setVideoPoster, getVideoItem } from './electron/kinds/video/service.ts'"
   ].join('\n'), resolveDir: repository, loader: 'ts' }, outfile: moduleFile,
-  bundle: true, platform: 'node', format: 'cjs', external: ['electron', 'better-sqlite3']
+  bundle: true, platform: 'node', format: 'cjs', external: ['electron', 'better-sqlite3', '@napi-rs/canvas']
 })
 let api
 app.whenReady().then(() => {

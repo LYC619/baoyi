@@ -17,7 +17,7 @@
 import path from 'node:path'
 import { createHash } from 'node:crypto'
 import { POSTER_EXTS } from '../../kinds/video/posters.ts'
-import { HENTAI_CATEGORY } from '../../kinds/video/taxonomy.ts'
+import { getPrivacyPolicy, isAdultVideoSourcesHidden, isModuleHidden, resourcePrivacySql } from '../privacy/policy.ts'
 import type { SqlDb } from '../storage/schema.ts'
 
 export interface PosterProtocolContext {
@@ -34,19 +34,36 @@ const ARTWORK_SEGMENT = /[\\/]\.baoyi[\\/]artwork[\\/][^\\/]+$/i
 export function posterReferenced(db:SqlDb,file:string,hideHentai:boolean):boolean {
   const select=(table:'video_meta'|'episode')=>`SELECT resource_id FROM ${table}
     WHERE poster_path COLLATE NOCASE IN (@file,@slash) OR thumbnail_path COLLATE NOCASE IN (@file,@slash)`
+  const basePolicy = getPrivacyPolicy(db)
+  const policy = { ...basePolicy, enabled: hideHentai }
+  const priv = resourcePrivacySql(policy, 'r')
+  const namedParams: Record<string, unknown> = { file, slash: file.replaceAll('\\', '/') }
+  let idx = 0
+  const privSql = priv.sql.replace(/\?/g, () => {
+    const key = `p${idx++}`
+    namedParams[key] = priv.params[idx - 1]
+    return `@${key}`
+  })
   const query=`SELECT 1 FROM resource r WHERE r.id IN (${select('video_meta')} UNION ALL ${select('episode')})
-    AND r.kind='video' ${hideHentai?'AND r.category != @hidden':''} LIMIT 1`
-  return !!db.prepare(query).get({file,slash:file.replaceAll('\\','/'),...(hideHentai?{hidden:HENTAI_CATEGORY}:{})})
+    AND r.kind='video' AND (${privSql}) LIMIT 1`
+  return !!db.prepare(query).get(namedParams)
 }
 
 /** Match the current catalogue entry to the file fetched for its remote cover URL. */
 export function discoveryPoster(db: SqlDb, source: string, entry: string, hidden: boolean): string {
+  const policy = { ...getPrivacyPolicy(db), enabled: hidden }
+  if (isModuleHidden(policy, 'video')) return ''
+  const lowerSource = source.trim().toLowerCase()
+  if (isAdultVideoSourcesHidden(policy) && (lowerSource === 'hanime' || lowerSource === 'javdb' || lowerSource.startsWith('javdb'))) {
+    return ''
+  }
+  const priv = resourcePrivacySql(policy, 'r')
   const row = db.prepare(`SELECT json_extract(item.value, '$.coverUrl') AS cover
     FROM video_discovery_sources s, json_each(s.payload, '$.entries') item
     WHERE s.id = ? AND json_extract(item.value, '$.id') = ? AND NOT EXISTS (
       SELECT 1 FROM video_sources vs JOIN resource r ON r.id = vs.resource_id
-      WHERE ? = 1 AND vs.provider = 'catalogue:' || s.id AND vs.external_id = ? AND r.category = ?
-    ) LIMIT 1`).get(source, entry, Number(hidden), entry, HENTAI_CATEGORY) as { cover: string } | undefined
+      WHERE ? = 1 AND vs.provider = 'catalogue:' || s.id AND vs.external_id = ? AND NOT (${priv.sql})
+    ) LIMIT 1`).get(source, entry, Number(hidden), entry, ...priv.params) as { cover: string } | undefined
   if (!row?.cover) return ''
   const hash = createHash('sha256').update(row.cover).digest('hex')
   const cached = db.prepare('SELECT path FROM video_discovery_artwork WHERE url_hash = ?').get(hash) as { path: string } | undefined
@@ -65,7 +82,7 @@ export function resolvePosterRequest(rawUrl: string, ctx: PosterProtocolContext)
   const encoded = url.searchParams.get('p')
   if (!encoded) return ''
   // URLSearchParams already decoded the path, including literal percent signs.
-  if (!path.isAbsolute(encoded) || encoded.includes('\0')) return ''
+  if (!path.isAbsolute(encoded) || encoded.includes('\0') || encoded.startsWith('\\\\') || /^\\\\[?.]\\/.test(encoded)) return ''
   const file = path.resolve(encoded)
   if (!POSTER_EXTS.includes(path.extname(file).toLowerCase())) return ''
   if (ctx.hideHentai) return ctx.isReferenced(file) ? file : ''

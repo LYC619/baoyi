@@ -10,14 +10,20 @@ import TagBadge from '@/components/ui/TagBadge.vue'
 import VideoTaxonomySettings from '@/components/settings/VideoTaxonomySettings.vue'
 import { useProjectStore } from '@/stores/project'
 import { useToast } from '@/composables/useToast'
-import { ICON_NAMES } from '@/stores/categories'
+import { useCategoriesStore } from '@/stores/categories'
+import CategoryIconPicker from '../CategoryIconPicker.vue'
 import { useSoftwareStore } from '@/stores/software'
 import { useGameStore } from '@/stores/game'
+import { useSettingsStore } from '@/stores/settings'
+const settings = useSettingsStore()
+const coreTypes = ['电影','剧集','其他','音频','里番']
 import { useVideoStore } from '@/stores/video'
+import { setVideoTypes } from '@/composables/useVideoTypes'
 import { errorMessage, plain } from '@/utils'
 import type { Category, Tag } from '@/types'
 
 const store = useSoftwareStore()
+const softwareCategories = useCategoriesStore()
 
 // 「隐藏里番」的开关要在设置页里当场让影视那边重查，所以这儿得拿到它的 store
 const video = useVideoStore()
@@ -31,8 +37,6 @@ const { success, error, toast } = useToast()
 /* --------------------------- 分类与标签 --------------------------- */
 
 const tags = ref<Tag[]>([])
-
-const taxonomyLoaded = ref(0)
 
 const taxonomyCategories = ref<Category[]>([])
 
@@ -65,8 +69,8 @@ async function loadTaxonomy(): Promise<void> {
     if (result === STALE) return
     if (result) {
       const [categories, loadedTags] = result
-      taxonomyCategories.value = module === 'video' ? categories.filter(category => category.name !== '里番') : categories; tags.value = loadedTags
-      taxonomyLoaded.value++
+      taxonomyCategories.value = module === 'video' ? categories.filter(category => category.name !== '里番' || !settings.settings.hide_hentai) : categories; tags.value = loadedTags
+      if (module === 'video') await setVideoTypes(categories)
     }
   } catch (cause) { error(errorMessage(cause)) }
   taxonomyLoading.value = false
@@ -78,7 +82,7 @@ async function refreshTaxonomy(module = activeModule.value): Promise<void> {
   if (module === 'project') await project.refresh()
   else if (module === 'game') await game.reload()
   else if (module === 'video') await video.reload()
-  else if (module === 'software') await store.reload()
+  else if (module === 'software') await Promise.all([store.reload(), softwareCategories.load('software')])
 }
 
 async function mutateTaxonomy(action: (module: ModuleKey) => Promise<unknown>): Promise<boolean> {
@@ -116,7 +120,7 @@ async function saveCategory(c: Category, patch: Partial<Category>): Promise<bool
   return mutateTaxonomy(module => window.baoyi.categories.upsert(plain({ ...c, ...patch }), module))
 }
 
-async function onCategoryField(c: Category, field: 'name' | 'description' | 'icon', e: Event): Promise<void> {
+async function onCategoryField(c: Category, field: 'name' | 'description', e: Event): Promise<void> {
   const input = e.target as HTMLInputElement
   const value = input.value.trim()
   if (value === c[field] || (field === 'name' && !value)) { input.value = c[field]; return }
@@ -194,7 +198,7 @@ async function doMerge(): Promise<void> {
 
 onMounted(loadTaxonomy)
 watch(activeModule, () => { newCategory.value=''; newTag.value=''; mergePick.value=[]; mergeInto.value=null; void loadTaxonomy() })
-const props = defineProps<{ section: 'categories' | 'tags' }>()
+const props = defineProps<{ section: 'categories' | 'tags'; hentai?: boolean }>()
 const tab = computed(() => props.section)
 </script>
 
@@ -203,10 +207,10 @@ const tab = computed(() => props.section)
 <p v-if="taxonomyLoading" class="hint" role="status">{{ $t("正在读取当前模块…") }}</p>
 <section v-if="tab === 'categories'" class="panel">
   <div class="sec-head">
-    <h2>{{ $t("分类") }}</h2>
+    <h2>{{ activeModule === 'video' ? $t('类型') : $t('分类') }}</h2>
     <span class="hint">{{ $t("{p0} 个", {p0: (taxonomyCategories.length)}) }}</span>
   </div>
-  <p class="sec-desc">{{ $t("分类按") }}<b>{{ $t("用途") }}</b>{{ $t("分 —— 回答的是「我现在要干这件事，该开哪个」， 而不是「它属于哪一行」。这份列表和每条的说明会原样注入识别 prompt， 所以描述写得越准，AI 归类越稳。") }}</p>
+  <p v-if="activeModule === 'video'" class="sec-desc">{{ $t('管理影视库可用的类型。填写类型说明有助于自动识别更准确。系统类型不能改名或移除，自建类型可自由管理。') }}</p><p v-else class="sec-desc">{{ $t("分类按") }}<b>{{ $t("用途") }}</b>{{ $t("分 —— 回答的是「我现在要干这件事，该开哪个」， 而不是「它属于哪一行」。这份列表和每条的说明会原样注入识别 prompt， 所以描述写得越准，AI 归类越稳。") }}</p>
 
   <ul class="cats">
     <li v-for="(c, i) in taxonomyCategories" :key="c.id">
@@ -226,13 +230,14 @@ const tab = computed(() => props.section)
         <input
           class="input"
           :value="c.name"
+          :disabled="activeModule === 'video' && coreTypes.includes(c.name)"
           :placeholder="$t('分类名')"
           spellcheck="false"
           @blur="onCategoryField(c, 'name', $event)"
           @keydown.enter="($event.target as HTMLInputElement).blur()"
         />
         <span class="cats__n">{{ categoryCount.get(c.name) ?? 0 }}</span>
-        <button class="btn btn--subtle" :title="$t('删除')" @click="dropCategory(c)">
+        <button class="btn btn--subtle" :title="$t('删除')" :disabled="activeModule === 'video' && coreTypes.includes(c.name)" @click="dropCategory(c)">
           <Trash2 :size="14" />
         </button>
       </div>
@@ -240,19 +245,27 @@ const tab = computed(() => props.section)
         <input
           class="input"
           :value="c.description"
-          :placeholder="$t('一句话说明这个分类装什么（会喂给 AI）')"
+          :placeholder="$t('一句话说明这个类型包含哪些作品')"
           spellcheck="false"
           @blur="onCategoryField(c, 'description', $event)"
           @keydown.enter="($event.target as HTMLInputElement).blur()"
         />
-        <input
-          class="input input--icon mono"
-          :value="c.icon"
-          :placeholder="$t('图标名')"
-          spellcheck="false"
-          @blur="onCategoryField(c, 'icon', $event)"
-          @keydown.enter="($event.target as HTMLInputElement).blur()"
-        />
+        <CategoryIconPicker :icon="c.icon" :name="c.name" @pick="saveCategory(c,{icon:$event})"/>
+      </div>
+      <div v-if="activeModule === 'video'" class="cats__line cats__line--opt">
+        <label
+          v-if="c.name !== '音频'"
+          class="cats__toggle"
+          :title="$t('关闭后，该类型的作品只在点击此类型时显示，不会出现在「全部影视」中')"
+        >
+          <input
+            type="checkbox"
+            :checked="c.show_in_all !== false"
+            @change="saveCategory(c, { show_in_all: ($event.target as HTMLInputElement).checked })"
+          />
+          <span>{{ $t('在全部影视中显示') }}</span>
+        </label>
+        <span v-else class="cats__toggle-note">{{ $t('音频使用独立视图，不混入全部影视') }}</span>
       </div>
     </li>
   </ul>
@@ -268,17 +281,15 @@ const tab = computed(() => props.section)
     <button class="btn btn--ghost" :disabled="!newCategory.trim()" @click="addCategory">
       <Plus :size="14" />{{ $t("添加") }}</button>
   </div>
-  <p class="hint hint--block">{{ $t("图标填 Lucide 名称。内置了 {p0}，填别的会退回通用图标。", {p0: (ICON_NAMES.join('、'))}) }}</p>
 </section>
 
-<VideoTaxonomySettings v-if="tab === 'tags' && activeModule === 'video'" :key="taxonomyLoaded" section="tags" :hentai="false" @updated="loadTaxonomy" />
-<section v-if="tab === 'tags'" class="panel">
+<VideoTaxonomySettings v-if="tab === 'tags' && activeModule === 'video'" :key="String(Boolean(props.hentai))" section="tags" :hentai="Boolean(props.hentai)" @updated="loadTaxonomy" />
+<section v-if="tab === 'tags' && activeModule !== 'video'" class="panel">
   <div class="sec-head">
-    <h2>{{ activeModule === 'video' ? $t('识别标签池（影视通用）') : $t('标签') }}</h2>
+    <h2>{{ $t('标签') }}</h2>
     <span class="hint">{{ $t("{p0} 个", {p0: (tags.length)}) }}</span>
   </div>
-  <p v-if="activeModule === 'video'" class="sec-desc">{{ $t("在此预设识别时优先使用的标签。沿用原有共享标签池：改名、合并或删除会更新全部影视作品中的同名通用标签，包含里番。只修改某个区域时，使用上方影视标签或左侧里番标签。") }}</p>
-  <p v-else class="sec-desc">{{ $t("标签描述") }}<b>{{ $t("特征") }}</b>{{ $t("（便携、开源、CLI），用途交给分类，两边说同一件事就是浪费。 只有「自建」和「已确认」的会作为标签池注入 prompt —— AI 自己造的词不进池， 否则它造一个新词下一轮就当既成事实继续用，标签只会越长越碎。") }}</p>
+  <p class="sec-desc">{{ $t("标签描述") }}<b>{{ $t("特征") }}</b>{{ $t("（便携、开源、CLI），用途交给分类，两边说同一件事就是浪费。 只有「自建」和「已确认」的会作为标签池注入 prompt —— AI 自己造的词不进池， 否则它造一个新词下一轮就当既成事实继续用，标签只会越长越碎。") }}</p>
 
   <div class="row">
     <div class="segmented">
@@ -343,11 +354,6 @@ const tab = computed(() => props.section)
 <style scoped>
 .taxonomy-fields{border:0;padding:0;margin:0;min-width:0}
 
-.input--icon {
-  width: 150px;
-  flex: none;
-}
-
 .input--pick {
   width: 180px;
   flex: none;
@@ -384,6 +390,37 @@ const tab = computed(() => props.section)
   padding-left: 28px;
 }
 
+.cats__line--opt {
+  padding-left: 28px;
+  margin-top: 2px;
+}
+
+.cats__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-tag);
+  color: var(--text-sub);
+  cursor: pointer;
+  user-select: none;
+}
+
+.cats__toggle input {
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.cats__toggle:hover {
+  color: var(--text-main);
+}
+
+.cats__toggle-note {
+  font-size: var(--fs-tag);
+  color: var(--text-faint);
+}
+
 .cats__move {
   display: flex;
   flex-direction: column;
@@ -400,7 +437,7 @@ const tab = computed(() => props.section)
 }
 
 .cats__move button:hover:not(:disabled) {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 
 .cats__move button:disabled {
@@ -436,6 +473,6 @@ const tab = computed(() => props.section)
   flex: none;
   width: 15px;
   height: 15px;
-  accent-color: var(--accent);
+  accent-color: var(--accent-ink);
 }
 </style>

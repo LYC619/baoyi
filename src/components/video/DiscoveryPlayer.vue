@@ -1,12 +1,34 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import Hls from 'hls.js'
 import { Download, ExternalLink, X } from 'lucide-vue-next'
 import type { DiscoveryCard } from '@/types/video-discovery'
-defineProps<{ card: DiscoveryCard; busy: boolean; error?: string }>()
+const props = defineProps<{ card: DiscoveryCard; busy: boolean; error?: string }>()
 const emit = defineEmits<{ close: []; download: []; page: [] }>()
 const panel = ref<HTMLElement | null>(null), video = ref<HTMLVideoElement | null>(null), playbackError = ref('')
 let previousFocus: HTMLElement | null = null
-function stop() { if (video.value) { video.value.pause(); video.value.removeAttribute('src'); video.value.load() } }
+let hls: Hls | null = null
+function stop() {
+  if (hls) { hls.destroy(); hls = null }
+  if (video.value) { video.value.pause(); video.value.removeAttribute('src'); video.value.load() }
+}
+function attach() {
+  stop()
+  playbackError.value = ''
+  const el = video.value, url = props.card.entry.mediaUrl
+  if (!el || !url) return
+  if (/\.m3u8(?:\?|$)/i.test(url) && Hls.isSupported()) {
+    hls = new Hls({ enableWorker: true })
+    hls.on(Hls.Events.MANIFEST_PARSED, () => { void el.play().catch(() => {}) })
+    hls.on(Hls.Events.ERROR, (_e, data) => { if (data.fatal) playbackError.value = '在线分片流暂时无法播放，可尝试下载保存或打开来源页面。' })
+    hls.loadSource(url)
+    hls.attachMedia(el)
+    return
+  }
+  el.src = url
+  void el.play().catch(() => {})
+}
+watch(() => [props.card.entry.mediaUrl, props.busy], () => { if (!props.busy) void nextTick(attach) })
 function close() { stop(); emit('close') }
 function download() { stop(); emit('download') }
 function keydown(event: KeyboardEvent) {
@@ -18,7 +40,7 @@ function keydown(event: KeyboardEvent) {
   if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last?.focus() }
   else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus() }
 }
-onMounted(async () => { previousFocus = document.activeElement as HTMLElement | null; document.addEventListener('keydown', keydown); await nextTick(); panel.value?.querySelector('button')?.focus() })
+onMounted(async () => { previousFocus = document.activeElement as HTMLElement | null; document.addEventListener('keydown', keydown); await nextTick(); if (!props.busy) attach(); panel.value?.querySelector('button')?.focus() })
 onBeforeUnmount(() => { stop(); document.removeEventListener('keydown', keydown); if (previousFocus?.isConnected) previousFocus.focus() })
 </script>
 <template>
@@ -27,7 +49,7 @@ onBeforeUnmount(() => { stop(); document.removeEventListener('keydown', keydown)
       <section ref="panel" class="discovery-player" role="dialog" aria-modal="true" aria-labelledby="discovery-player-title">
         <header><div><p>{{ $t("正在观看") }}</p><h2 id="discovery-player-title">{{ card.entry.title }}</h2></div><button class="btn btn--primary" :disabled="busy || !card.entry.downloads.length" @click="download"><Download :size="16" />{{ $t("下载保存") }}</button><button class="btn btn--ghost" :aria-label="$t('关闭播放器')" @click="close"><X :size="20" /></button></header>
         <p v-if="busy" class="player-message" role="status">{{ $t("正在读取播放资料…") }}</p>
-        <video v-else-if="card.entry.mediaUrl" ref="video" :src="card.entry.mediaUrl" controls autoplay playsinline tabindex="0" @error="playbackError = $t('视频暂时无法播放，可能是来源限制或当前格式不受支持。可尝试下载保存或打开来源页面。')" />
+        <video v-else-if="card.entry.mediaUrl" ref="video" controls autoplay playsinline tabindex="0" @error="playbackError = $t('视频暂时无法播放，可能是来源限制或当前格式不受支持。可尝试下载保存或打开来源页面。')" />
         <div v-else class="player-empty"><p>{{ $t("此作品未提供可内置播放的媒体文件。") }}</p><p>{{ $t("可以打开来源页面继续观看。") }}</p></div>
         <footer><p v-if="error || playbackError" class="player-error" role="alert">{{ playbackError || error }}</p><button class="btn btn--ghost" :disabled="!card.entry.pageUrl && !card.entry.playUrl" @click="stop(); emit('page')"><ExternalLink :size="14" />{{ $t("打开来源页面") }}</button></footer>
       </section>

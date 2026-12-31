@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { ref } from 'vue'
 import {
   Bot,
+  Film, Tv, Music, Flame, BookOpen, Gamepad2, FolderKanban,
   Box,
   Bug,
   Clapperboard,
@@ -20,14 +21,12 @@ import {
   Zap
 } from 'lucide-vue-next'
 import type { Component } from 'vue'
+import { latestOnly, STALE } from '@/composables/latestOnly'
 import { plain } from '@/utils'
 import type { Category } from '@/types'
 
-/**
- * 分类图标名 → 组件。用户在设置里填的是 Lucide 名字，能对上的才画出来。
- * 退休分类的图标名留着 —— 用户自建的分类可能还在用它们。
- */
 const ICONS: Record<string, Component> = {
+  film:Film,tv:Tv,music:Music,flame:Flame,'book-open':BookOpen,'gamepad-2':Gamepad2,'folder-kanban':FolderKanban,
   bug: Bug,
   bot: Bot,
   search: Search,
@@ -47,14 +46,16 @@ const ICONS: Record<string, Component> = {
   zap: Zap
 }
 
-/** 设置页那句「内置了哪些图标名」的提示直接读它，免得两边说不一样 */
+export const categoryIcon = (key?: string) => ICONS[key || 'box'] ?? Box
 export const ICON_NAMES = Object.keys(ICONS)
 
 export const useCategoriesStore = defineStore('categories', () => {
   const list = ref<Category[]>([])
+  const fetchCategories = latestOnly((kind?: string) => window.baoyi.categories.list(kind))
 
   async function load(kind?: string): Promise<void> {
-    list.value = await window.baoyi.categories.list(kind)
+    const result = await fetchCategories(kind)
+    if (result !== STALE) list.value = result
   }
 
   async function upsert(category: Category, kind?: string): Promise<void> {
@@ -72,7 +73,7 @@ export const useCategoriesStore = defineStore('categories', () => {
 
   /** 按分类名直接取图标组件。侧边栏和主页的分组标题都走它 */
   function iconComponent(name: string): Component {
-    return ICONS[iconOf(name)] ?? Box
+    return categoryIcon(iconOf(name))
   }
 
   return { list, load, upsert, remove, iconOf, iconComponent }

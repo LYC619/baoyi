@@ -25,16 +25,41 @@ export function imagePageSource(db: SqlDb, id: string, includeMissing = false) {
   if (!row) throw new Error('页面不可用')
   return row
 }
-/** Identity-based protocol: the renderer never supplies filesystem paths. */
-export async function readImagePage(db: SqlDb, id: string, includeMissing = false): Promise<{ data: Buffer; mime: string }> {
+/** Shared authorization + realpath boundary verification for image pages. */
+export async function resolveImagePageFile(
+  db: SqlDb,
+  id: string,
+  includeMissing = false
+): Promise<{ file: string; entry: string; size: number; mtimeMs: number; ctimeMs: number }> {
   const row = imagePageSource(db, id, includeMissing)
-  const file = await fs.realpath(row.file), root = await fs.realpath(row.path)
+  let file: string
+  let root: string
+  try {
+    file = await fs.realpath(row.file)
+    root = await fs.realpath(row.path)
+  } catch (cause) {
+    const code = (cause as NodeJS.ErrnoException).code
+    if (code === 'ENOENT' || code === 'ENOTDIR') throw new Error('图片文件不存在或已移动，请重新定位或扫描')
+    if (code === 'EACCES' || code === 'EPERM') throw new Error('无权读取该图片文件，请检查目录权限')
+    throw cause
+  }
   const relative = path.relative(root, file)
   if (relative.startsWith('..' + path.sep) || relative === '..' || path.isAbsolute(relative)) throw new Error('图片已移到导入目录外，请重新定位')
   const ext = path.extname(row.entry || file).toLowerCase()
   if (!IMAGE_EXTENSIONS.has(ext)) throw new Error('不支持的图片格式')
-  if (!row.entry && (await fs.stat(file)).size > MAX_IMAGE_BYTES) throw new Error('图片超过 64 MB')
-  const data = row.entry ? await readArchiveEntry(file, row.entry) : await fs.readFile(file)
+  const stat = await fs.stat(file)
+  if (!stat.isFile()) throw new Error('目标不是可读图片文件')
+  if (!row.entry && stat.size > MAX_IMAGE_BYTES) throw new Error('图片超过 64 MB')
+  return { file, entry: row.entry, size: stat.size, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs }
+}
+/** Lightweight stat-only authorization for disk thumbnail cache lookup (zero full-file reads or ZIP extraction). */
+export async function imagePageStat(db: SqlDb, id: string): Promise<{ file: string; entry: string; size: number; mtimeMs: number; ctimeMs: number }> {
+  return resolveImagePageFile(db, id, false)
+}
+/** Identity-based protocol: the renderer never supplies filesystem paths. */
+export async function readImagePage(db: SqlDb, id: string, includeMissing = false): Promise<{ data: Buffer; mime: string }> {
+  const resolved = await resolveImagePageFile(db, id, includeMissing)
+  const data = resolved.entry ? await readArchiveEntry(resolved.file, resolved.entry) : await fs.readFile(resolved.file)
   const mime = imageMime(data)
   // Some providers save WebP payloads under JPG names; serve the verified raster MIME.
   return { data, mime }

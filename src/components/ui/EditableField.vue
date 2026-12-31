@@ -11,6 +11,7 @@ const props = withDefaults(
     placeholder?: string
     multiline?: boolean
     mono?: boolean
+    maxlength?: number
   }>(),
   { label: '', placeholder: '', multiline: false, mono: false }
 )
@@ -74,6 +75,7 @@ function onSingleLineEnter(event: KeyboardEvent): void {
 }
 
 onBeforeUnmount(commit)
+defineExpose({ commit })
 </script>
 
 <template>
@@ -85,6 +87,7 @@ onBeforeUnmount(commit)
       class="textarea"
       :class="{ mono }"
       :placeholder="placeholder"
+      :maxlength="maxlength"
       spellcheck="false"
       @input="input"
       @blur="commit"
@@ -97,6 +100,7 @@ onBeforeUnmount(commit)
       class="input"
       :class="{ mono }"
       :placeholder="placeholder"
+      :maxlength="maxlength"
       spellcheck="false"
       @input="input"
       @blur="commit"

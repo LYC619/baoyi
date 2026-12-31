@@ -107,7 +107,7 @@ export function createOnlineSource(catalogue: DiscoveryCatalogue, fetchPage: typ
       return { name: parsed.name, url: page.url, entries: parsed.entries, nextPageUrl: parsed.nextPageUrl }
     }
     const parsed = parseVideoObjectPage(page)
-    if (!parsed.entries.length) throw new Error('此网页未提供可接入的 VideoObject 资料。可选择“打开网页”浏览来源。')
+    if (!parsed.entries.length) throw new Error('未能从此网页读取视频资料。可选择“打开网页”查看原文。')
     return { ...parsed, url: page.url }
   }
   function save(page: LoadedList, id: string, adapter: AdapterId, previous?: DiscoverySource, append = false): DiscoverySourceSummary {

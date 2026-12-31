@@ -29,7 +29,7 @@ let hydrationStarted = false
 const clearedIds = new Set<string>()
 const videoHidden = ref(false)
 const videoKinds = new Set<TaskKind>(['video-scan', 'video-download', 'video-series-download', 'hanime-verify'])
-const taskModules: Record<TaskKind, ModuleKey> = {
+export const taskModules: Record<TaskKind, ModuleKey> = {
   'software-scan': 'software', 'ai-identify': 'software', organize: 'software',
   'game-scan': 'game', 'video-scan': 'video', 'video-download': 'video', 'audio-download': 'video',
   'video-series-download': 'video', 'hanime-verify': 'video'
@@ -52,13 +52,37 @@ async function hydrate(): Promise<void> {
   hydrated = true
 }
 
-function persist(task: TaskRecord): void {
+const persistTimers = new Map<string, ReturnType<typeof setTimeout>>()
+const pendingSnapshots = new Map<string, TaskRecord>()
+
+function flushPersist(id: string): void {
+  const timer = persistTimers.get(id)
+  if (timer) {
+    clearTimeout(timer)
+    persistTimers.delete(id)
+  }
+  const snapshot = pendingSnapshots.get(id)
+  if (!snapshot) return
+  pendingSnapshots.delete(id)
+  if (typeof window === 'undefined' || !window.baoyi?.tasks) return
+  void window.baoyi.tasks.save(snapshot).catch(cause => useToast().error(errorMessage(cause)))
+}
+
+function persist(task: TaskRecord, immediate = false): void {
   if (typeof window === 'undefined' || !window.baoyi?.tasks) return
   try {
     // The context bridge clones arguments before preload runs; nested Vue proxies
     // must be removed here, including the task's event history.
     const snapshot: TaskRecord = JSON.parse(JSON.stringify(task))
-    void window.baoyi.tasks.save(snapshot).catch(cause => useToast().error(errorMessage(cause)))
+    pendingSnapshots.set(task.id, snapshot)
+    if (immediate || task.status !== 'running' || typeof setTimeout !== 'function') {
+      flushPersist(task.id)
+      return
+    }
+    if (!persistTimers.has(task.id)) {
+      const timer = setTimeout(() => flushPersist(task.id), 500)
+      persistTimers.set(task.id, timer)
+    }
   } catch (cause) { useToast().error(errorMessage(cause)) }
 }
 
@@ -129,7 +153,7 @@ export function useTaskCenter(module?: () => ModuleKey) {
       events: [{ at: Date.now(), level: 'info', message: tr("任务开始") }]
     }
     tasks.value = trimHistory([task, ...tasks.value])
-    persist(task)
+    persist(task, true)
     console.info(tr("[task:{p0}] 任务开始：{p1}", {p0: (kind), p1: (title)}))
     return id
   }
@@ -178,7 +202,7 @@ export function useTaskCenter(module?: () => ModuleKey) {
         error: error?.trim() || undefined,
         events
       }
-      persist(next)
+      persist(next, true)
       return next
     })
     const task = tasks.value[taskIndex(id)]
@@ -202,7 +226,7 @@ export function useTaskCenter(module?: () => ModuleKey) {
   function setScanResults(id: string, entries: TaskScanEntry[]): void {
     replaceTask(id, task => {
       const next = { ...task, scanEntries: entries.map(entry => ({ ...entry })) }
-      persist(next)
+      persist(next, true)
       return next
     })
   }

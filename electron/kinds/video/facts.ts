@@ -23,8 +23,8 @@
  *
  * 三个来源会给出冲突的值，顺序是想清楚的：
  *
- * - **nfo 最高**。它是别的媒体中心刮削或用户手工写下的**结论**，
- *   而且常常直接带 TMDB / IMDB id —— 有 id，刮削就是一次精确查询。
+ * - **nfo 最高**。它是别的媒体中心补全资料或用户手工写下的**结论**，
+ *   而且常常直接带 TMDB / IMDB id —— 有 id，补全资料就是一次精确查询。
  * - **容器居中**。它是文件本身的物理事实，不会错，但它只知道「1920x1080」
  *   不知道「这是 1080p 蓝光原盘还是 1080p 网络流」。
  * - **文件名最低**，但覆盖面最广。它是唯一会写「片源」和「发布组」的地方。
@@ -107,7 +107,7 @@ export interface VideoFacts {
   original_title: string
   year: number
 
-  /** 以下来自 nfo，是别家刮削过的结论 */
+  /** 以下来自 nfo，是别家补全资料过的结论 */
   tmdb_id: string
   imdb_id: string
   tvdb_id: string
@@ -224,7 +224,7 @@ export function emptyFacts(): VideoFacts {
  * 电影那边是 `movie.nfo` 或者与视频文件同名的 nfo。
  *
  * 挑错的代价是具体的：拿一集的 nfo 当整部剧的，简介会变成「第 3 集：……」，
- * 而 tmdb_id 会是那一集的 id —— 拿它去刮削会刮到一集而不是一部剧。
+ * 而 tmdb_id 会是那一集的 id —— 拿它去补全资料会刮到一集而不是一部剧。
  * 所以这里按 kind 筛，不只看文件名。
  */
 export function pickMainNfo(parsed: Array<{ file: string; data: NfoData }>, type: 'movie' | 'series'): { file: string; data: NfoData } | null {

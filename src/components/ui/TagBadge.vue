@@ -1,5 +1,8 @@
 <script setup lang="ts">
-withDefaults(
+import { computed } from 'vue'
+import { splitTag } from '@/utils/tags'
+
+const props = withDefaults(
   defineProps<{
     label: string
     tone?: 'accent' | 'alt' | 'warning' | 'success' | 'muted'
@@ -9,6 +12,8 @@ withDefaults(
 )
 
 defineEmits<{ (e: 'click'): void }>()
+
+const parsed = computed(() => splitTag(props.label))
 </script>
 
 <template>
@@ -16,9 +21,13 @@ defineEmits<{ (e: 'click'): void }>()
     :is="clickable ? 'button' : 'span'"
     class="tag"
     :class="[`tag--${tone}`, { 'tag--clickable': clickable }]"
+    :title="label"
     @click="clickable && $emit('click')"
   >
-    {{ label }}
+    <template v-if="parsed.isNested">
+      <span class="tag__parent">{{ parsed.parent }}</span><span class="tag__sep">/</span><span class="tag__child">{{ parsed.child }}</span>
+    </template>
+    <template v-else>{{ label }}</template>
   </component>
 </template>
 
@@ -38,6 +47,15 @@ defineEmits<{ (e: 'click'): void }>()
   text-overflow: ellipsis;
 }
 
+.tag__parent {
+  opacity: 0.72;
+}
+
+.tag__sep {
+  opacity: 0.45;
+  margin: 0 2px;
+}
+
 .tag--accent {
   background: var(--tag-bg);
   color: var(--tag-text);
@@ -48,7 +66,7 @@ defineEmits<{ (e: 'click'): void }>()
 }
 .tag--warning {
   background: var(--warning-bg);
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
 }
 .tag--success {
   background: var(--success-bg);

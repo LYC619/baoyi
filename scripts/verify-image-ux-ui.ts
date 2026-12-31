@@ -60,7 +60,7 @@ try {
     assert.equal(await page.getByLabel('文件检查结果', { exact: true }).isVisible(), true)
   })
   await test('reader-navigation', async () => {
-    await page.locator('.detail-actions .im-primary').click()
+    await page.locator('.detail-toolbar .im-primary').click()
     await page.getByLabel('单页阅读', { exact: true }).click()
     await page.keyboard.press('Home')
     const current = (n: number) => page.waitForFunction((n: number) => document.querySelector('.reader-bottom span')?.textContent?.includes(n + ' / 8'), n)

@@ -13,7 +13,7 @@ import {migrateLegacyGameNotes,validateGameNote} from '../../kinds/game/notes.ts
 import { Buffer } from 'node:buffer'
 import path from 'node:path'
 import {comicJob,backupComicJob} from '../../kinds/image/comic-job.ts'
-import { SCHEMA_KEY, SCHEMA_VERSION, type SqlDb } from './schema.ts'
+import { SCHEMA_KEY, SCHEMA_VERSION, migrateVideoTypes, type SqlDb } from './schema.ts'
 import { normalizeImagePreferences } from '../../../src/utils/image-preferences.ts'
 import { validateProjectEntries } from '../../kinds/project/library.ts'
 import { validateProjectContext } from '../../kinds/project/context.ts'
@@ -69,7 +69,9 @@ const enumColumns: Partial<Record<LibraryBackupTableName, Record<string, readonl
   image_meta: { item_type: ['photo','comic','misc'], publication: ['unknown','ongoing','completed'] },
   image_download_jobs: { status: ['queued','running','paused','success','failed','cancelled','interrupted'] },
   game_meta: { play_status: ['unplayed', 'playing', 'completed', 'shelved'] },
-  video_meta: { media_kind:['video','audio','other'], video_type: ['movie', 'series'], watch_status: watchStates },
+  video_meta: { media_kind:['video','audio','other'], video_type: ['movie', 'series'], watch_status: watchStates, storage_state: ['local', 'partial', 'remote'] },
+  video_source_plugins: { kind: ['builtin', 'js-plugin', 'maccms', 'tvbox', 'crawler-v3'], content_rating: ['general', 'adult'] },
+  video_watch_history: { entry_kind: ['library', 'discover'], content_rating: ['general', 'adult'] },
   episode: { watch_status: watchStates }, video_sources: { scope: ['work', 'episode'] },
   video_assets: { role: ['video', 'subtitle', 'poster', 'attachment'], state: ['unchecked', 'present', 'missing', 'offline'] },
   task_records: { status: ['running', 'success', 'failed', 'cancelled', 'interrupted'] },
@@ -175,8 +177,13 @@ function validateRow(table: LibraryBackupTableName, input: unknown, at: string, 
   const columns = columnNames(table)
   if(table==='game_notes'&&!partial){const note=object(input,at);try{validateGameNote(note as any)}catch{invalid('invalid game note')}}
   if (table === 'episode' && !partial) input = { published_at: 0, studio: '', tags: '[]', poster_source: '', thumbnail_path: '', thumbnail_source: '', original_title: '', description: '', original_description: '', poster_path: '', source_url: '', notes: '', ...object(input, at) }
-  if (table === 'video_meta' && !partial) input = { media_kind:'video', thumbnail_path: '', thumbnail_source: '', ...object(input, at) }
+  if (table === 'video_meta' && !partial) input = { media_kind:'video', thumbnail_path: '', thumbnail_source: '', storage_state: 'local', remote_source_id: '', remote_id: '', remote_cover_url: '', remote_play_url: '', ...object(input, at) }
   if (table === 'video_directories' && !partial) input = { missing: '[]', ...object(input, at) }
+  if (table === 'categories' && !partial) {
+    const raw = object(input, at)
+    const defaultShow = raw.kind === 'video' && (raw.name === '里番' || raw.name === '音频') ? 0 : 1
+    input = { show_in_all: defaultShow, ...raw }
+  }
   const row = keys(input, partial ? [] : columns, at, partial ? columns : [])
   const result: Row = {}
   for (const column of Object.keys(row)) {
@@ -219,6 +226,15 @@ function validateRow(table: LibraryBackupTableName, input: unknown, at: string, 
     if(table==='archive_actions'){
       if(result.before_json!=='null')json(result.before_json,'object',at+'.before_json',budget)
       json(result.after_json,'object',at+'.after_json',budget)
+    }
+    if (table === 'software_meta') {
+      if (![0, 1].includes(result.favorite as number)) invalid(at + ' invalid favorite state')
+    }
+    if (table === 'game_meta') {
+      if (![0, 1].includes(result.favorite as number)) invalid(at + ' invalid favorite state')
+      const rating = result.rating as number
+      if (!Number.isFinite(rating) || rating < 0 || rating > 5) invalid(at + ' invalid rating')
+      if (typeof result.review === 'string' && result.review.length > 2000) invalid(at + ' review too long')
     }
     if (table === 'document_meta' || table === 'document_annotations') {
       if(table==='document_annotations'&&result.anchor)workspaceAnchor(json(result.anchor,'object',at+'.anchor',budget) as any)
@@ -285,6 +301,11 @@ function validateRow(table: LibraryBackupTableName, input: unknown, at: string, 
       boolean(mark.favorite, at + '.favorite'); boolean(mark.watched, at + '.watched'); string(mark.notes, at + '.notes')
       finiteNumber(mark.userRating, at + '.userRating')
       if ((mark.userRating as number) < 0 || (mark.userRating as number) > 5 || (mark.notes as string).length > 4000) invalid(at + ' invalid personal rating or notes')
+    }
+    if (table === 'video_source_plugins') {
+      if (![0, 1].includes(result.enabled as number)) invalid(at + ' invalid enabled state')
+      json(result.manifest_json, 'object', at + '.manifest_json', budget)
+      json(result.storage_json, 'object', at + '.storage_json', budget)
     }
     if (table === 'project_sessions') validateProjectSession(result,budget,at)
     if (table === 'workspace_sessions') validateWorkspaceSession(result,budget,at)
@@ -588,7 +609,7 @@ function validateInput(input: unknown): LibraryBackup {
   const legacyCollections = header.schema_version < 13 ? {image_collections:[],image_collection_members:[]} : {}
   const legacyProjects = {...(header.schema_version < 14 ? {project_meta:[]} : {}),...(header.schema_version < 15 ? {project_sessions:[]} : {})}
   const legacyWorkspace = { ...(header.schema_version < 17 ? { document_meta: [], document_annotations: [], project_context: [], project_events: [], personal_records: [], resource_links: [] } : {}), ...(header.schema_version < 18 ? { project_event_generation: [], project_automation: [] } : {}),...(header.schema_version<19?{document_categories:DEFAULT_DOCUMENT_CATEGORIES.map(({order,...c})=>({...c,sort_order:order}))}:{}) }
-  const source = keys({ ...(header.schema_version<31?{game_notes:[]}:{}), ...(header.schema_version<29?{document_insights:[]}:{}), ...(header.schema_version<28?{project_launch_profiles:[]}:{}), ...(header.schema_version<27?{archive_actions:[],archive_runs:[]}:{}), ...(header.schema_version<25?{document_custom_groups:[]}:{}), ...(header.schema_version<24?{skill_card:[],skill_metric:[],skill_record:[],skill_proposal:[]}:{}), video_scan_state: [], video_scan_ignores: [], video_detached_owners: [], video_discovery_sources: [], video_discovery_marks: [], ...(header.schema_version<23?{document_recycle:[]}:{}),...(header.schema_version<22?{document_files:[],document_file_operations:[]}:{}),...(header.schema_version<21?{project_summaries:[]}:{}),...(header.schema_version<19?{workspace_sessions:[],workspace_changes:[]}:{}),...legacyImages, ...legacyReader, ...legacyCollections, ...legacyProjects, ...legacyWorkspace, ...object(header.tables, 'tables') }, LIBRARY_BACKUP_TABLE_NAMES, 'tables')
+  const source = keys({ ...(header.schema_version<36?{video_watch_history:[]}:{}), ...(header.schema_version<34?{video_source_plugins:[]}:{}), ...(header.schema_version<31?{game_notes:[]}:{}), ...(header.schema_version<29?{document_insights:[]}:{}), ...(header.schema_version<28?{project_launch_profiles:[]}:{}), ...(header.schema_version<27?{archive_actions:[],archive_runs:[]}:{}), ...(header.schema_version<25?{document_custom_groups:[]}:{}), ...(header.schema_version<24?{skill_card:[],skill_metric:[],skill_record:[],skill_proposal:[]}:{}), video_scan_state: [], video_scan_ignores: [], video_detached_owners: [], video_discovery_sources: [], video_discovery_marks: [], ...(header.schema_version<23?{document_recycle:[]}:{}),...(header.schema_version<22?{document_files:[],document_file_operations:[]}:{}),...(header.schema_version<21?{project_summaries:[]}:{}),...(header.schema_version<19?{workspace_sessions:[],workspace_changes:[]}:{}),...legacyImages, ...legacyReader, ...legacyCollections, ...legacyProjects, ...legacyWorkspace, ...object(header.tables, 'tables') }, LIBRARY_BACKUP_TABLE_NAMES, 'tables')
   let totalRows = 0
   // Bound every table before traversing any rows or issuing metadata writes.
   for (const table of LIBRARY_BACKUP_TABLE_NAMES) {
@@ -603,7 +624,9 @@ function validateInput(input: unknown): LibraryBackup {
     for (const [index, inputRow] of array(source[table], `tables.${table}`).entries()) {
       let legacyRow=table==='software_meta' && header.schema_version<16
         ? {category_locked:0,...object(inputRow,`${table}[${index}]`)} : inputRow
+      if(table==='software_meta'&&header.schema_version<37)legacyRow={favorite:0,...object(legacyRow,`${table}[${index}]`)}
       if(table==='game_meta'&&header.schema_version<31)legacyRow={cover_focus:'',...object(legacyRow,`${table}[${index}]`)}
+      if(table==='game_meta'&&header.schema_version<37)legacyRow={favorite:0,rating:0,review:'',...object(legacyRow,`${table}[${index}]`)}
       if(table==='archive_actions'||table==='archive_runs')legacyRow={scope:'all',...object(legacyRow,`${table}[${index}]`)}
       if(table==='project_context'&&header.schema_version<28)legacyRow={prompt_text:'',rules:'[]',version:1,revision:0,updated_at:0,...object(legacyRow,`${table}[${index}]`)}
       if(table==='document_custom_groups'&&!('category_id' in object(legacyRow,`${table}[${index}]`))){const row=object(legacyRow,`${table}[${index}]`);legacyRow={category_id:row.submodule==='archive'?'archive_other':'novel',...row}}
@@ -848,6 +871,8 @@ function replace(db: SqlDb, input: unknown, commit: boolean): LibraryBackupSumma
       }
     }
     if(backup.schema_version<31)migrateLegacyGameNotes(db)
+    if(backup.schema_version<35)migrateVideoTypes(db)
+    if(backup.schema_version<37)db.prepare("UPDATE resource SET is_archived = 0 WHERE kind IN ('software', 'game') AND is_archived = 1").run()
     checkIntegrity(db)
     return summarize(backup)
   })

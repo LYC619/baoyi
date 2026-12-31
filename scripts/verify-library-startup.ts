@@ -31,6 +31,51 @@ import { IpcActivity } from '../electron/ipc/main-window.ts'
   console.log('PASS cancelled, repeated, slow and failed shutdown; safe retry and late IPC rejection')
 }
 {
+  // VF-02: IpcActivity.stop(timeoutMs) and QuitCoordinator stopTimeoutMs prevent hung tasks from locking background process
+  const activity = new IpcActivity()
+  void activity.run(() => new Promise<void>(() => { /* intentionally hung */ }))
+  const started = Date.now()
+  await activity.stop(80)
+  assert.ok(Date.now() - started < 1000, 'IpcActivity.stop must finish after finite timeout')
+  let timedOut = false, quitCalled = false
+  const coord = new QuitCoordinator({
+    confirm: async () => true,
+    stop: () => new Promise<void>(() => { /* intentionally hung */ }),
+    stopTimeoutMs: 60,
+    onTimeout: () => { timedOut = true },
+    quit: () => { quitCalled = true },
+    failed: () => { throw new Error('timeout fallback should not trigger failed') }
+  })
+  await coord.beforeQuit({ preventDefault: () => {} })
+  assert.equal(timedOut, true)
+  assert.equal(quitCalled, true)
+  assert.equal(coord.ready, true)
+
+  // P1-8: exclusive DB reset/restore must NOT be cut short by finite timeout
+  let releaseReset!: () => void
+  let exclusiveTimedOut = false, exclusiveFinished = false
+  const exclusiveAct = new IpcActivity()
+  const resetTask = exclusiveAct.run(() => exclusiveAct.reset(() => new Promise<void>(r => { releaseReset = r })))
+  const exclusiveCoord = new QuitCoordinator({
+    confirm: async () => true,
+    stop: async () => { await exclusiveAct.stop(40); exclusiveFinished = true },
+    stopTimeoutMs: 40,
+    canTimeout: () => !exclusiveAct.exclusive,
+    onTimeout: () => { exclusiveTimedOut = true },
+    quit: () => {},
+    failed: (e) => { throw e }
+  })
+  const quitWait = exclusiveCoord.beforeQuit({ preventDefault: () => {} })
+  await new Promise(r => setTimeout(r, 90))
+  assert.equal(exclusiveTimedOut, false, 'exclusive DB barrier must disable quit timeout')
+  assert.equal(exclusiveFinished, false, 'stop must keep awaiting active exclusive reset')
+  releaseReset()
+  await Promise.all([resetTask, quitWait])
+  assert.equal(exclusiveFinished, true)
+  assert.equal(exclusiveCoord.ready, true)
+  console.log('PASS VF-02 finite timeout prevents background process lockup and preserves exclusive DB barrier')
+}
+{
   const activity=new IpcActivity();let release!:()=>void
   const slow=()=>new Promise<void>(resolve=>{release=resolve})
   const read=activity.run(slow);await assert.rejects(activity.run(()=>activity.reset(slow)),/操作正在进行/);release();await read
@@ -75,13 +120,22 @@ for (const primary of [true, false]) {
     electron: { app, BrowserWindow: class { constructor() { events.push('window') } static getAllWindows() { return [] } }, dialog: { showErrorBox: (_title: string, detail: string) => messages.push(detail) }, protocol: { registerSchemesAsPrivileged: () => {}, handle: () => {} }, net: {}, shell: {} },
     'node:fs': { ...fs, default: fs }, 'node:path': { ...path, default: path },
     './ipc/handlers': { registerIpcHandlers: () => events.push('ipc') }, './kinds/game/service': { finalizeGameSessions: () => events.push('finalize') },
-    './services/storage/database': { closeDb: () => events.push('close'), getDb: () => ({}), readStartupNetworkSettings: () => {events.push('read');throw new Error('protection failed')} },
+    './services/storage/database': {
+      closeDb: () => events.push('close'),
+      markDbShuttingDown: () => events.push('shutting-down'),
+      vaultDir: () => root,
+      resolveActiveVault: () => ({ vaultDir: root, cacheDir: root, isCustomVault: false, maxUpgradeSnapshots: 8 }),
+      resetActiveVaultLock: () => {},
+      getDb: () => ({}),
+      readStartupNetworkSettings: () => {events.push('read');throw new Error('protection failed')}
+    },
+    './services/storage/vault.ts': { resetVaultToDefault: () => root },
     './services/storage/settings-store.ts': { getSettings: () => { events.push('read'); throw new Error('protection failed') } },
     './services/storage/task-records.ts': { interruptRunningTasks: () => { events.push('interrupt') } },
     './services/media/poster-protocol': {}, './services/storage/portable': { initPortable: () => {} }, './services/network/proxy': { initProxy: () => {}, setHanimeHostsEnabled: () => {} },
     './services/hanime/hanime-network-rules': { pickStartupIp: () => '127.0.0.1', buildBuiltinHostResolverRules: () => '', HANIME_HOSTS: [] },
     './services/system/timing.ts': { startHeartbeat: () => {} }, './kinds/image/protocol.ts': {}
-    ,'./ipc/music.ts': {}, './ipc/video-preview.ts': {}, './kinds/image/folder-sync.ts': {}
+    ,'./ipc/music.ts': {}, './ipc/video-preview.ts': {}, './ipc/video-sources.ts': {}, './kinds/image/folder-sync.ts': {}
     ,'./kinds/image/thumbnails.ts': { closeImageThumbnails: async () => {} }
   }, { process, __dirname: path.resolve('dist-electron'), Promise })
   loadMain('electron/main.ts'); await new Promise(resolve => setTimeout(resolve, 0))

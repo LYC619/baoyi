@@ -6,7 +6,9 @@ import type { DocumentCustomGroup, DocumentSubmodule } from '@/types/workspace'
 const props = defineProps<{ modelValue: string; submodule: DocumentSubmodule; categoryId?: string; groups: DocumentCustomGroup[]; disabled?: boolean }>()
 const emit = defineEmits<{ 'update:modelValue': [value:string]; created: [] }>()
 const creating = ref(false), name = ref(''), busy = ref(false), error = ref('')
-const groups = computed(() => props.groups.filter(g => props.categoryId ? (g.categoryId === props.categoryId) : (g.submodule === props.submodule)))
+const groups = computed(() =>
+  props.groups.filter((g) => g.submodule === props.submodule && (!props.categoryId || !g.categoryId || g.categoryId === props.categoryId))
+)
 function change(event: Event) {
   const value = (event.target as HTMLSelectElement).value
   if (value === '__new__') { creating.value = true; (event.target as HTMLSelectElement).value = props.modelValue }

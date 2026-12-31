@@ -14,14 +14,15 @@ export function createChromiumDownloadFetch(
     const address = new URL(typeof input === 'string' ? input : input instanceof URL ? input.href : input.url)
     if (!['http:', 'https:'].includes(address.protocol) || address.username || address.password) throw new Error('下载地址必须是不含凭据的 HTTP(S) 地址')
     const url = address.href
-    if ((init?.method ?? 'GET').toUpperCase() !== 'GET' || init?.body || init?.redirect !== 'manual') throw new Error('下载网络适配器只支持手动重定向的 GET 请求')
+    const method = (init?.method ?? 'GET').toUpperCase()
+    if ((method !== 'GET' && method !== 'HEAD') || init?.body || init?.redirect !== 'manual') throw new Error('下载网络适配器只支持手动重定向的 GET 或 HEAD 请求')
     const signal = init?.signal
     signal?.throwIfAborted()
     return new Promise<Response>((resolve, reject) => {
       // CDN requests require the watch-page Referer. Chromium rejects an explicit
       // full cross-origin Referer under its default strict-origin policy.
       const credentials = init?.credentials === 'omit' ? 'omit' : 'include'
-      const req = request({ url, method: 'GET', session, useSessionCookies: credentials === 'include', credentials, redirect: 'manual', cache: init?.cache, referrerPolicy: 'unsafe-url' })
+      const req = request({ url, method, session, useSessionCookies: credentials === 'include', credentials, redirect: 'manual', cache: init?.cache, referrerPolicy: 'unsafe-url' })
       // A signal abort also closes the response. Cancel the native URLLoader only once.
       let requestAborted=false
       const cancelRequest=()=>{if(!requestAborted){requestAborted=true;req.abort()}}
@@ -58,7 +59,7 @@ export function createChromiumDownloadFetch(
           for (const [name, values] of Object.entries(response.headers)) {
             for (const value of Array.isArray(values) ? values : [values]) if (value !== undefined) headers.append(name, value)
           }
-          const noBody = [204, 205, 304].includes(response.statusCode)
+          const noBody = method === 'HEAD' || [204, 205, 304].includes(response.statusCode)
           // Keep a byte-bounded bridge. Electron's native stream must be resumed
           // by the consumer, and cancelled once, without Node's toWeb adapter.
           let bodySettled=false

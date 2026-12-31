@@ -63,7 +63,7 @@ onBeforeUnmount(() => { disposed = true; clearTimeout(timer); request++; dialog.
 
 <style scoped>
 .collection-name { width: min(540px, calc(100vw - 36px)); margin: auto; border: 1px solid var(--divider); border-radius: 12px; background: var(--bg-elevated); color: var(--text-main); padding: 23px; box-shadow: var(--shadow-pop); }
-.collection-name::backdrop { background: rgba(10, 10, 20, .55); }
+.collection-name::backdrop { background: var(--overlay); }
 .collection-name form { display: flex; flex-direction: column; gap: 20px; }
 .collection-name header { display: flex; align-items: start; justify-content: space-between; gap: 16px; }
 .collection-name header button { color: var(--text-sub); padding: 3px; }

@@ -39,10 +39,24 @@ export function plain<T>(value: T): T {
  * 拼这句话的格式统一放这里，别每处各写各的。
  */
 export function rawErrorMessage(err: unknown): string {
-  return (err instanceof Error ? err.message : String(err))
+  const cleaned = (err instanceof Error ? err.message : String(err))
     .replace(/^(?:[A-Za-z]*Error:\s*)?Error invoking remote method ['"][^'"]+['"]:\s*(?:[A-Za-z]*Error:\s*)?/i, '')
+    .replace(/^(?:APP_ERROR|SRC_COOKIE_REQUIRED|SRC_SITE_VERIFY|SRC_RUNTIME|SRC_UNSUPPORTED|NET_TIMEOUT)\s*:\s*/gi, '')
     .replace(/^[A-Za-z]*Error:\s*/i, '')
+    .replace(/^(?:APP_ERROR|SRC_COOKIE_REQUIRED|SRC_SITE_VERIFY|SRC_RUNTIME|SRC_UNSUPPORTED|NET_TIMEOUT)\s*:\s*/gi, '')
     .trim()
+
+  if (/An object could not be cloned/i.test(cleaned)) {
+    return tr('提交的数据包含不可传递的对象，请刷新页面后重试')
+  }
+  if (/unexpected token|expecting ['"`]|syntax\s*error/i.test(cleaned)) {
+    return tr('脚本语法有误，请确认内容为完整的 JS 插件代码；若是订阅链接、插件包链接或 JSON，请改用「智能导入」')
+  }
+  if (/^['"]?([^'":\s]+)['"]?\s+is not defined/i.test(cleaned)) {
+    const m = /^['"]?([^'":\s]+)['"]?\s+is not defined/i.exec(cleaned)
+    return tr('插件脚本引用了沙箱中不可用的标识符「{p0}」，请改用标准 host.* 宿主接口', { p0: m?.[1] || '' })
+  }
+  return cleaned
 }
 
 export function errorMessage(err: unknown): string {
@@ -239,7 +253,7 @@ export function videoTitle(v: { name_zh: string; name_en: string; file_name: str
 /**
  * 海报走 baoyi://poster/，`?v=` 的理由和封面一字不差（文件名按 id 定，换图 URL 不变）。
  *
- * 多一件事：这一列有可能存着 TMDB 的**相对路径**（刮削先落，下载后才覆盖成本机路径）。
+ * 多一件事：这一列有可能存着 TMDB 的**相对路径**（补全资料先落，下载后才覆盖成本机路径）。
  * 那种值拼进协议地址是一张必然 404 的破图，所以这里直接返回空串，
  * 让界面走首字占位那条路 —— 占位比破图诚实。判据同 posters.ts 的 isLocalPoster。
  */
@@ -326,27 +340,29 @@ export interface Activity {
  * 还没开始记账，不是用户没用过。
  */
 export function activityOf(item: SoftwareItem): Activity {
-  if (item.last_used_at > 0) {
+  const baoyiAt = item.last_used_at || 0
+  const externalAt = item.external_active_at || 0
+  if (baoyiAt > 0 && baoyiAt >= externalAt) {
     return {
-      at: item.last_used_at,
+      at: baoyiAt,
       source: 'baoyi',
-      label: formatRelative(item.last_used_at),
-      hint: tr('由抱一启动 · {p0}', {p0: formatDate(item.last_used_at)})
+      label: formatRelative(baoyiAt),
+      hint: tr('由抱一启动 · {p0}', {p0: formatDate(baoyiAt)})
     }
   }
-  if (item.external_active_at > 0) {
+  if (externalAt > 0) {
     return {
-      at: item.external_active_at,
+      at: externalAt,
       source: 'external',
-      label: formatRelative(item.external_active_at),
-      hint: tr('外部活跃 · {p0}（依据软件目录里配置文件的最后修改时间，未经抱一启动）', {p0: formatDate(item.external_active_at)})
+      label: formatRelative(externalAt),
+      hint: tr('外部启动或活跃 · {p0}（来自系统启动记录、运行中进程或目录配置变更）', {p0: formatDate(externalAt)})
     }
   }
   return {
     at: 0,
     source: 'none',
     label: tr('从未使用'),
-    hint: tr('抱一没记到过启动，目录里也读不出活跃痕迹')
+    hint: tr('抱一没记到过启动，目录与系统记录里也读不出活跃痕迹')
   }
 }
 

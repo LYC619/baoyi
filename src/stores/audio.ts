@@ -288,7 +288,7 @@ export const useAudioStore = defineStore('audio', () => {
   }
 
   // Privacy changes and library restore revoke media in the main process.
-  const unsubscribeClosed = window.baoyi.video.preview.onClosed(close)
+  const unsubscribeClosed = window.baoyi.video.preview.onClosed(reason => { if(reason !== 'privacy' || current.value?.resource.category === '里番') close() })
   const unsubscribeLibrary = window.baoyi.video.onLibraryChanged(async () => {
     const track = current.value
     const own = generation

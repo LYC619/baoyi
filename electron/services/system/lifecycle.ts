@@ -9,7 +9,15 @@ export async function stopServices(...stops: Stop[]): Promise<void> {
 /** Only the approved second app.quit() may reach will-quit and close SQLite. */
 export class QuitCoordinator {
   private phase: 'idle' | 'confirming' | 'stopping' | 'retry' | 'ready' = 'idle'
-  private options: { confirm: () => Promise<boolean>; stop: Stop; quit: () => void; failed: (cause: unknown) => void }
+  private options: {
+    confirm: () => Promise<boolean>
+    stop: Stop
+    quit: () => void
+    failed: (cause: unknown) => void
+    stopTimeoutMs?: number
+    canTimeout?: () => boolean
+    onTimeout?: () => void
+  }
   constructor(options: QuitCoordinator['options']) { this.options = options }
   get ready() { return this.phase === 'ready' }
   get stopping() { return this.phase === 'stopping' || this.phase === 'retry' || this.ready }
@@ -23,7 +31,36 @@ export class QuitCoordinator {
         if (!await this.options.confirm()) { this.phase = 'idle'; return }
       }
       this.phase = 'stopping'
-      await this.options.stop()
+      const stopWork = Promise.resolve().then(this.options.stop)
+      const timeoutMs = this.options.stopTimeoutMs ?? 0
+      const allowTimeout = () => !this.options.canTimeout || this.options.canTimeout()
+      if (timeoutMs > 0 && allowTimeout()) {
+        await new Promise<void>((resolve, reject) => {
+          let settled = false
+          const timer = setTimeout(() => {
+            if (settled || !allowTimeout()) return
+            settled = true
+            this.options.onTimeout?.()
+            resolve()
+          }, timeoutMs)
+          stopWork.then(
+            () => {
+              clearTimeout(timer)
+              if (settled) return
+              settled = true
+              resolve()
+            },
+            (err) => {
+              clearTimeout(timer)
+              if (settled) return
+              settled = true
+              reject(err)
+            }
+          )
+        })
+      } else {
+        await stopWork
+      }
       this.phase = 'ready'
       this.options.quit()
     } catch (cause) {

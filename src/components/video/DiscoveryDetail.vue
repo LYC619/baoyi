@@ -31,12 +31,12 @@ onBeforeUnmount(() => { document.removeEventListener('keydown', keydown); if (pr
           <h2 id="discovery-detail-title">{{ card.entry.title }}</h2>
           <p v-if="error" class="detail-error" role="alert">{{ $systemMessage(error) }}</p>
           <div v-if="error && retryable" class="detail-actions"><button class="btn btn--ghost" :disabled="loading" @click="emit('retry')">{{ $t("重试详情") }}</button><button class="btn btn--ghost" @click="emit('page')">{{ $t("打开来源网页") }}</button><span class="detail-hint">{{ $t("当前显示已缓存资料。") }}</span></div>
-          <p class="detail-facts"><span v-if="card.entry.year">{{ card.entry.year }}</span><span v-if="card.entry.rating">{{ $t("来源评分 {p0} / {p1} · {p2} 人", {p0: (Number(card.entry.rating.value.toFixed(1))), p1: (card.entry.rating.scale), p2: (card.entry.rating.votes)}) }}</span><span v-if="card.resourceId" class="owned">{{ $t("本地已收录") }}</span></p>
+          <p class="detail-facts"><span v-if="card.entry.year">{{ card.entry.year }}</span><span v-if="card.entry.rating">{{ $t("来源评分 {p0} / {p1} · {p2} 人", {p0: (Number(card.entry.rating.value.toFixed(1))), p1: (card.entry.rating.scale), p2: (card.entry.rating.votes)}) }}</span><span v-if="card.resourceId" class="owned" :class="{'owned--remote':card.storageState==='remote'}">{{ card.storageState === 'local' ? $t('已存本地') : card.storageState === 'partial' ? $t('部分已存') : $t('在线收藏') }}</span></p>
           <div class="detail-tags"><span v-for="tag in card.entry.tags" :key="tag">{{ tag }}</span></div>
           <div class="detail-actions">
             <button class="btn btn--primary" :disabled="loading || (!card.entry.mediaUrl && !card.entry.playUrl && !card.entry.pageUrl && !card.entry.code)" @click="emit('play')"><Play :size="15" />{{ $t("观看") }}</button>
             <button class="btn btn--subtle" :disabled="loading || (!card.entry.downloads.length && !card.entry.code)" @click="emit('download')"><Download :size="15" />{{ $t("下载保存") }}</button>
-            <button class="btn btn--ghost" :aria-pressed="card.mark.favorite" :disabled="busy" @click="emit('mark', { favorite: !card.mark.favorite })"><Heart :size="16" :fill="card.mark.favorite ? 'currentColor' : 'none'" />{{ card.mark.favorite ? $t('已收藏') : $t('收藏') }}</button>
+            <button class="btn btn--ghost" :aria-pressed="card.mark.favorite" :disabled="busy" @click="emit('mark', { favorite: !card.mark.favorite })"><Heart :size="16" :fill="card.mark.favorite ? 'currentColor' : 'none'" />{{ card.mark.favorite ? $t('已标星') : $t('标星') }}</button>
           </div>
           <p v-if="loading" class="detail-hint" role="status">{{ $t("正在补齐作品详情和可用文件…") }}</p>
           <p v-else-if="!card.entry.downloads.length && card.entry.code" class="detail-hint">{{ $t("在线片源将在下载时按番号自动解析（需要本机已安装 FFmpeg）。") }}</p>
@@ -67,10 +67,11 @@ h2 { font-family: var(--font-display); font-weight: 500; font-size: 29px; line-h
 .detail-tags span { padding: 4px 8px; border: 1px solid var(--divider); border-radius: 4px; color: var(--text-sub); font-size: 11px; }.detail-actions { margin: 22px 0 16px; }
 .description { white-space: pre-wrap; line-height: 1.9; color: var(--text-sub); font-size: 13px; margin: 18px 0; overflow-wrap: anywhere; }
 .detail-hint { color: var(--text-faint); font-size: 12px; }.detail-rankings { list-style: none; display: flex; flex-wrap: wrap; gap: 10px; padding: 0; margin: 18px 0; }
-.detail-rankings li { display: flex; gap: 10px; padding: 10px 13px; background: var(--bg-card); border-radius: 8px; font-size: 12px; }.detail-rankings strong { color: var(--warning); font-size: 20px; }.detail-rankings small { display: block; color: var(--text-sub); margin-top: 3px; }
+.detail-rankings li { display: flex; gap: 10px; padding: 10px 13px; background: var(--bg-card); border-radius: 8px; font-size: 12px; }.detail-rankings strong { color: var(--warning-ink, var(--warning)); font-size: 20px; }.detail-rankings small { display: block; color: var(--text-sub); margin-top: 3px; }
 .personal-state { margin: 22px 0 14px; border-top: 1px solid var(--divider); padding-top: 18px; }.personal-state label { display: flex; align-items: center; gap: 12px; font-size: 12px; }
 .personal-state .select { padding: 7px 10px; border: 1px solid var(--divider); border-radius: 6px; background: var(--bg-card); color: var(--text-main); }
 .notes { display: flex; flex-direction: column; gap: 8px; font-size: 12px; color: var(--text-sub); }.notes textarea { width: 100%; resize: vertical; min-height: 70px; line-height: 1.7; }.detail-links { margin-top: 14px; }
 @media(max-width: 720px) { .discovery-detail { padding: 25px 18px; gap: 18px; grid-template-columns: 120px 1fr; } h2 { font-size: 23px; } }
 @media(max-width: 500px) { .discovery-detail { display: block; }.detail-cover { width: 120px; margin-bottom: 16px; } }
+.owned--remote {color:var(--accent-ink)}
 </style>

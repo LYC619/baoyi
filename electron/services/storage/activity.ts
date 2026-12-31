@@ -10,6 +10,7 @@
  */
 
 import fs from 'node:fs'
+import fsp from 'node:fs/promises'
 import path from 'node:path'
 
 /** 会随使用被改写的配置 / 状态文件。刻意不含 .dll .exe —— 那些只随版本更新变 */
@@ -18,6 +19,9 @@ const CONFIG_EXTS = new Set([
   '.json', '.xml', '.yml', '.yaml', '.toml',
   '.dat', '.db', '.sqlite', '.log', '.history', '.bak'
 ])
+
+/** 绿色软件常把配置/状态写在这些一级子目录里 */
+const CONFIG_SUBDIRS = new Set(['data', 'config', 'configs', 'profile', 'profiles', 'settings', 'userdata', 'logs'])
 
 /** 一层目录最多看多少个文件。撞上塞了几万个文件的目录时不至于把注册拖死 */
 const MAX_ENTRIES = 400
@@ -65,4 +69,62 @@ export function readExternalActiveAt(exePath: string): number {
  */
 function sane(ts: number): number {
   return ts > 0 && ts <= Date.now() ? ts : 0
+}
+
+async function mtimeOfAsync(file: string): Promise<number> {
+  try {
+    return Math.floor((await fsp.stat(file)).mtimeMs)
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * 异步读取软件目录及常见一级配置子目录（data / config / profile / settings 等）里配置文件的最新 mtime。
+ * 供后台外部活跃度刷新使用，不阻塞主线程。
+ */
+export async function readExternalActiveAtAsync(exePath: string): Promise<number> {
+  const dir = path.dirname(exePath)
+  let latest = await mtimeOfAsync(exePath)
+
+  let entries: fs.Dirent[]
+  try {
+    entries = await fsp.readdir(dir, { withFileTypes: true })
+  } catch {
+    return sane(latest)
+  }
+
+  let seen = 0
+  const subdirs: string[] = []
+  for (const entry of entries) {
+    if (++seen > MAX_ENTRIES) break
+    if (entry.isDirectory()) {
+      if (CONFIG_SUBDIRS.has(entry.name.toLowerCase())) {
+        subdirs.push(path.join(dir, entry.name))
+      }
+      continue
+    }
+    if (!entry.isFile()) continue
+    if (!CONFIG_EXTS.has(path.extname(entry.name).toLowerCase())) continue
+    const t = await mtimeOfAsync(path.join(dir, entry.name))
+    if (t > latest) latest = t
+  }
+
+  for (const sub of subdirs.slice(0, 6)) {
+    let subEntries: fs.Dirent[]
+    try {
+      subEntries = await fsp.readdir(sub, { withFileTypes: true })
+    } catch {
+      continue
+    }
+    let subSeen = 0
+    for (const entry of subEntries) {
+      if (++subSeen > 120) break
+      if (!entry.isFile()) continue
+      if (!CONFIG_EXTS.has(path.extname(entry.name).toLowerCase())) continue
+      const t = await mtimeOfAsync(path.join(sub, entry.name))
+      if (t > latest) latest = t
+    }
+  }
+  return sane(latest)
 }

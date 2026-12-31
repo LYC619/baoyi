@@ -22,8 +22,11 @@ import DocumentCanvas from '@/components/workspace/DocumentCanvas.vue'
 import ReaderHeader, { type ReaderSettingsModel } from '@/components/workspace/ReaderHeader.vue'
 import ReaderAnnotationsSidebar from '@/components/workspace/ReaderAnnotationsSidebar.vue'
 import { useArchiveAssistant } from '@/composables/useArchiveAssistant'
+import { getActivePinia } from 'pinia'
+import { useSettingsStore } from '@/stores/settings'
+import { isDarkAppTheme } from '@/utils/themes'
 import { confirmDialog } from '@/composables/useDialog'
-import ProjectDialog from '@/components/project/ProjectDialog.vue'
+import BaseDialog from '@/components/ui/BaseDialog.vue'
 import { workspace, plain, returnPath } from '@/utils/workspace-api'
 import type {
   DocumentItem,
@@ -90,6 +93,7 @@ function setDocumentSavedEncoding(docId: string, encoding: string) {
 }
 
 const storedUi = loadStoredUiPrefs()
+const settingsStore = getActivePinia() ? useSettingsStore() : null
 const archiveAssistant = useArchiveAssistant()
 const props = defineProps<{ id: string }>()
 const router = useRouter()
@@ -118,14 +122,22 @@ const unsaved = ref(false)
 
 const novelIndex = ref<NovelIndexResult | null>(null)
 const currentChapterIndex = ref(0)
+const storedLineHeight = Number(storedUi.lineHeight)
 const readerSettings = ref<ReaderSettingsModel>({
   fontSize: 18,
-  lineHeight: storedUi.lineHeight && storedUi.lineHeight >= 1.4 && storedUi.lineHeight <= 2.6 ? storedUi.lineHeight : 1.8,
-  theme: storedUi.theme && ['light', 'sepia', 'eye', 'dark'].includes(storedUi.theme) ? storedUi.theme : 'light',
+  lineHeight: Number.isFinite(storedLineHeight) && storedLineHeight >= 1.4 && storedLineHeight <= 2.6 ? Number(storedLineHeight.toFixed(1)) : 1.8,
+  theme: storedUi.theme && ['auto', 'light', 'sepia', 'eye', 'dark'].includes(storedUi.theme) ? storedUi.theme : 'auto',
   encoding: getDocumentSavedEncoding(props.id),
   immersive: false,
   pdfFit: storedUi.pdfFit === 'page' ? 'page' : 'width',
 })
+const resolvedReaderSettings = computed<ReaderSettingsModel>(() => ({
+  ...readerSettings.value,
+  theme:
+    readerSettings.value.theme === 'auto'
+      ? (isDarkAppTheme(settingsStore?.settings.theme ?? 'dark') ? 'dark' : 'light')
+      : readerSettings.value.theme
+}))
 const settingsOpen = ref(false)
 
 function persistUiPrefs() {
@@ -143,15 +155,33 @@ function onChapterChange(idx: number) {
 }
 
 function updateReaderSettings(patch: Partial<ReaderSettingsModel>) {
-  Object.assign(readerSettings.value, patch)
-  persistUiPrefs()
-  if (patch.fontSize !== undefined && typeof workspace.preferences?.save === 'function') {
-    void workspace.preferences.save('document', { fontSize: patch.fontSize }).catch(() => {
-      // best-effort
-    })
+  const normalized: Partial<ReaderSettingsModel> = { ...patch }
+  if (normalized.fontSize !== undefined) {
+    const n = Number(normalized.fontSize)
+    if (Number.isFinite(n)) normalized.fontSize = Math.min(28, Math.max(12, Math.round(n)))
+    else delete normalized.fontSize
   }
-  if (patch.encoding !== undefined) {
-    setDocumentSavedEncoding(props.id, patch.encoding)
+  if (normalized.lineHeight !== undefined) {
+    const n = Number(normalized.lineHeight)
+    if (Number.isFinite(n)) normalized.lineHeight = Math.min(2.6, Math.max(1.4, Number(n.toFixed(1))))
+    else delete normalized.lineHeight
+  }
+  Object.assign(readerSettings.value, normalized)
+  persistUiPrefs()
+  if (typeof workspace.preferences?.save === 'function') {
+    const dbPatch: Record<string, unknown> = {}
+    if (normalized.fontSize !== undefined) dbPatch.fontSize = normalized.fontSize
+    if (normalized.lineHeight !== undefined) dbPatch.lineHeight = normalized.lineHeight
+    if (normalized.theme !== undefined) dbPatch.readerTheme = normalized.theme
+    if (normalized.pdfFit !== undefined) dbPatch.pdfFit = normalized.pdfFit
+    if (Object.keys(dbPatch).length > 0) {
+      void workspace.preferences.save('document', dbPatch).catch(() => {
+        // best-effort
+      })
+    }
+  }
+  if (normalized.encoding !== undefined) {
+    setDocumentSavedEncoding(props.id, normalized.encoding)
   }
 }
 
@@ -280,6 +310,13 @@ async function load() {
     if (result === STALE || !result || lifetime.signal.aborted) return
     const { value, notes, preferences, c, index, contentFailure, savedEnc } = result
     readerSettings.value.fontSize = preferences.fontSize
+    if (Number.isFinite(preferences.lineHeight)) readerSettings.value.lineHeight = preferences.lineHeight
+    if (['auto', 'light', 'sepia', 'eye', 'dark'].includes(preferences.readerTheme)) {
+      readerSettings.value.theme = preferences.readerTheme
+    }
+    if (preferences.pdfFit === 'page' || preferences.pdfFit === 'width') {
+      readerSettings.value.pdfFit = preferences.pdfFit
+    }
     readerSettings.value.encoding = savedEnc || 'auto'
     item.value = value
     annotations.value = notes
@@ -320,6 +357,7 @@ async function savePosition() {
   try {
     await workspace.documents.position(id, loc, count)
     if (position.value.page === loc.page && position.value.offset === loc.offset) unsaved.value = false
+    if (!disposed && error.value.startsWith(tr("阅读位置未保存："))) error.value = ''
   } catch (e) {
     if (!disposed) error.value = tr("阅读位置未保存：") + errorMessage(e)
   }
@@ -401,6 +439,7 @@ function selectionChanged() {
   if (!window.getSelection?.()?.toString().trim() && !editing.value) quote.value = ''
 }
 function onReaderKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return
   if ((event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey && event.key.toLowerCase() === 'f') {
     if (supported.value && content.value && !['png', 'jpg', 'jpeg'].includes(item.value?.format || '')) {
       event.preventDefault()
@@ -414,8 +453,37 @@ function onReaderKeydown(event: KeyboardEvent) {
     }
   }
   if (event.key === 'Escape') {
-    clearSelection()
-    settingsOpen.value = false
+    if (document.querySelector('dialog[open]')) return
+    if (quote.value || settingsOpen.value || editing.value) {
+      clearSelection()
+      settingsOpen.value = false
+      editing.value = null
+    } else if (readerSettings.value.immersive) {
+      readerSettings.value.immersive = false
+    }
+    return
+  }
+  if (event.ctrlKey || event.metaKey || event.altKey || document.querySelector('dialog[open]')) return
+  const target = event.target as HTMLElement | null
+  if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) return
+  if (event.key === '[' && novelIndex.value && currentChapterIndex.value > 0) {
+    event.preventDefault()
+    void canvas.value?.prevChapter()
+  } else if (event.key === ']' && novelIndex.value && currentChapterIndex.value < novelIndex.value.chapters.length - 1) {
+    event.preventDefault()
+    void canvas.value?.nextChapter()
+  } else if (event.key.toLowerCase() === 'f') {
+    event.preventDefault()
+    updateReaderSettings({ immersive: !readerSettings.value.immersive })
+  } else if (event.key.toLowerCase() === 'b' && supported.value && content.value) {
+    event.preventDefault()
+    void bookmark()
+  } else if (event.key.toLowerCase() === 't' && supported.value && content.value) {
+    event.preventDefault()
+    toggleToc()
+  } else if (event.key.toLowerCase() === 'n') {
+    event.preventDefault()
+    toggleSide()
   }
 }
 onMounted(() => {
@@ -681,12 +749,12 @@ function onFitPdf(mode: 'width' | 'page') {
       <Minimize2 :size="16" />{{ $t("退出全屏") }}</button>
 
     <p v-if="error" class="ws-error reader-toast" role="alert">
-      {{ $systemMessage(error) }}
+      <span class="reader-toast__text">{{ $systemMessage(error) }}</span>
       <button v-if="unsaved" type="button" class="ws-button" @click="savePosition">{{ $t("重试保存位置") }}</button>
       <button type="button" class="ws-icon" :aria-label="$t('关闭错误')" @click="error = ''">×</button>
     </p>
     <p v-else-if="message" class="ws-notice reader-toast" role="status">
-      {{ message }}
+      <span class="reader-toast__text">{{ message }}</span>
       <button type="button" class="ws-icon" :aria-label="$t('关闭提示')" @click="message = ''">×</button>
     </p>
 
@@ -724,7 +792,7 @@ function onFitPdf(mode: 'width' | 'page') {
         :toc="toc"
         :annotations="annotations"
         :novel-index="novelIndex"
-        :reader-settings="readerSettings"
+        :reader-settings="resolvedReaderSettings"
         @selection="capture"
         @position="changedLocation"
         @annotation="fromHighlight"
@@ -782,7 +850,7 @@ function onFitPdf(mode: 'width' | 'page') {
       />
     </div>
 
-    <ProjectDialog
+    <BaseDialog
       v-if="editing"
       :title="editing.id ? $t('编辑标注') : $t('补充想法')"
       :busy="busy"
@@ -805,7 +873,7 @@ function onFitPdf(mode: 'width' | 'page') {
           <button class="ws-button primary" form="annotation-form" type="submit" :disabled="busy">{{ $t("保存标注") }}</button>
         </div>
       </template>
-    </ProjectDialog>
+    </BaseDialog>
   </main>
 </template>
 
@@ -867,17 +935,44 @@ function onFitPdf(mode: 'width' | 'page') {
 }
 .reader-toast {
   position: absolute;
-  bottom: 12px;
-  left: 20px;
+  bottom: 16px;
+  right: 20px;
   z-index: 40;
-  border: 1px solid var(--divider);
+  margin: 0;
+  background: var(--bg-elevated);
+  color: var(--text-main);
+  border: 1px solid var(--divider-strong);
   box-shadow: var(--shadow-pop);
-  border-radius: var(--radius-btn);
-  padding: 8px 12px;
-  font-size: 12px;
-  max-width: calc(100% - 40px);
+  border-radius: var(--radius-pop);
+  padding: 10px 14px;
+  font-size: 12.5px;
+  line-height: 1.5;
+  max-width: min(460px, calc(100% - 40px));
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+}
+.reader-toast__text {
+  flex: 1;
+  min-width: 0;
+}
+.reader-toast.ws-error {
+  background: color-mix(in srgb, var(--danger) 14%, var(--bg-elevated));
+  border-color: color-mix(in srgb, var(--danger) 48%, var(--divider-strong));
+  color: var(--text-main);
+}
+.reader-toast.ws-error .ws-icon:hover {
+  background: var(--danger-bg);
+  color: var(--danger);
+}
+.reader-toast.ws-notice {
+  background: var(--bg-elevated);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--divider-strong));
+  color: var(--text-main);
+}
+.reader-toast .ws-button {
+  flex: none;
+  padding: 4px 10px;
+  font-size: 12px;
 }
 </style>

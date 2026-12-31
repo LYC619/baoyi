@@ -59,7 +59,7 @@ watch(src, () => (failed.value = false))
   display: grid;
   place-items: center;
   background: var(--tag-bg);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-size: calc(var(--s) * 0.42);
   font-weight: 500;
 }

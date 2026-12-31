@@ -22,7 +22,10 @@
  * 而解错的简介和演员表要等到界面上显示出来才有人发现。
  */
 
+import fs from 'node:fs'
+import path from 'node:path'
 import { XMLParser } from 'fast-xml-parser'
+import type { VideoBundle } from '../../../src/types/video-library.ts'
 
 /* ============================== 输出形状 ============================== */
 
@@ -68,7 +71,7 @@ export interface NfoData {
   /** 十分制。nfo 里可能是任意满分制，已按 `max` 折算过 */
   rating: number
   votes: number
-  /** 用户自己打的分，和刮削来的 rating 分开 */
+  /** 用户自己打的分，和补全资料来的 rating 分开 */
   user_rating: number
 
   /** 片长，分钟。0 = 没写 */
@@ -330,7 +333,7 @@ function round1(n: number): number {
  * - **纯 URL 的 nfo**：整个文件就一行
  *   `https://www.imdb.com/title/tt0111161/`。这是 Kodi 明确支持的写法，
  *   老库里很多。抠出 id 当结果，比丢掉强得多 —— 有了 id，
- *   Step 5 的刮削就是一次精确查询而不是一次搜索。
+ *   Step 5 的补全资料就是一次精确查询而不是一次搜索。
  * - **XML 前面有垃圾**：某些工具会在 XML 前面塞注释或空行甚至 BOM。
  */
 export function parseNfo(raw: string): NfoData | null {
@@ -374,7 +377,7 @@ export function parseNfo(raw: string): NfoData | null {
  * 被手改坏的 nfo 会「解析成功」，标题在，id 却悄悄没了 —— 上面那个
  * try/catch 根本等不到。
  *
- * 而 id 是整个 nfo 里最值钱的字段：有它，Step 5 的刮削是一次精确查询；
+ * 而 id 是整个 nfo 里最值钱的字段：有它，Step 5 的补全资料是一次精确查询；
  * 没它就退回搜索加猜。所以宁可多扫一遍原文。
  *
  * 只在**一个 id 都没有**时才做，不覆盖已解析出来的值 —— 正常解析的结果
@@ -504,4 +507,94 @@ function extractActors(node: unknown): NfoActor[] {
       }
     })
     .filter((a) => a.name !== '')
+}
+
+/* ============================== 通用 .nfo 读写互通（Emby / Jellyfin / Kodi） ============================== */
+
+const MAX_NFO_BYTES = 2 * 1024 * 1024
+
+function escapeXml(value: string): string {
+  return String(value || '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;')
+}
+
+/** 从作品目录读取通用的 tvshow.nfo / movie.nfo，复用既有 parseNfo */
+export function readDirectoryNfo(directory: string): NfoData | null {
+  for (const name of ['tvshow.nfo', 'movie.nfo']) {
+    const file = path.join(directory, name)
+    if (!fs.existsSync(file)) continue
+    try {
+      const stat = fs.statSync(file)
+      if (!stat.isFile() || stat.size > MAX_NFO_BYTES) continue
+      const parsed = parseNfo(fs.readFileSync(file, 'utf8'))
+      if (parsed && parsed.kind !== 'unknown') return parsed
+    } catch {
+      /* best-effort */
+    }
+  }
+  return null
+}
+
+/** 按 Kodi / Emby / Jellyfin 规范导出通用 movie.nfo / tvshow.nfo */
+export function formatVideoNfo(bundle: VideoBundle): { fileName: 'movie.nfo' | 'tvshow.nfo'; content: string } {
+  const isSeries = bundle.work.video_type === 'series' || bundle.items.length > 1
+  const rootTag = isSeries ? 'tvshow' : 'movie'
+  const fileName = isSeries ? 'tvshow.nfo' : 'movie.nfo'
+  const lines: string[] = [
+    '<?xml version="1.0" encoding="utf-8" standalone="yes"?>',
+    '<!-- baoyi-managed -->',
+    `<${rootTag}>`,
+    `  <title>${escapeXml(bundle.work.title)}</title>`
+  ]
+  if (bundle.work.name_en) lines.push(`  <originaltitle>${escapeXml(bundle.work.name_en)}</originaltitle>`)
+  if (bundle.work.description) lines.push(`  <plot>${escapeXml(bundle.work.description)}</plot>`)
+  if (bundle.work.category) lines.push(`  <genre>${escapeXml(bundle.work.category)}</genre>`)
+  for (const tag of bundle.work.tags || []) {
+    if (tag && tag !== bundle.work.category) lines.push(`  <tag>${escapeXml(tag)}</tag>`)
+  }
+  const tmdb = bundle.work.sources?.find(s => s.provider === 'tmdb')?.externalId
+  if (tmdb) lines.push(`  <uniqueid type="tmdb" default="true">${escapeXml(tmdb)}</uniqueid>`)
+  const imdb = bundle.work.sources?.find(s => s.provider === 'imdb')?.externalId
+  if (imdb) lines.push(`  <uniqueid type="imdb">${escapeXml(imdb)}</uniqueid>`)
+  lines.push(`  <uniqueid type="baoyi">${escapeXml(bundle.bundle_id)}</uniqueid>`)
+  lines.push(`</${rootTag}>`, '')
+  return { fileName, content: lines.join('\n') }
+}
+
+export function writeVideoNfo(directory: string, bundle: VideoBundle, options?: { overwrite?: boolean }): string | null {
+  const { fileName, content } = formatVideoNfo(bundle)
+  const dir = path.resolve(directory)
+  const target = path.join(dir, fileName)
+  if (fs.existsSync(target)) {
+    const stat = fs.lstatSync(target)
+    if (stat.isSymbolicLink() || !stat.isFile()) return null
+    if (!options?.overwrite) {
+      try {
+        const existing = stat.size <= MAX_NFO_BYTES ? fs.readFileSync(target, 'utf8') : ''
+        const isManaged = existing.includes('<!-- baoyi-managed -->') || existing.includes('<uniqueid type="baoyi">')
+        if (!isManaged) return null
+      } catch {
+        return null
+      }
+    }
+  }
+  const tmp = path.join(dir, `.${fileName}.tmp-${Date.now()}-${Math.random().toString(16).slice(2)}`)
+  let fd: number | undefined
+  try {
+    fd = fs.openSync(tmp, 'wx')
+    fs.writeFileSync(fd, content, 'utf8')
+    fs.fsyncSync(fd)
+    fs.closeSync(fd)
+    fd = undefined
+    fs.renameSync(tmp, target)
+  } finally {
+    if (fd !== undefined) fs.closeSync(fd)
+    if (fs.existsSync(tmp)) { try { fs.unlinkSync(tmp) } catch { /* best-effort */ } }
+  }
+  return target
 }

@@ -83,7 +83,7 @@ try {
     const snapshot = JSON.stringify(catalogue.get(id))
     pages.set(base + '/film/a', html(film('wrong', { contentUrl: '/wrong.mp4' })))
     await assert.rejects(() => online.detail({ sourceId: id, entryId: first }), /对应作品/)
-    pages.set(base + '/list', '<h1>unsupported</h1>'); await assert.rejects(() => online.refresh(id), /VideoObject/)
+    pages.set(base + '/list', '<h1>unsupported</h1>'); await assert.rejects(() => online.refresh(id), /未能从此网页读取视频资料/)
     pages.delete(base + '/list'); await assert.rejects(() => online.refresh(id), /404/)
     assert.equal(JSON.stringify(catalogue.get(id)), snapshot)
   })
@@ -92,7 +92,7 @@ try {
       { '@type': 'VideoObject', name: '当前作品', contentUrl: '/right.webm' },
       { '@type': 'VideoObject', name: '推荐作品', contentUrl: '/wrong.webm' }
     ]))
-    await assert.rejects(() => online.detail({ sourceId: id, entryId: first }), /对应作品|VideoObject/)
+    await assert.rejects(() => online.detail({ sourceId: id, entryId: first }), /对应作品|未能从此网页读取视频资料/)
     assert.equal(catalogue.entry(id, first).entry.mediaUrl, base + '/right.webm')
   })
   await test('size limit checks declared size and streamed bytes', async () => {

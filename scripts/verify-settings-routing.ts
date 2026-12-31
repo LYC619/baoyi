@@ -20,7 +20,9 @@ for (const { key } of MODULE_TABS) {
 assert.equal(settingsModule('wrong', 'search', 'game'), 'game')
 assert.equal(settingsModule(undefined, 'project', 'software'), 'project')
 assert.equal(settingsModule('video', 'organize', 'video'), 'video')
-assert.equal(settingsModule(undefined, 'organize', 'video'), 'software')
+assert.equal(settingsModule(undefined, 'organize', 'video'), 'video')
+assert.equal(settingsModule(undefined, 'organize', 'game'), 'game')
+assert.equal(settingsModule(undefined, 'organize', 'personal'), 'software')
 assert.equal(settingsModule(undefined, 'downloads', 'game'), 'video')
 assert.equal(settingsModule(undefined, 'saves', 'software'), 'game')
 assert.equal(settingsModule(undefined, 'document', 'software'), 'document')
@@ -107,12 +109,14 @@ for (const [mode, preferred, expected] of [['all', 'zh-CN', 'zh-CN'], ['all', 'e
     './library-backup.ts': { assertLibraryIdle() {} },
     '../services/system/lifecycle.ts': { stopServices: async (...actions: (() => unknown)[]) => { for (const action of actions) await action() } },
     '../services/storage/reset-files.ts': { removeProfileEntry: async () => {} },
-    '../services/storage/database': { getDb: () => ({}), resetData: (value: string) => { resets++; if (value === 'all') settings = { ...settings, language: 'system' }; return 'reset complete' } },
+    '../services/storage/database': { vaultDir: () => '/mock-vault', getDb: () => ({}), resetData: (value: string) => { resets++; if (value === 'all') settings = { ...settings, language: 'system' }; return 'reset complete' } },
     '../services/storage/settings-store.ts': { getSettings: () => settings, patchSettings: (_db: unknown, patch: Record<string, unknown>) => { settings = { ...settings, ...patch }; return settings } },
     '../services/hanime/hanime-browser.ts': { createHanimeBrowser: () => ({ close() {} }) },
     './archive.ts': { closeArchiveAssistant: async () => {} },
     './video-preview.ts': { closeVideoPreview() {} },
-    './comic-ingest.ts': { reopenComicIngest() {}, stopComicIngest: async () => {} }
+    './comic-ingest.ts': { reopenComicIngest() {}, stopComicIngest: async () => {} },
+    '../kinds/image/protocol.ts': { clearImageThumbnailCache: async () => {} },
+    '../kinds/image/download-target.ts': { validateDownloadRoot: async (v: string) => v }
   })
   const load = createRendererLoader(mocks)
   const i18n = load('src/i18n/index.ts')

@@ -5,20 +5,19 @@ import { latestOnly, STALE } from '@/composables/latestOnly'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import {
-  Archive,
-  ArchiveRestore,
   ArrowLeft,
   Download,
-  ExternalLink,
+  FolderInput,
   FolderOpen,
-  Loader2,
-  MoreHorizontal,
-  Pencil,
+  Globe,
+  Link2,
   Play,
   RefreshCw,
+  Sparkles,
   Trash2,
 } from 'lucide-vue-next'
-import DownloadPanel from '@/components/video/DownloadPanel.vue'
+import UnifiedVideoPlayer, { type UnifiedPlayerEpisode } from '@/components/video/UnifiedVideoPlayer.vue'
+import VideoCollectDialog, { type CollectDialogChoice } from '@/components/video/VideoCollectDialog.vue'
 import VideoSourceDialog from '@/components/video/VideoSourceDialog.vue'
 import VideoRemovalDialog from '@/components/video/VideoRemovalDialog.vue'
 import VideoItems from '@/components/video/VideoItems.vue'
@@ -28,7 +27,6 @@ import VideoEpisodeReadingPanel from '@/components/video/VideoEpisodeReadingPane
 import VideoFilesInfoTab from '@/components/video/VideoFilesInfoTab.vue'
 import ResourceBacklinksPanel from '@/components/workspace/ResourceBacklinksPanel.vue'
 import OrganizePanel from '@/components/video/OrganizePanel.vue'
-import CollectionNameDialog from '@/components/video/CollectionNameDialog.vue'
 import EpisodeArtworkDialog from '@/components/video/EpisodeArtworkDialog.vue'
 import { confirmDialog } from '@/composables/useDialog'
 import { useVideoWorkflow } from '@/composables/useVideoWorkflow'
@@ -37,11 +35,13 @@ import { useToast } from '@/composables/useToast'
 import { reidentifyVideo, useMediaScan } from '@/composables/useMediaScan'
 import { useVideoStore } from '@/stores/video'
 import type { Episode, VideoItem, WatchStatus } from '@/types'
+import type { VideoSourcePlayInfo } from '@/types/video-source'
 import type { VideoWorkContent, VideoWorkLibrary } from '@/types/video-workflow'
 import { registeredVideoContent } from '@/utils/video-content'
-import { errorMessage, videoTitle } from '@/utils'
+import { errorMessage, plain, videoTitle } from '@/utils'
 
 const HENTAI_CATEGORY = '里番'
+const DEFAULT_VIDEO_CATEGORY = '其他'
 
 const props = defineProps<{ id: string }>()
 const router = useRouter()
@@ -49,11 +49,22 @@ const store = useVideoStore()
 const { success, error, toast } = useToast()
 
 const item = ref<VideoItem | null>(null)
-const episodes = ref<Episode[]>([])
-const loading = ref(true)
 const library = ref<VideoWorkLibrary | null>(null)
-const checking = ref(false)
-const editing = ref(false)
+const episodes = ref<Episode[]>([])
+const loading = ref(true), checking=ref(false)
+const sourceName = ref('')
+const primary = computed(()=>item.value?.remote_source_id ? library.value?.sources?.find(s=>s.provider===item.value?.remote_source_id) : library.value?.sources?.[0])
+const sourceId = computed(()=>item.value?.remote_source_id || primary.value?.provider || (item.value?.hanime_id ? 'hanime' : ''))
+const remoteId = computed(()=>item.value?.remote_id || (primary.value?.scope==='work' || sourceId.value==='hanime' ? primary.value?.externalId : '') || (sourceId.value==='hanime' && item.value?.hanime_id) || '')
+const sourceUrl = computed(()=>[primary.value?.pageUrl,item.value?.official_url,sourceId.value==='hanime'?hanimeUrl.value:''].find(url=>url && URL.canParse(url) && /^https?:\/\//i.test(url)) || '')
+const readSourceName = latestOnly(async (id:string)=>id ? (await window.baoyi.video.sources.list(true)).find(s=>s.id.toLowerCase()===id.toLowerCase())?.name : '')
+watch(sourceId,async id=>{
+  sourceName.value=''
+  try {
+    const name=await readSourceName(id)
+    if(name!==STALE)sourceName.value=name || (id==='hanime'?'Hanime':id?tr('在线来源'):'')
+  } catch(cause){error(errorMessage(cause))}
+})
 const activeTab = ref<'contents' | 'description' | 'notes' | 'files'>('contents')
 const sourceOpen = ref(false)
 const removalEpisode = ref('')
@@ -65,10 +76,10 @@ const selectedEpisode = computed(
   () => library.value?.contents.find((episode) => episode.id === selectedEpisodeId.value) ?? null
 )
 const detailTabs = computed(() => [
-  { id: 'contents' as const, label: tr('作品内容'), count: library.value?.contents.length || 0 },
-  { id: 'description' as const, label: tr('剧情简介') },
-  { id: 'notes' as const, label: tr('个人笔记') },
-  { id: 'files' as const, label: tr('文件与资料') },
+  { id:'contents' as const,label:tr('作品内容'),count:episodes.value.length },
+  { id:'description' as const,label:tr('简介') },
+  { id:'notes' as const,label:tr('笔记') },
+  { id:'files' as const,label:tr('文件与信息') },
 ])
 
 watch(
@@ -109,27 +120,16 @@ function tabKeydown(event: KeyboardEvent): void {
 }
 
 const busyEpisode = ref('')
-async function scrapeSelected(): Promise<void> {
-  const ep = selectedEpisode.value
-  const source =
-    ep?.source_url?.trim() ||
-    ep?.sources?.[0]?.pageUrl?.trim() ||
-    ep?.sources?.[0]?.externalId?.trim() ||
-    ''
-  if (!ep || !source) {
-    sourceOpen.value = true
-    return
-  }
-  busyEpisode.value = ep.id
+async function scrapeSelected(work=false) {
+  if(busyEpisode.value)return
+  const id=work || episodes.value.length<2 ? undefined : selectedEpisode.value?.id
+  busyEpisode.value=id || props.id
   try {
-    const result = await window.baoyi.video.scrapeEpisode(props.id, ep.id, source)
+    const result=await window.baoyi.video.scrapeEpisode(props.id,id)
     await refreshLibrary()
-    success(result.warnings.length ? tr("资料已更新；") + result.warnings[0] : tr("已更新本集资料与图片"))
-  } catch (e) {
-    error(errorMessage(e))
-  } finally {
-    busyEpisode.value = ''
-  }
+    if(result.warnings.length)toast(result.warnings.join('；'))
+    else success(tr('资料已更新'))
+  } catch(cause){error(errorMessage(cause))} finally {busyEpisode.value=''}
 }
 
 async function pickEpisodeImage(role: 'poster' | 'thumbnail'): Promise<void> {
@@ -170,7 +170,7 @@ async function persistEpisode(episodeId: string, patch: Partial<Episode>): Promi
 }
 
 const loadError = ref('')
-const moreMenu = ref<HTMLDetailsElement | null>(null)
+const organizeTrigger = ref<HTMLButtonElement | null>(null)
 const downloadFlow = computed(() => useVideoWorkflow(props.id))
 const itemHidden = computed(
   () =>
@@ -178,11 +178,7 @@ const itemHidden = computed(
     (!downloadFlow.value.privacyReady.value || downloadFlow.value.hideHentai.value)
 )
 const organizeMode = ref<'relocate' | 'history' | ''>('')
-const renameOpen = ref(false)
 const episodeArtworkOpen = ref(false)
-const episodeArtworkAvailable = computed(
-  () => !!library.value?.contents.some((episode) => episode.poster_path || episode.thumbnail_path)
-)
 const organizeReturnFocus = ref<HTMLElement | null>(null)
 
 watch(
@@ -190,7 +186,6 @@ watch(
   (hidden) => {
     if (hidden) {
       organizeMode.value = ''
-      renameOpen.value = false
       downloadFlow.value.reset()
     }
   },
@@ -271,52 +266,33 @@ async function checkFiles(): Promise<void> {
   checking.value = false
 }
 
-function openDownload(): void {
-  if (!item.value?.hanime_id) {
-    sourceOpen.value = true
-    return
-  }
-  const flow = downloadFlow.value
-  flow.open.value = true
-  if (!flow.draft.value) void flow.prepare()
-}
 
 function openOrganize(mode: 'relocate' | 'history'): void {
   if (!item.value || itemHidden.value) return
-  organizeReturnFocus.value = moreMenu.value?.querySelector('summary') ?? null
-  if (moreMenu.value) moreMenu.value.open = false
+  organizeReturnFocus.value = (document.activeElement instanceof HTMLElement ? document.activeElement : null) || organizeTrigger.value
   organizeMode.value = mode
 }
 
-function closeMore(event: KeyboardEvent): void {
-  if (event.key !== 'Escape' || !moreMenu.value?.open) return
-  event.preventDefault()
-  event.stopPropagation()
-  moreMenu.value.open = false
-  moreMenu.value.querySelector('summary')?.focus()
-}
-
-async function markWatched(content: VideoWorkContent | null, status: WatchStatus): Promise<void> {
-  if (content) await setEpisodeStatus(content, status)
-  else await save({ watch_status: status })
+async function markWatched(content: VideoWorkContent | null, status: WatchStatus) {
+  if (busyEpisode.value) return
+  if (content && !await setEpisodeStatus(content,status))return
+  if ((!content || episodes.value.length===1) && !await save({watch_status:status}))return
+  success(status==='watched'?tr('已标记为已看'):status==='unwatched'?tr('已标记为未看'):tr('观看状态已更新'))
   await refreshLibrary()
 }
 
 onMounted(() => {
-  editing.value = router.currentRoute?.value.query.edit === '1'
   void load()
-  unlistenLibrary = window.baoyi.video.onLibraryChanged((id) => {
+  const refresh = (id: string) => {
     if (!id || id === props.id) void refreshLibrary()
-  })
+  }
+  const unsubscribeLibrary = window.baoyi.video.onLibraryChanged(refresh)
+  const unsubscribeProgress = window.baoyi.video.onProgressChanged(refresh)
+  unlistenLibrary = () => { unsubscribeLibrary(); unsubscribeProgress() }
 })
 onBeforeUnmount(() => unlistenLibrary?.())
 
-watch(
-  () => router.currentRoute?.value.query.edit,
-  (value) => {
-    editing.value = value === '1'
-  }
-)
+
 watch(
   () => library.value?.contents,
   (contents) => {
@@ -341,11 +317,10 @@ watch(
       selectedEpisodeId.value = requestedEpisode
       activeTab.value = 'description'
     }
-    if (!selectedEpisodeId.value && contents.length === 1) selectedEpisodeId.value = contents[0].id
+    if (contents.length===1) selectedEpisodeId.value=''
   }
 )
 
-const title = computed(() => (item.value ? videoTitle(item.value) : ''))
 const posterBusy = ref(false)
 const videoScan = useMediaScan('video')
 const refreshingIdentify = ref(false)
@@ -396,6 +371,15 @@ async function clearPoster(): Promise<void> {
 async function reidentify(forceHentai: boolean): Promise<void> {
   if (!item.value || reidentifying.value) return
   const target = item.value
+  if (!forceHentai && (target.remote_source_id || target.hanime_id)) {
+    const proceed = await confirmDialog({
+      title: tr('确认使用 AI 识别本地文件'),
+      message: tr('该作品已关联在线来源，通常建议直接使用「从订阅源更新资料」。继续 AI 识别将按本地文件信息调用模型并消耗额度，是否继续？'),
+      confirmText: tr('继续 AI 识别'),
+      cancelText: tr('取消')
+    })
+    if (!proceed) return
+  }
   refreshingIdentify.value = true
   try {
     const updated = await reidentifyVideo(target, forceHentai)
@@ -422,29 +406,21 @@ function filterByTag(tag: string): void {
   void router.push({ name: 'video-home' })
 }
 
-async function changeType(value: string): Promise<void> {
-  if (!item.value) return
-  if (value === 'hentai') await save({ category: HENTAI_CATEGORY, media_kind: 'video' })
-  else if (value === 'other' || value === 'audio') {
-    await save({ media_kind: value, ...(item.value.category === HENTAI_CATEGORY ? { category: '其他' } : {}) })
-  } else if (value === 'movie' || value === 'series') {
-    await save({
-      video_type: value,
-      media_kind: 'video',
-      ...(item.value.category === HENTAI_CATEGORY ? { category: '其他' } : {}),
-    })
-  }
+async function saveClassification(patch:Partial<VideoItem>) {
+  const updated=await save(patch)
+  if(updated) await store.refreshCounts()
+  return updated
 }
-
-const { save, toggleArchive, reveal, copyPath } = useResourceDetail({
+const { save, reveal, copyPath } = useResourceDetail({
   item,
   reveal: (id) => window.baoyi.video.revealInFolder(id),
   update: (current, patch) => store.update(current.id, patch),
 })
 
-async function saveTags(raw: string): Promise<string | null> {
-  const tags = [...new Set(raw.split(/[,，、]/).map(tag => tag.trim()).filter(Boolean))].slice(0, 8)
-  return (await save({ tags }))?.tags.join('、') ?? null
+async function saveTags(input: string[]): Promise<string[] | null> {
+  const tags = [...new Set(input.map(tag => tag.trim()).filter(Boolean))]
+  if (tags.length > 50) { error(tr('每项资源最多保留 50 个标签')); return null }
+  return (await save({ tags }))?.tags ?? null
 }
 
 async function unprotect(fields: string[]): Promise<void> {
@@ -453,11 +429,11 @@ async function unprotect(fields: string[]): Promise<void> {
     const updated = await store.restoreScraped(item.value.id, fields)
     if (updated) item.value = updated
   } catch (err) {
-    error(tr("取消保留失败：{p0}", {p0: (errorMessage(err))}))
+    error(tr('恢复自动更新失败：')+errorMessage(err))
   }
 }
 
-async function setEpisodeStatus(e: Episode, status: WatchStatus): Promise<void> {
+async function setEpisodeStatus(e: Episode, status: WatchStatus) {
   if (busyEpisode.value) return
   busyEpisode.value = e.id
   try {
@@ -469,6 +445,7 @@ async function setEpisodeStatus(e: Episode, status: WatchStatus): Promise<void> 
     if (r.item) item.value = r.item
     store.merge(r.item)
     void store.refreshCounts()
+    return !!r.episode
   } catch (err) {
     error(tr("更新单集状态失败：{p0}", {p0: (errorMessage(err))}))
   } finally {
@@ -507,14 +484,6 @@ const playable = computed(() => !!resumeAsset.value)
 const presentCount = computed(
   () => library.value?.assets.filter((asset) => asset.role === 'video' && asset.state === 'present').length ?? 0
 )
-const playLabel = computed(() =>
-  (library.value?.contents.length ?? 0) > 1 && resumeContent.value
-    ? tr('播放 ') + (resumeContent.value.display_label || resumeContent.value.title || tr("内容"))
-    : tr('播放')
-)
-const playHint = computed(() =>
-  resumeAsset.value ? tr('用系统播放器打开：') + resumeAsset.value.path : tr('没有可用文件，请检查磁盘连接或重新定位文件')
-)
 
 async function play(): Promise<void> {
   if (!resumeAsset.value || playing.value) return
@@ -533,8 +502,10 @@ async function play(): Promise<void> {
 
 async function revealSub(target: string): Promise<void> {
   if (!item.value) return
-  const ok = await window.baoyi.video.revealSubtitle(item.value.id, target)
-  if (!ok) error(tr("未找到该字幕文件"))
+  try {
+    const ok = await window.baoyi.video.revealSubtitle(item.value.id, target)
+    if (!ok) error(tr('未找到该字幕文件'))
+  } catch (cause) { error(errorMessage(cause)) }
 }
 
 function openUrl(url: string): void {
@@ -549,27 +520,147 @@ const tmdbUrl = computed(() => {
 const doubanUrl = computed(() => (item.value?.douban_id ? `https://movie.douban.com/subject/${item.value.douban_id}/` : ''))
 const hanimeUrl = computed(() => (item.value?.hanime_id ? `https://hanime1.me/watch?v=${item.value.hanime_id}` : ''))
 
-function removeItem(): void {
-  removalWork.value = true
-}
-async function afterRemoval(): Promise<void> {
-  await store.reload()
-  if (removalWork.value || !(await window.baoyi.video.get(props.id))) {
-    success(tr("已从影视库移除"))
-    void router.push({ name: 'video-home' })
-    return
+const hasRemoteSource = computed(()=>!!sourceId.value)
+const removalTarget = computed(()=>library.value?.contents.find(ep=>ep.id===removalEpisode.value))
+const canReleaseLocal = computed(() => {
+  if (!remoteId.value || !library.value) return false
+  const hasSource = (ep: VideoWorkContent) => ep.sources.some(s => s.provider === sourceId.value && s.externalId) ||
+    (!ep.sources.length && item.value?.video_type==='movie' && library.value?.contents.length===1)
+  if (removalEpisode.value) return !!removalTarget.value && hasSource(removalTarget.value)
+  const local = library.value.contents.filter(hasVideo)
+  return local.every(hasSource) && library.value.assets.every(asset => asset.role !== 'video' || asset.state !== 'present' ||
+    local.some(ep => ep.assets.some(file => file.id === asset.id)))
+})
+
+const onlinePlayerOpen = ref(false)
+const onlinePlayerBusy = ref(false)
+const onlinePlayerError = ref('')
+const onlinePlayInfo = ref<VideoSourcePlayInfo | null>(null)
+const onlinePlayerEpisodes = ref<UnifiedPlayerEpisode[]>([])
+const onlinePlayerEpisodeId = ref('')
+const onlinePlayerStartAt = ref(0)
+
+const readOnline = latestOnly((id: string, episodeId?: string) => window.baoyi.video.sources.playResource(id, episodeId))
+async function playOnline(episodeId?: string): Promise<void> {
+  if (!item.value) return
+  onlinePlayerOpen.value = true
+  onlinePlayerBusy.value = true
+  onlinePlayerError.value = ''
+  onlinePlayInfo.value = null
+  const targetEpId = episodeId || selectedEpisodeId.value || undefined
+  try {
+    const res = await readOnline(item.value.id, targetEpId)
+    if (res === STALE) return
+    onlinePlayInfo.value = res
+    onlinePlayerEpisodes.value = res.episodes || []
+    onlinePlayerEpisodeId.value = res.localEpisodeId || targetEpId || ''
+    const matchedEp = res.episodes?.find((e) => e.id === onlinePlayerEpisodeId.value)
+    onlinePlayerStartAt.value = matchedEp ? matchedEp.positionSec : item.value.position_sec || 0
+  } catch (cause) {
+    onlinePlayerError.value = errorMessage(cause)
   }
-  await refreshLibrary()
+  onlinePlayerBusy.value = false
 }
 
-function viewCollection(name: string): void {
-  store.select({
-    kind: 'collection',
-    value: name,
-    ...(item.value?.category === HENTAI_CATEGORY ? { type: 'hentai' as const } : {}),
-  })
-  void router.push({ name: 'video-home' })
+function closeOnlinePlayer(): void {
+  onlinePlayerOpen.value = false
+  onlinePlayInfo.value = null
+  onlinePlayerError.value = ''
+  void refreshLibrary()
 }
+
+const downloadDialogOpen = ref(false)
+const downloadDialogBusy = ref(false)
+const downloadDialogError = ref('')
+
+const downloadEpisodeIds = ref<string[] | undefined>()
+const downloadEpisodes = ref<Array<{id:string;title:string;local:boolean}>>([])
+const readRemote = latestOnly((sid:string,id:string)=>window.baoyi.video.sources.detail(sid,id))
+const resolving=ref(false)
+async function openDownload(only?:VideoWorkContent){
+  if(!remoteId.value){error(tr('找不到对应的在线作品，请核对来源'));return}
+  downloadDialogError.value=''
+  const sid=sourceId.value
+  const cached=(library.value?.contents||[]).flatMap(ep=>{
+    const id=ep.sources.find(s=>s.provider===sid)?.externalId
+    return id?[{id,title:ep.title,local:hasVideo(ep)}]:[]
+  })
+  resolving.value=true
+  try {
+    const detail=sid.startsWith('catalogue:') ? null : await readRemote(sid,remoteId.value)
+    if(detail===STALE)return
+    downloadEpisodes.value=detail?.episodes.length?detail.episodes.map(ep=>({id:ep.id,title:ep.title,local:cached.some(c=>c.id===ep.id && c.local)})):cached
+  } catch(cause){
+    if(!cached.length){error(errorMessage(cause));return}
+    toast(tr('未能刷新分集，显示上次保存的列表：')+errorMessage(cause))
+    downloadEpisodes.value=cached
+  } finally {resolving.value=false}
+  const single = item.value?.video_type==='movie' && library.value?.contents.length===1 && !library.value.contents[0].sources.length
+  if (single && downloadEpisodes.value.length===1) downloadEpisodes.value[0].local=playable.value
+  const target=only?.sources.find(s=>s.provider===sid)?.externalId || (single && downloadEpisodes.value.length===1 ? downloadEpisodes.value[0].id : '')
+  if (only && single && !downloadEpisodes.value.length) {downloadEpisodeIds.value=undefined; downloadDialogOpen.value=true;return}
+  if(only && (!target || !downloadEpisodes.value.some(e=>e.id===target))){error(tr('这一集没有对应的在线地址，请刷新来源或改用本地播放'));return}
+  downloadEpisodeIds.value=target?[target]:downloadEpisodes.value.filter(e=>!e.local).map(e=>e.id)
+  downloadDialogOpen.value=true
+}
+async function confirmOnlineDownload(choice: CollectDialogChoice): Promise<void> {
+  const v = item.value
+  if (!v) return
+  const sid=sourceId.value, iid=remoteId.value
+  if (!sid || !iid) {
+    downloadDialogError.value = tr('当前作品未绑定可下载的在线源')
+    return
+  }
+  downloadDialogBusy.value = true
+  downloadDialogError.value = ''
+  try {
+    const res = await window.baoyi.video.sources.batchDownload(plain({
+      items: [{
+        sourceId: sid,
+        itemId: iid,
+        title: videoTitle(v),
+        episodeIds: choice.episodeIds,
+        coverUrl: v.remote_cover_url || undefined,
+        pageUrl: v.official_url || undefined,
+        description: v.description || undefined,
+        tags: [...(v.tags || [])]
+      }],
+      category: choice.category,
+      root:choice.root,sourceLabel:choice.quality,
+      collectionName: choice.collectionName || undefined,
+      tags: [...(choice.tags || [])]
+    }))
+    if (res.failed.length) {
+      downloadDialogError.value = res.failed.map((f) => f.error).join('；')
+      return
+    }
+    downloadDialogOpen.value = false
+    success(tr('已加入下载队列'))
+    downloadFlow.value.showRecords.value = true
+  } catch (cause) {
+    downloadDialogError.value = errorMessage(cause)
+  } finally {
+    downloadDialogBusy.value = false
+  }
+}
+
+
+async function afterRemoval(_detachedId: string, action: string): Promise<void> {
+  try {
+    await store.reload()
+    const stillThere = await window.baoyi.video.get(props.id)
+    if (!stillThere) {
+      success(tr('已从影视库移除'))
+      await router.push({ name: 'video-home' })
+      return
+    }
+    item.value = stillThere
+    success(action === 'files-only' || action === 'release-local' ? tr('已清理本地文件，库内记录已保留') : tr('已移除'))
+    await refreshLibrary()
+  } catch (cause) { error(errorMessage(cause)) }
+}
+
+
 </script>
 
 <template>
@@ -577,8 +668,8 @@ function viewCollection(name: string): void {
     <div v-if="loading" class="detail__state">{{ $t("载入中…") }}</div>
     <div v-else-if="!item || itemHidden" class="detail__state">
       <p role="status">{{ itemHidden ? $t('当前作品已隐藏。') : loadError || $t('这条记录不存在、已被移除或当前不可见。') }}</p>
-      <button v-if="loadError" type="button" class="btn btn--ghost" @click="load">{{ $t("重新加载") }}</button>
-      <button type="button" class="btn btn--ghost" @click="router.push({ name: 'video-home' })">{{ $t("返回影视库") }}</button>
+      <button v-if="loadError" type="button" class="btn btn--ghost" :title="$t('重新加载')" :aria-label="$t('重新加载')" @click="load">{{ $t("重新加载") }}</button>
+      <button type="button" class="btn btn--ghost" :title="$t('返回影视库')" :aria-label="$t('返回影视库')" @click="router.push({ name: 'video-home' })">{{ $t("返回影视库") }}</button>
     </div>
 
     <AudioDetail
@@ -587,113 +678,61 @@ function viewCollection(name: string): void {
       :item="item"
       :library="library"
       @refresh="refreshLibrary"
+      @organize="openOrganize('relocate')"
     />
 
     <template v-else>
       <header class="head">
-        <button type="button" class="btn btn--subtle" @click="router.push({ name: 'video-home' })">
-          <ArrowLeft :size="16" />{{ $t("返回影视库") }}</button>
-
+        <div class="head__left">
+          <button class="btn btn--ghost" :title="$t('返回影视库')" :aria-label="$t('返回影视库')" @click="router.push({name:'video-home'})"><ArrowLeft :size="16"/>{{ $t('返回') }}</button>
+          <span v-if="hasRemoteSource || item.storage_state !== 'remote'" class="head__sep" aria-hidden="true" />
+          <template v-if="hasRemoteSource">
+            <button class="btn btn--ghost" :disabled="resolving" :title="$t('选择分集和画质，下载到本地')" :aria-label="playable?$t('补齐分集'):$t('下载到本地')" @click="openDownload()"><Download :size="15"/>{{ playable?$t('补齐分集'):$t('下载到本地') }}</button>
+            <button class="btn btn--ghost" :disabled="!!busyEpisode" :title="$t('从已关联的订阅源更新作品资料与分集信息')" :aria-label="$t('从订阅源更新资料')" @click="scrapeSelected(true)"><RefreshCw :size="15"/>{{ $t('从订阅源更新资料') }}</button>
+          </template>
+          <template v-else-if="item.storage_state !== 'remote'">
+            <button class="btn btn--ghost" :title="$t('搜索作品或粘贴来源链接，绑定后可更新资料与补集')" :aria-label="$t('关联来源')" @click="sourceOpen=true"><Link2 :size="15"/>{{ $t('关联来源') }}</button>
+            <button class="btn btn--ghost" :disabled="reidentifying" :title="item.category===HENTAI_CATEGORY ? $t('按本地文件与里番资料库识别片名、封面和标签（将调用 AI 模型）') : $t('按本地文件名识别片名、封面与资料（将调用 AI 模型）')" :aria-label="$t('AI 识别')" @click="reidentify(item.category===HENTAI_CATEGORY)"><Sparkles :size="15"/>{{ $t('AI 识别') }}</button>
+          </template>
+        </div>
         <div class="head__actions">
-          <button
-            type="button"
-            class="btn btn--primary detail__play"
-            :disabled="playing || !playable"
-            :title="playHint"
-            @click="play"
-          >
-            <Play :size="14" />
-            {{ playing ? $t('正在打开…') : playLabel }}
-          </button>
-          <button type="button" class="btn btn--ghost" @click="reveal">
-            <FolderOpen :size="14" />{{ $t("打开所在文件夹") }}</button>
-          <button type="button" class="btn btn--ghost" @click="openDownload">
-            <Download :size="14" />{{ $t("下载 / 补齐内容") }}</button>
-          <details ref="moreMenu" class="head__more" @keydown="closeMore">
-            <summary class="btn btn--ghost" :aria-label="$t('更多作品操作')">
-              <MoreHorizontal :size="16" />{{ $t("更多") }}</summary>
-            <div class="head__moreMenu">
-              <button type="button" class="btn btn--ghost" @click="openOrganize('relocate')">
-                <FolderOpen :size="14" />{{ $t("目录管理 / 重新绑定") }}</button>
-              <button
-                v-if="library?.directory"
-                type="button"
-                class="btn btn--ghost"
-                @click="renameOpen = true; moreMenu && (moreMenu.open = false)"
-              >
-                <Pencil :size="14" />{{ $t("修改合集名称") }}</button>
-              <button
-                type="button"
-                class="btn btn--ghost"
-                :disabled="!tmdbUrl"
-                :title="tmdbUrl || $t('暂无 TMDB 条目')"
-                @click="openUrl(tmdbUrl)"
-              >
-                <ExternalLink :size="14" />
-                TMDB
-              </button>
-              <button
-                type="button"
-                class="btn btn--ghost"
-                :disabled="!doubanUrl"
-                :title="doubanUrl || $t('暂无豆瓣条目')"
-                @click="openUrl(doubanUrl)"
-              >
-                <ExternalLink :size="14" />{{ $t("豆瓣") }}</button>
-              <button v-if="hanimeUrl" type="button" class="btn btn--ghost" :title="hanimeUrl" @click="openUrl(hanimeUrl)">
-                <ExternalLink :size="14" />
-                Hanime
-              </button>
-              <button
-                v-if="item.official_url && item.official_url !== hanimeUrl"
-                type="button"
-                class="btn btn--ghost"
-                :title="item.official_url"
-                @click="openUrl(item.official_url)"
-              >
-                <ExternalLink :size="14" />{{ $t("来源页面") }}</button>
-              <button type="button" class="btn btn--ghost" :disabled="reidentifying" @click="reidentify(false)">
-                <component :is="reidentifying ? Loader2 : RefreshCw" :size="14" :class="{ spin: reidentifying }" />{{ $t("重新识别") }}</button>
-              <button
-                type="button"
-                class="btn btn--ghost"
-                :disabled="reidentifying"
-                :title="$t('按里番来源强制匹配资料')"
-                @click="reidentify(true)"
-              >
-                <component :is="reidentifying ? Loader2 : RefreshCw" :size="14" :class="{ spin: reidentifying }" />{{ $t("按里番匹配") }}</button>
-              <button type="button" class="btn btn--ghost" @click="toggleArchive">
-                <component :is="item.is_archived ? ArchiveRestore : Archive" :size="14" />
-                {{ item.is_archived ? $t('取消归档') : $t('归档') }}
-              </button>
-              <button type="button" class="btn btn--danger" @click="removeItem">
-                <Trash2 :size="14" />{{ $t("移除") }}</button>
-            </div>
-          </details>
+          <button class="btn detail__play" :class="playable?'btn--primary':'btn--ghost'" :disabled="playing || !playable" :title="playable ? $t('用外部播放器打开本地视频') : $t('尚未下载到本地，请使用在线播放或先下载')" :aria-label="$t('播放')" @click="play"><Play :size="15"/>{{ $t('播放') }}</button>
+          <button class="btn" :class="hasRemoteSource && !playable ? 'btn--primary' : 'btn--ghost'" :disabled="!hasRemoteSource" :title="hasRemoteSource ? $t('通过内置播放器在线播放并同步进度') : $t('未关联在线来源，可点击左侧「关联来源」绑定')" :aria-label="$t('在线播放')" @click="playOnline()"><Globe :size="15"/>{{ $t('在线播放') }}</button>
+          <button class="btn btn--ghost head__icon" :disabled="item.storage_state==='remote'" :title="item.storage_state==='remote' ? $t('纯在线收藏，尚无本地文件') : $t('打开所在文件夹')" :aria-label="$t('打开所在文件夹')" @click="reveal"><FolderOpen :size="16"/></button>
+          <button ref="organizeTrigger" class="btn btn--ghost head__icon" :disabled="item.storage_state==='remote'" :title="item.storage_state==='remote' ? $t('纯在线收藏，无本地文件可整理') : $t('移动 / 整理文件（含文件变动记录与撤销）')" :aria-label="$t('移动 / 整理文件')" @click="openOrganize('relocate')"><FolderInput :size="16"/></button>
+          <button class="btn btn--ghost head__icon trash" :title="$t('删除 / 清理（先预览后执行）')" :aria-label="$t('删除或清理')" @click="removalWork=true"><Trash2 :size="16"/></button>
         </div>
       </header>
+      <VideoSourceDialog v-if="sourceOpen" :item="item" @close="sourceOpen=false" @changed="refreshLibrary"/>
+      <VideoRemovalDialog v-if="removalEpisode || removalWork" :resource-ids="[item.id]" :episode-id="removalEpisode || undefined"
+        :can-release-local="canReleaseLocal" :has-local="removalTarget ? hasVideo(removalTarget) : playable" :can-detach="!!removalTarget && episodes.length>1 && hasVideo(removalTarget)"
+        @close="removalEpisode='';removalWork=false" @changed="afterRemoval"/>
+      <UnifiedVideoPlayer
+        v-if="onlinePlayerOpen"
+        :play-info="onlinePlayInfo"
+        :resource-id="item.id"
+        :episode-id="onlinePlayerEpisodeId"
+        :episodes="onlinePlayerEpisodes"
+        :start-at="onlinePlayerStartAt"
+        :busy="onlinePlayerBusy"
+        :error="onlinePlayerError"
+        @select-episode="playOnline"
+        @close="closeOnlinePlayer"
+      />
+      <VideoCollectDialog
+        v-if="downloadDialogOpen"
+        mode="download"
+        :source-id="sourceId" :item-id="remoteId" :episodes="downloadEpisodes" :selected-episode-ids="downloadEpisodeIds"
+        :titles="[videoTitle(item)]"
+        :default-category="item.category || DEFAULT_VIDEO_CATEGORY"
+        :default-collection="item.collection_name || ''"
+        :default-tags="item.tags || []"
+        :busy="downloadDialogBusy"
+        :error="downloadDialogError"
+        @close="downloadDialogOpen = false; downloadDialogError = ''"
+        @confirm="confirmOnlineDownload"
+      />
 
-      <VideoSourceDialog
-        v-if="sourceOpen"
-        :item="item"
-        :episodes="library?.contents || []"
-        :episode-id="selectedEpisodeId"
-        @close="sourceOpen = false"
-        @changed="refreshLibrary"
-      />
-      <VideoRemovalDialog
-        v-if="removalEpisode || removalWork"
-        :resource-ids="[item.id]"
-        :episode-id="removalEpisode || undefined"
-        @close="removalEpisode = ''; removalWork = false"
-        @changed="afterRemoval"
-      />
-      <CollectionNameDialog
-        v-if="renameOpen"
-        :item="item"
-        @close="renameOpen = false"
-        @changed="refreshLibrary"
-      />
       <EpisodeArtworkDialog
         v-if="episodeArtworkOpen"
         :item="item"
@@ -703,148 +742,24 @@ function viewCollection(name: string): void {
         @changed="refreshLibrary"
       />
 
-      <div class="body">
-        <div class="col col--main">
-          <VideoDetailHero
-            :item="item"
-            :library="library"
-            :editing="editing"
-            :poster-busy="posterBusy"
-            :episode-artwork-available="episodeArtworkAvailable"
-            :present-count="presentCount"
-            @update:editing="(v) => (editing = v)"
-            @save="save"
-            :save-tags="saveTags"
-            @change-type="changeType"
-            @filter-tag="filterByTag"
-            @copy-path="copyPath"
-            @fetch-poster="fetchPoster"
-            @pick-poster="pickPoster"
-            @clear-poster="clearPoster"
-            @open-episode-artwork="episodeArtworkOpen = true"
-            @poster-missing="store.markPosterMissing(item.id)"
-          />
-
-          <nav class="detail-tabs no-select" role="tablist" :aria-label="$t('影视详情')" @keydown="tabKeydown">
-            <button
-              v-for="tab in detailTabs"
-              :id="'video-tab-' + tab.id"
-              :key="tab.id"
-              type="button"
-              role="tab"
-              :aria-selected="activeTab === tab.id"
-              :aria-controls="'video-panel-' + tab.id"
-              :tabindex="activeTab === tab.id ? 0 : -1"
-              @click="activeTab = tab.id"
-            >
-              {{ tab.label }}<span v-if="tab.count">{{ tab.count }}</span>
-            </button>
-          </nav>
-
-          <div
-            id="video-panel-contents"
-            v-show="activeTab === 'contents'"
-            role="tabpanel"
-            aria-labelledby="video-tab-contents"
-            tabindex="0"
-          >
-            <VideoItems
-              :item="item"
-              :library="library"
-              :checking="checking"
-              :check-message="lastCheck"
-              :marking="!!busyEpisode"
-              :selected-id="selectedEpisodeId"
-              @select="showEpisode"
-              @remove="removalEpisode = $event.id"
-              @check="checkFiles"
-              @changed="refreshLibrary"
-              @watched="markWatched"
-            />
-          </div>
-
-          <VideoEpisodeReadingPanel
-            v-show="activeTab === 'description'"
-            mode="description"
-            :item="item"
-            :title="title"
-            :library="library"
-            :selected-episode="selectedEpisode"
-            :selected-episode-id="selectedEpisodeId"
-            :editing="editing"
-            :playing="playing"
-            :play-hint="playHint"
-            :busy-episode="busyEpisode"
-            @update:selected-episode-id="(id) => (selectedEpisodeId = id)"
-            @play="play"
-            @scrape-selected="scrapeSelected"
-            @open-source="sourceOpen = true"
-            @pick-episode-image="pickEpisodeImage"
-            @remove-episode="(id) => (removalEpisode = id)"
-            @save-episode="saveEpisode"
-            :save-work="save"
-            :save-episode="(id, patch) => saveEpisode(patch, id)"
-            @filter-tag="filterByTag"
-            @open-url="openUrl"
-          />
-
-          <VideoEpisodeReadingPanel
-            v-show="activeTab === 'notes'"
-            mode="notes"
-            :item="item"
-            :title="title"
-            :library="library"
-            :selected-episode="selectedEpisode"
-            :selected-episode-id="selectedEpisodeId"
-            :editing="editing"
-            :playing="playing"
-            :play-hint="playHint"
-            :busy-episode="busyEpisode"
-            @update:selected-episode-id="(id) => (selectedEpisodeId = id)"
-            @play="play"
-            @scrape-selected="scrapeSelected"
-            @open-source="sourceOpen = true"
-            @pick-episode-image="pickEpisodeImage"
-            @remove-episode="(id) => (removalEpisode = id)"
-            @save-episode="saveEpisode"
-            :save-work="save"
-            :save-episode="(id, patch) => saveEpisode(patch, id)"
-            @filter-tag="filterByTag"
-            @open-url="openUrl"
-          />
-
-          <VideoFilesInfoTab
-            v-show="activeTab === 'files'"
-            :item="item"
-            :library="library"
-            :collection-groups="
-              (item.category === HENTAI_CATEGORY ? store.counts.hentai_collections : store.counts.collections) || []
-            "
-            @reveal="reveal"
-            @open-organize="openOrganize"
-            @save="save"
-            @open-source="sourceOpen = true"
-            @view-collection="viewCollection"
-            @unprotect="unprotect"
-            @copy-path="copyPath"
-            @reveal-sub="revealSub"
-          />
-
-          <ResourceBacklinksPanel
-            v-show="activeTab === 'description' || activeTab === 'files'"
-            :resource-id="item.id"
-            style="margin-top: 16px"
-          />
-        </div>
-      </div>
+      <main class="body">
+        <VideoDetailHero :item="item" :library="library" :present-count="presentCount" :poster-busy="posterBusy" :source-name="sourceName" :source-url="sourceUrl" :tmdb-url="tmdbUrl" :douban-url="doubanUrl"
+          :save="saveClassification" :save-tags="saveTags" @open-url="openUrl" @filter-tag="filterByTag" @status="markWatched(episodes.length===1?library!.contents[0]:null,$event)"
+          @fetch-poster="fetchPoster" @pick-poster="pickPoster" @clear-poster="clearPoster" @episode-artwork="episodeArtworkOpen=true"/>
+        <nav class="detail-tabs" role="tablist" :aria-label="$t('作品详情')" @keydown="tabKeydown">
+          <button v-for="tab in detailTabs" :id="'video-tab-'+tab.id" :key="tab.id" role="tab" :aria-selected="activeTab===tab.id" :tabindex="activeTab===tab.id?0:-1" :aria-controls="'video-panel-'+tab.id" :title="tab.label" :aria-label="tab.label" @click="activeTab=tab.id">{{tab.label}}<small v-if="tab.count && tab.count>1">{{tab.count}}</small></button>
+        </nav>
+        <section v-if="activeTab==='contents'" id="video-panel-contents" role="tabpanel" aria-labelledby="video-tab-contents">
+          <VideoItems :item="item" :library="library" :checking="checking" :check-message="lastCheck" :marking="!!busyEpisode" :source-id="sourceId"
+            @online="playOnline($event.id)" @download="openDownload" @changed="refreshLibrary" @check="checkFiles" @watched="markWatched" @select="showEpisode" @remove="removalEpisode=$event.id"/>
+        </section>
+        <VideoEpisodeReadingPanel v-else-if="activeTab==='description' || activeTab==='notes'" :key="activeTab" :mode="activeTab" :item="item" :episodes="library?.contents || []" v-model:selected-episode-id="selectedEpisodeId" :bound="hasRemoteSource" :busy="!!busyEpisode" :save-work="save" :save-episode="saveEpisode" @scrape="scrapeSelected()" @artwork="pickEpisodeImage"/>
+        <template v-else>
+          <VideoFilesInfoTab :item="item" :library="library" :source-name="sourceName" :source-url="sourceUrl" @open-url="openUrl" @manage-source="sourceOpen=true" @reveal="reveal" @open-organize="openOrganize" @unprotect="unprotect" @copy-path="copyPath" @reveal-sub="revealSub"/>
+          <ResourceBacklinksPanel :resource-id="item.id" style="margin-top:16px"/>
+        </template>
+      </main>
     </template>
-
-    <DownloadPanel
-      v-if="downloadFlow.open.value && !itemHidden"
-      :key="id"
-      :id="id"
-      @close="downloadFlow.open.value = false"
-    />
     <OrganizePanel
       v-if="organizeMode && item && !itemHidden"
       :key="id"
@@ -858,166 +773,17 @@ function viewCollection(name: string): void {
     />
   </div>
 </template>
-
 <style scoped>
-.detail {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  overflow-y: auto;
-}
-.detail :is(button, input, textarea, select, summary):focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.detail__state {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 12px;
-  height: 100%;
-  color: var(--text-sub);
-}
-.head {
-  position: sticky;
-  top: 0;
-  z-index: 5;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 10px 16px;
-  background: var(--bg-main);
-  border-bottom: 1px solid var(--divider);
-}
-.head__actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-left: auto;
-  flex-wrap: nowrap;
-  justify-content: flex-end;
-}
-.detail__play {
-  max-width: 230px;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.head__more {
-  position: relative;
-  flex: none;
-}
-.head__more > summary {
-  list-style: none;
-  cursor: pointer;
-}
-.head__more > summary::-webkit-details-marker {
-  display: none;
-}
-.head__moreMenu {
-  position: absolute;
-  right: 0;
-  top: calc(100% + 6px);
-  z-index: 10;
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 5px;
-  width: 210px;
-  max-height: calc(100dvh - 110px);
-  overflow-y: auto;
-  padding: 10px;
-  background: var(--bg-elevated);
-  border: 1px solid var(--divider);
-  border-radius: var(--radius-input);
-  box-shadow: var(--shadow-pop);
-}
-.head__moreMenu .btn {
-  justify-content: flex-start;
-}
-.body {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
-  padding: 12px 16px 24px;
-  align-items: start;
-}
-.col {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-  min-width: 0;
-}
-.detail-tabs {
-  display: flex;
-  align-items: center;
-  gap: 24px;
-  border-bottom: 1px solid var(--divider);
-  padding: 0 4px;
-}
-.detail-tabs button {
-  min-height: 42px;
-  padding: 8px 2px;
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  border-bottom: 2px solid transparent;
-  color: var(--text-sub);
-  font-size: 13px;
-  white-space: nowrap;
-}
-.detail-tabs button[aria-selected='true'] {
-  color: var(--text-main);
-  border-bottom-color: var(--accent);
-  font-weight: 600;
-}
-.detail-tabs button:hover {
-  color: var(--text-main);
-}
-.detail-tabs span {
-  padding: 1px 5px;
-  border-radius: 4px;
-  background: var(--hover-surface);
-  font-size: 10px;
-  font-variant-numeric: tabular-nums;
-}
-[role='tabpanel'] {
-  min-width: 0;
-}
-[role='tabpanel']:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 2px;
-}
-.spin {
-  animation: spin 900ms linear infinite;
-}
-@keyframes spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-@media (max-width: 1060px) {
-  .detail__play {
-    max-width: 170px;
-  }
-}
-@media (max-width: 720px) {
-  .head {
-    gap: 6px;
-    padding: 8px 12px;
-    align-items: flex-start;
-  }
-  .head__actions {
-    flex-wrap: wrap;
-    gap: 5px;
-  }
-  .body {
-    padding: 10px 12px 20px;
-  }
-  .detail-tabs {
-    gap: 16px;
-  }
-}
+.detail{height:100%;min-height:0;overflow-y:auto;container-type:inline-size;background:var(--page-bg);color:var(--text-main)}
+.detail__state{display:grid;justify-items:center;gap:16px;padding:60px 24px}
+.head{position:sticky;top:0;z-index:8;display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:52px;padding:6px 24px;border-bottom:1px solid var(--divider);background:color-mix(in srgb,var(--bg-main) 92%,transparent);backdrop-filter:blur(14px);flex-wrap:wrap}
+.head__left,.head__actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.head__sep{width:1px;height:18px;background:var(--divider);margin:0 2px}
+.head__icon{padding-inline:9px}
+.trash:hover:not(:disabled){color:var(--danger);background:var(--danger-bg)}
+.body{width:calc(100% - 56px);max-width:1120px;margin:0 auto;padding:28px 0 48px}
+.detail-tabs{display:flex;gap:24px;margin:22px 0 20px;border-bottom:1px solid var(--divider)}
+.detail-tabs button{padding:12px 0;color:var(--text-sub);border-bottom:2px solid transparent;font-weight:500}.detail-tabs button[aria-selected=true]{border-color:var(--accent);color:var(--text-main)}.detail-tabs small{margin-left:6px;color:var(--text-faint);font-variant-numeric:tabular-nums}
+@container (max-width:590px){.head{padding:0 10px}.head .btn{padding:7px}.head__actions{gap:2px}.detail-tabs{gap:16px}.body{width:calc(100% - 32px)}}
+@media (max-height:720px){.body{padding-top:14px}.detail-tabs{margin:10px 0}.detail-tabs button{padding:8px 0}}
 </style>

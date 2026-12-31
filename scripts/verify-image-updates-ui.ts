@@ -31,9 +31,9 @@ const env = electronTestEnv()
 const app = await _electron.launch({ executablePath: executable, args: [...(packedExecutable ? [] : [path.resolve('.')]), '--user-data-dir=' + profile, '--disable-gpu'], env, timeout: 30000 })
 try {
   assert.equal(path.resolve(await app.evaluate(({ app }: any) => app.getPath('userData'))), profile)
-  await app.evaluate(({ net }: any, png: string) => {
+  await app.evaluate(({ net, session }: any, png: string) => {
     ;(globalThis as any).__updateCalls = []
-    net.fetch = async (raw: string) => {
+    const mockFetch = async (raw: string) => {
       const pathname = new URL(raw).pathname; (globalThis as any).__updateCalls.push(pathname)
       if (pathname.endsWith('sign-in')) return Response.json({ code: 200, data: { token: 'fixture' } })
       if (pathname.endsWith('/eps')) return Response.json({ code: 200, data: { eps: { pages: 1, docs: [1, 2, 3, 4].map(n => ({ _id: 'c' + n, title: ['第一章', '第二章', '第三章 · 长标题测试与多行显示', '第四章'][n - 1], order: n })) } } })
@@ -41,6 +41,8 @@ try {
       if (n) return Response.json({ code: 200, data: { pages: { pages: 1, docs: [{ _id: 'p' + n, media: { fileServer: 'https://images.picacomic.com', path: n } }] } } })
       return Response.json({ code: 200, data: { comic: { _id: 'work', title: '来源的新名称', description: '来源的新备注', tags: ['来源标签'], epsCount: 4, pagesCount: 4, finished: true } } })
     }
+    net.fetch = mockFetch
+    session.fromPartition('persist:image-source-network').fetch = mockFetch
     net.request = (options: any) => {
       const { EventEmitter } = process.getBuiltinModule('node:events'), { PassThrough } = process.getBuiltinModule('node:stream')
       let stream: any

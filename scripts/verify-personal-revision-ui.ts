@@ -29,7 +29,7 @@ try {
   await page.getByRole('button',{name:'保存个人记录'}).click()
   await page.getByRole('dialog').waitFor({state:'hidden'})
   await page.getByRole('button',{name:'背包',exact:true}).click()
-  await page.getByRole('button',{name:'添加背包',exact:true}).click()
+  await page.getByRole('button',{name:'添加资产 / 物品',exact:true}).click()
   await page.getByLabel('名称',{exact:true}).fill('护照')
   await page.getByLabel('币种',{exact:true}).fill('人民币')
   await page.getByRole('button',{name:'保存个人记录'}).click()

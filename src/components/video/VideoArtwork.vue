@@ -35,7 +35,7 @@ async function enlarge(image: (typeof images.value)[number]) { selected.value=im
 .artwork-open img { display: block; width: 100%; height: var(--artwork-height); object-fit: contain; border-radius: 7px; }
 .artwork-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .artwork-lightbox { border: 0; border-radius: 10px; padding: 24px; margin: auto; max-width: 96vw; max-height: 96vh; background: var(--bg-card); color: var(--text-main); overflow: visible; }
-.artwork-lightbox::backdrop { background: #000b; }
+.artwork-lightbox::backdrop { background: var(--overlay); }
 .artwork-lightbox > img { display: block; max-width: calc(96vw - 48px); max-height: calc(96vh - 48px); object-fit: contain; }
 .lightbox-close { position: absolute; top: 4px; right: 4px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--bg-card); color: var(--text-main); cursor: pointer; }
 </style>

@@ -15,7 +15,8 @@ export function resolveVideoOwnership(d: SqlDb, input: {
   directory?: string
 }): VideoOwnership {
   const sources = input.sources ?? []
-  const ids = new Set(sources.map(sourceKey))
+  // 常规来源的集号只在该作品内唯一；Hanime 的单集则有全站独立编号。
+  const ids = new Set(sources.filter(s => s.scope === 'work' || s.provider.toLowerCase() === 'hanime').map(sourceKey))
   const candidates = new Map<string, { path: string; title: string; bundleId: string }>()
   const addOwner = (rawId: string) => {
     const id = resolveVideoOrganizeOwner(d, rawId)

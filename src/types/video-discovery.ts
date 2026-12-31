@@ -23,11 +23,13 @@ export interface DiscoverySource {
   homeUrl: string
   entries: DiscoveryEntry[]
   online?: DiscoveryOnlineConfig
+  disabled?: boolean
 }
 export interface DiscoveryOnlineConfig { adapter: 'video-object' | 'javdb'; url: string; nextPageUrl: string; visited: string[] }
 export interface DiscoveryMark { favorite: boolean; watched: boolean; notes: string; userRating: number }
-export interface DiscoveryCard { entry: DiscoveryEntry; mark: DiscoveryMark; resourceId: string }
-export interface DiscoverySourceSummary { id: string; name: string; homeUrl: string; count: number; updatedAt: number; online?: DiscoveryOnlineConfig }
+export interface DiscoveryCard {
+  storageState?: 'remote' | 'partial' | 'local'; entry: DiscoveryEntry; mark: DiscoveryMark; resourceId: string }
+export interface DiscoverySourceSummary { id: string; name: string; homeUrl: string; count: number; updatedAt: number; online?: DiscoveryOnlineConfig; disabled?: boolean }
 export interface DiscoverySelection { sourceId: string; entryId: string }
 export type OnlineProbeOutcome = 'response_received'|'verification_required'|'restricted'|'rate_limited'|'proxy_auth_required'|'server_error'|'http_error'
 export interface OnlineNetworkProbe {resolved:string;status:number;statusText:string;finalUrl:string;contentType:string;outcome:OnlineProbeOutcome;pageInspected:boolean;sampleTruncated:boolean}

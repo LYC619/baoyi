@@ -6,6 +6,10 @@
    旧文件里的 --tag-alt-bg / --tag-alt-text / --bg-input 语义保留，已补回。
    ============================================================ */
 :root {
+  --media-scrim:rgba(12,14,19,.78);
+  --media-ink:#fff;
+  --media-success:#86efac;
+  --media-warning:#f5c451;
   --tag-alt-bg: color-mix(in srgb, var(--accent-2) 12%, transparent);
   --tag-alt-text: var(--accent-2);
   --topbar-h: 64px;
@@ -31,6 +35,7 @@
   --accent-ink:#b4a9ff;           /* 新：深底上的紫色文字，比 accent 亮一档才过 4.5 */
   --success:#4ade80;
   --warning:#f0b542;
+  --warning-ink:var(--warning);
   --danger:#f87171;
   /* 线：从 16% 降到 7%，分隔靠留白，线只做提示 */
   --divider:rgba(255,255,255,.07);
@@ -49,13 +54,20 @@
   --active-surface:color-mix(in srgb,var(--accent) 16%,transparent);
 
   --font-ui:'Microsoft YaHei UI','Microsoft YaHei','PingFang SC','Hiragino Sans GB',-apple-system,'Segoe UI',system-ui,sans-serif;
-  --font-display:'Source Han Serif SC','Noto Serif CJK SC','Noto Serif SC','Songti SC',STSong,serif;
+  --font-display:'Source Han Serif SC','Noto Serif CJK SC','Noto Serif SC','Songti SC','STZhongsong','STSong','FangSong','SimSun',serif;
   --font-mono:'JetBrains Mono','Cascadia Mono',Consolas,ui-monospace,monospace;
+  /* 皮肤与顶栏真源令牌（避免组件内脆弱的 :global 前缀覆盖） */
+  --app-bg:var(--bg-main);
+  --page-bg:var(--bg-main);
+  --logo-core:var(--accent);
+  --tab-dot-bg:var(--accent);
+  --tab-seal-opacity:0;
+  --close-hover-bg:#e5484d;
   /* 字号阶梯：11 / 12 / 13 / 15 / 20 / 26 —— 每档 ≥1.15 倍，眼睛才分得出 */
   --fs-micro:11px; --fs-tag:12px; --fs-body:13px; --fs-card-title:13px;
   --fs-h3:15px; --fs-title:20px; --fs-hero:26px; --fs-mono:12px;
   --radius-card:10px; --radius-pop:10px; --radius-input:7px; --radius-btn:7px; --radius-tag:5px;
-  --sidebar-w:212px; --titlebar-h:40px;
+  --sidebar-w:220px; --titlebar-h:40px;
   --ease:cubic-bezier(.32,.72,0,1); --t-fast:140ms; --t-page:200ms;
 
   /* 语义别名：跨模块统一回落到唯一真源令牌 */
@@ -77,6 +89,7 @@
   --bg-side:#f3f3f7; --bg-main:#fbfbfd; --bg-card:#ffffff; --bg-card-hover:#ffffff; --bg-elevated:#ffffff; --bg-input:#ffffff;
   --text-main:#17171f; --text-sub:#5d5d6e; --text-faint:#8f8fa0;
   --accent-ink:#5a47e0;
+  --accent-2:#2f5fb8;
   --divider:rgba(20,20,40,.08); --divider-strong:rgba(20,20,40,.14); --card-border:rgba(20,20,40,.08);
   --overlay:rgba(20,20,40,.3);
   --shadow-card:0 1px 2px rgba(20,20,40,.05); --shadow-card-hover:0 10px 28px -10px rgba(20,20,40,.22);
@@ -84,5 +97,116 @@
   --hover-surface:rgba(20,20,40,.045);
   --success:#15803d;
   --warning:#c48300;
+  --warning-ink:#945b00;
   --danger:#dc2626;
+}
+
+/* ============================================================
+   抱一 · 国风水墨主题（宣纸浅墨 + 松烟夜墨）
+   所有令牌集中于本文件真源，严格保持 WCAG AA 对比度与克制留白。
+   ============================================================ */
+:root[data-skin='ink'][data-theme='light']{
+  color-scheme:light;
+  accent-color:var(--accent);
+  --app-bg:transparent;
+  --page-bg:transparent;
+  --logo-core:var(--ink-seal);
+  --tab-dot-bg:var(--ink-seal);
+  --tab-seal-opacity:1;
+  --close-hover-bg:var(--ink-seal);
+  /* 熟宣五阶：微暖素纸，不刺眼、不泛脏黄 */
+  --bg-side:#ebe5d9;
+  --bg-main:#f4f0e6;
+  --bg-card:#faf7f0;
+  --bg-card-hover:#fdfbf6;
+  --bg-elevated:#fdfbf5;
+  --bg-input:#fcfaf4;
+  /* 松烟墨字阶（全部过 WCAG AA） */
+  --text-main:#1f1e1b;
+  --text-sub:#545047;
+  --text-faint:#6a6459;
+  /* 远山黛青主色 + 朱砂印泥辅色 */
+  --accent:#2c5b63;
+  --accent-ink:#1f4850;
+  --accent-2:#a83c2e;
+  --ink-seal:#a83c2e;
+  --success:#2f6f4e;
+  --warning:#9a621c;
+  --warning-ink:#854f12;
+  --danger:#b5342a;
+  /* 宣纸细墨线与纸面层叠 */
+  --divider:rgba(31,30,27,.10);
+  --divider-strong:rgba(31,30,27,.18);
+  --card-border:rgba(31,30,27,.11);
+  --overlay:rgba(24,22,19,.42);
+  --shadow-card:0 1px 0 rgba(255,255,255,.82) inset,0 1px 3px rgba(31,30,27,.06);
+  --shadow-card-hover:0 12px 28px -12px rgba(31,30,27,.22);
+  --shadow-pop:0 18px 42px -14px rgba(31,30,27,.26),0 0 0 1px rgba(31,30,27,.08),0 1px 0 rgba(255,255,255,.7) inset;
+  --hover-surface:rgba(31,30,27,.048);
+  --active-surface:color-mix(in srgb,var(--accent) 11%,transparent);
+  --tag-bg:color-mix(in srgb,var(--accent) 11%,transparent);
+  --tag-text:var(--accent-ink);
+  --tag-alt-bg:color-mix(in srgb,var(--accent-2) 11%,transparent);
+  --tag-alt-text:var(--accent-2);
+  --radius-card:8px;
+  --radius-pop:9px;
+  --radius-input:6px;
+  --radius-btn:6px;
+  --radius-tag:4px;
+}
+
+:root[data-skin='ink'][data-theme='dark']{
+  color-scheme:dark;
+  accent-color:var(--accent);
+  --app-bg:transparent;
+  --page-bg:transparent;
+  --logo-core:var(--ink-seal);
+  --tab-dot-bg:var(--ink-seal);
+  --tab-seal-opacity:1;
+  --close-hover-bg:var(--ink-seal);
+  /* 端砚夜墨五阶 */
+  --bg-side:#101314;
+  --bg-main:#15181a;
+  --bg-card:#1c2023;
+  --bg-card-hover:#22272b;
+  --bg-elevated:#22272b;
+  --bg-input:#181c1e;
+  /* 月白宣纸字阶（全部过 WCAG AA） */
+  --text-main:#e9e4da;
+  --text-sub:#a8a398;
+  --text-faint:#8d887e;
+  /* 影青青瓷主色 + 暗夜朱砂（文字用提亮一档过 AA） */
+  --accent:#3e767d;
+  --accent-ink:#8bc2c4;
+  --accent-2:#df8273;
+  --ink-seal:#c95647;
+  --success:#6db38b;
+  --warning:#d9a452;
+  --warning-ink:var(--warning);
+  --danger:#e06c60;
+  /* 墨玉细线与月白微光顶边 */
+  --divider:rgba(233,228,218,.08);
+  --divider-strong:rgba(233,228,218,.15);
+  --card-border:rgba(233,228,218,.08);
+  --overlay:rgba(8,10,11,.68);
+  --shadow-card:0 1px 0 rgba(233,228,218,.05) inset,0 2px 6px rgba(0,0,0,.36);
+  --shadow-card-hover:0 12px 32px -10px rgba(0,0,0,.64);
+  --shadow-pop:0 18px 44px -12px rgba(0,0,0,.74),0 0 0 1px rgba(233,228,218,.09),0 1px 0 rgba(233,228,218,.06) inset;
+  --hover-surface:rgba(233,228,218,.05);
+  --active-surface:color-mix(in srgb,var(--accent) 18%,transparent);
+  --tag-bg:color-mix(in srgb,var(--accent) 18%,transparent);
+  --tag-text:var(--accent-ink);
+  --tag-alt-bg:color-mix(in srgb,var(--accent-2) 15%,transparent);
+  --tag-alt-text:var(--accent-2);
+  --radius-card:8px;
+  --radius-pop:9px;
+  --radius-input:6px;
+  --radius-btn:6px;
+  --radius-tag:4px;
+}
+
+@media (max-width: 1100px) {
+  :root {
+    --sidebar-w: 205px;
+  }
 }

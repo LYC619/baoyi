@@ -50,9 +50,11 @@ try {
     assert.equal(await page.locator('.audit-result').evaluate((el: HTMLElement) => el.scrollWidth > el.clientWidth), false)
     await page.locator('.audit-result').screenshot({ path: path.join(output, `audit-${width}.png`) })
   }
-  await app.evaluate(({ net }: any, { response, png }: any) => {
+  await app.evaluate(({ net, session }: any, { response, png }: any) => {
     ;(globalThis as any).__repairCalls = []
-    net.fetch = async (raw: string) => raw.includes('/auth/sign-in') ? Response.json({ code: 200, data: { token: 'fixture' } }) : Response.json(response)
+    const mockFetch = async (raw: string) => raw.includes('/auth/sign-in') ? Response.json({ code: 200, data: { token: 'fixture' } }) : Response.json(response)
+    net.fetch = mockFetch
+    session.fromPartition('persist:image-source-network').fetch = mockFetch
     net.request = (options: any) => {
       const { EventEmitter } = process.getBuiltinModule('node:events'), { PassThrough } = process.getBuiltinModule('node:stream')
       let stream: any

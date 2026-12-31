@@ -6,6 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { isJavdbUrl, javdbUid, normalizeCode, parseJavdbDetail, parseJavdbList } from '../electron/kinds/video/discovery/adapters/javdb.ts'
+import { createJavdbVideoSource } from '../electron/kinds/video/sources/builtin/javdb.ts'
 
 const LIST_URL = 'https://javdb.com/search?q=abc'
 const DETAIL_URL = 'https://javdb.com/v/AbC123'
@@ -42,7 +43,7 @@ const DETAIL_HTML = `<!doctype html><html><head><meta property="og:description" 
 </div>
 </body></html>`
 
-function main(): void {
+async function main(): Promise<void> {
   assert.equal(isJavdbUrl('https://javdb.com/v/abc123'), true)
   assert.equal(isJavdbUrl('https://www.javdb.me/v/abc'), true)
   assert.equal(isJavdbUrl('https://example.org/v/abc'), false)
@@ -87,7 +88,26 @@ function main(): void {
   assert.deepEqual(parseJavdbList({ html: '', url: LIST_URL }).entries, [])
   assert.equal(parseJavdbDetail({ html: '', url: DETAIL_URL }).code, '')
 
+  const requested: string[] = []
+  const fetcher: typeof fetch = async (input) => {
+    const url = String(input)
+    requested.push(url)
+    if (url === DETAIL_URL) return new Response(DETAIL_HTML)
+    if (url.includes('/rankings/') || url.includes('/search?')) return new Response(LIST_HTML)
+    return new Response('not found', { status: 404 })
+  }
+  const source = createJavdbVideoSource({ fetcher })
+  const cards = await source.home!({ page: 1, size: 20 })
+  const opened = await source.detail({ id: cards.items[0].id })
+  assert.equal(opened.pageUrl, DETAIL_URL, '卡片番号必须定位到真实 JAVDB 作品地址')
+  assert.equal(opened.code, 'ABC-123')
+  assert.equal(requested.length, 2, '从已加载的卡片打开详情不应重复搜索')
+  const freshSource = createJavdbVideoSource({ fetcher })
+  assert.equal((await freshSource.detail({ id: 'ABC-123' })).pageUrl, DETAIL_URL, '收藏中的番号应先搜索出作品地址')
+  const denied = createJavdbVideoSource({ fetcher: async () => new Response('Unavailable', { status: 451 }) })
+  await assert.rejects(() => denied.home!({ page: 1, size: 20 }), /451.*网络线路|网络线路.*451/)
+
   console.log('verify-javdb-parse: all assertions passed')
 }
 
-main()
+await main()

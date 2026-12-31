@@ -38,6 +38,7 @@ watch([() => job.value?.status, busy], ([status, working]) => {
   if (status === 'success') { message.value = tr("新增章节已入库"); emit('updated') }
   else { message.value = ''; error.value = failure || tr("下载未完成，请检查下载记录") }
 })
+defineExpose({ check })
 </script>
 
 <template>
@@ -73,6 +74,6 @@ input { width: 15px; height: 15px; flex: none; accent-color: var(--accent); }
 li { display: grid; grid-template-columns: 15px minmax(0, 1fr) 72px 72px; align-items: center; gap: 12px; padding: 12px 0; border-top: 1px solid var(--divider); }
 li > div { display: grid; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
 strong { font-weight: 500; } li > small { text-align: right; font-variant-numeric: tabular-nums; }
-.update-new { color: var(--accent); } .update-incomplete { color: var(--warning); }
+.update-new { color: var(--accent-ink, var(--accent)); } .update-incomplete { color: var(--warning-ink, var(--warning)); }
 footer { display: flex; justify-content: flex-end; margin-top: 14px; }
 </style>

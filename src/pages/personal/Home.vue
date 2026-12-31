@@ -239,7 +239,7 @@ function saved(record: PersonalRecord) {
           class="ws-button primary"
           @click="edit(section as PersonalKind)"
         >
-          <Plus :size="16" />{{ $t("添加{p0}", {p0: (title)}) }}</button
+          <Plus :size="16" />{{ section === 'asset' ? $t('添加资产 / 物品') : $t('添加{p0}', {p0: (title)}) }}</button
         ><button
           v-if="section === 'skill'"
           class="ws-button primary"
@@ -593,7 +593,7 @@ function saved(record: PersonalRecord) {
   height: 72px;
   border: 1px solid var(--divider);
   border-radius: 9px;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   background: var(--ws-tint);
 }
 .personal-overview {
@@ -664,7 +664,7 @@ function saved(record: PersonalRecord) {
   color: var(--text-sub);
 }
 .personal-due .overdue {
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
 }
 .personal-project {
   display: flex;

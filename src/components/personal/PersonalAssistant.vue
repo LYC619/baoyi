@@ -27,6 +27,6 @@ defineExpose({ open })
 }
 .personal-assistant-trigger:hover {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 </style>

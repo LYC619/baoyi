@@ -10,6 +10,7 @@ import { catalogueIdentity, episodeFilename, numberedEpisode } from '../electron
 import { registerVideoContent, registerVideoPayload, registerVideoBundle } from '../electron/kinds/video/registration.ts'
 import { getVideoWorkLibrary, relocateVideoAsset } from '../electron/kinds/video/library.ts'
 import { readVideoBundle, writeBundleFiles } from '../electron/kinds/video/bundle.ts'
+import { formatVideoNfo, writeVideoNfo } from '../electron/kinds/video/nfo.ts'
 import { videoEpisodeLabel } from '../src/utils/video-content.ts'
 import { persistVideoWorkBundle, syncVideoWorkFiles } from '../electron/kinds/video/local-sync.ts'
 import { applyVideoCatalogue } from '../electron/kinds/video/catalogue.ts'
@@ -120,24 +121,23 @@ await test('reimporting a bundle discovers a manually added video beyond the old
   assert.equal(library.assets.filter(asset => asset.role === 'video').length, 4)
 })
 
-await test('each local video has portable episode metadata beside it', f => {
+await test('work root stays clean (Plan A) while manifest & hidden backup hold all episode metadata', f => {
   for (const file of f.files) {
     const sidecar = file.path.replace(/\.[^.]+$/, '.baoyi.json')
-    assert.ok(fs.existsSync(sidecar), 'missing episode sidecar')
-    const metadata = JSON.parse(fs.readFileSync(sidecar, 'utf8'))
-    assert.equal(metadata.bundle_id, f.bundle.bundle_id)
-    assert.equal(metadata.episode.number, file.number)
-    assert.equal(metadata.episode.description, file.description)
+    assert.equal(fs.existsSync(sidecar), false, 'Plan A must not clutter root with per-episode sidecars')
   }
-  assert.equal(readVideoBundle(f.directory)?.items.length, 3)
+  const saved = readVideoBundle(f.directory)!
+  assert.equal(saved.items.length, 3)
+  assert.equal(saved.items[0].description, f.files[0].description)
+  assert.ok(fs.existsSync(path.join(f.directory, '.baoyi', 'baoyi.json.bak')))
 })
 
-await test('local sync reports new files and writes their portable records', f => {
+await test('local sync reports new files and updates work manifest cleanly', f => {
   const first = f.file(1)
   const result = syncVideoWorkFiles(f.db, f.id, { roots: [path.dirname(f.directory)] })
   assert.equal(result.filesAdded, 1)
   assert.match(result.message, /新增 1 个视频/)
-  assert.ok(fs.existsSync(first.replace(/\.[^.]+$/, '.baoyi.json')))
+  assert.ok(readVideoBundle(f.directory)?.items.some(ep => ep.files.some(asset => asset.path === path.basename(first))))
   assert.equal(syncVideoWorkFiles(f.db, f.id).filesAdded, 0)
 })
 
@@ -190,11 +190,18 @@ await test('adjacent records restore episodes and history when the main index is
   } finally { restored.close() }
 })
 
-await test('manually edited episode files remain intact when saving fresh metadata', f => {
+await test('legacy manually edited episode files remain intact when saving fresh metadata', f => {
   syncVideoWorkFiles(f.db, f.id)
   const sidecar = f.files[0].path.replace(/\.[^.]+$/, '.baoyi.json')
-  const data = JSON.parse(fs.readFileSync(sidecar, 'utf8')); data.episode.notes = 'User notes outside the app'
-  const edited = JSON.stringify(data); fs.writeFileSync(sidecar, edited)
+  const edited = JSON.stringify({
+    schema_version: 1,
+    kind: 'video-episode',
+    bundle_id: f.bundle.bundle_id,
+    work_title: f.bundle.work.title,
+    file: { name: path.basename(f.files[0].path), quality: '', size: 17 },
+    episode: { id: listEpisodes(f.db, f.id)[0].id, title: 'Example 2', order: 2, number: 2, sources: [], notes: 'User notes outside the app' }
+  })
+  fs.writeFileSync(sidecar, edited)
   syncVideoWorkFiles(f.db, f.id)
   assert.equal(fs.readFileSync(sidecar, 'utf8'), edited)
 })
@@ -229,7 +236,7 @@ await test('collection renaming changes the directory and portable titles withou
   assert.equal(after[0].position_sec, 234)
   assert.ok(after.every(ep => fs.readFileSync(ep.path, 'utf8') === 'synthetic media ' + ep.episode))
   assert.equal(readVideoBundle(result.to)?.work.title, 'Example 0-4')
-  assert.ok(after.every(ep => JSON.parse(fs.readFileSync(ep.path.replace(/\.[^.]+$/, '.baoyi.json'), 'utf8')).work_title === 'Example 0-4'))
+  assert.ok(fs.existsSync(path.join(result.to, '.baoyi', 'baoyi.json.bak')))
   assert.equal(syncVideoWorkFiles(f.db, f.id).filesAdded, 0)
 })
 
@@ -327,6 +334,22 @@ await test('relocating a single-file work updates video_meta.parts and does not 
   assert.equal(afterLib.assets[0].state, 'present')
   assert.equal(getVideo(f.db, movie.id)?.parts[0]?.path, newFile)
   assert.equal(getVideo(f.db, movie.id)?.path, newFile)
+})
+
+await test('NFO export strips XML 1.0 control chars and preserves user-authored NFO by default', f => {
+  const customNfo = path.join(f.directory, 'tvshow.nfo')
+  fs.writeFileSync(customNfo, '<?xml version="1.0"?><tvshow><title>User Kodi NFO</title></tvshow>', 'utf8')
+  const dirtyBundle = {
+    ...f.bundle,
+    work: { ...f.bundle.work, title: 'Clean\x00Title\x0B\x1F', description: 'Line1\x07Line2' }
+  }
+  const formatted = formatVideoNfo(dirtyBundle)
+  assert.ok(!/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/.test(formatted.content), 'must strip illegal XML 1.0 control chars')
+  assert.equal(writeVideoNfo(f.directory, dirtyBundle), null, 'must not overwrite user-authored NFO without baoyi marker')
+  assert.match(fs.readFileSync(customNfo, 'utf8'), /User Kodi NFO/)
+  assert.ok(writeVideoNfo(f.directory, dirtyBundle, { overwrite: true }))
+  assert.match(fs.readFileSync(customNfo, 'utf8'), /baoyi-managed/)
+  assert.ok(writeVideoNfo(f.directory, dirtyBundle), 'baoyi-managed NFO can be updated safely')
 })
 
 console.log(`Video local structure: ${passed} passed / ${failed} failed`)

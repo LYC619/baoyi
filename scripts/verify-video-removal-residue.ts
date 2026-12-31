@@ -25,9 +25,13 @@ try {
     const episode=db.prepare('SELECT id FROM episode WHERE resource_id=?').get(id)!.id as string
     assert.ok(!previewVideoRemoval(db,{resourceIds:[id],episodeId:episode,action:'remove',deleteLocal:true}).files.some(f=>path.basename(f.path)==='baoyi.json'),'single episode preserves work manifest')
     if(edited){fs.writeFileSync(path.join(directory,'简介.md'),'我的笔记');fs.writeFileSync(path.join(directory,'.baoyi','keep.txt'),'保留')}
+    if(mode==='clean'){
+      fs.writeFileSync(path.join(directory,'.baoyi','organize-test-123456.json.bak'),JSON.stringify({schema_version:1,bundle_id:bundleId}))
+    }
     const preview=previewVideoRemoval(db,{resourceIds:[id],action:'remove',deleteLocal:true})
     assert.ok(preview.files.some(f=>path.basename(f.path)==='baoyi.json'),'whole-work removal must include bundle manifest')
-    assert.ok(preview.files.some(f=>path.basename(f.path)==='.baoyi-owner.json'),'owner marker included')
+    assert.ok(preview.files.some(f=>path.basename(f.path)==='owner.json'),'owner marker included')
+    if(mode==='clean')assert.ok(preview.files.some(f=>path.basename(f.path)==='organize-test-123456.json.bak'),'organize backup included in whole-work removal')
     if(edited){fs.appendFileSync(video,'changed');await assert.rejects(applyVideoRemoval(db,preview,async()=>{throw Error('must not delete')}),/已变化/)}
     if(mode==='retry') {
       await assert.rejects(applyVideoRemoval(db,preview,async file=>{if(path.basename(file)==='baoyi.json.bak')throw Error('busy fixture');fs.unlinkSync(file)}),/busy fixture/)

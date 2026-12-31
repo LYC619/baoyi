@@ -10,7 +10,8 @@ import * as posters from '../electron/kinds/video/posters.ts'
 import { createRendererLoader } from './helpers/renderer-harness.ts'
 import { pngImage } from './helpers/test-images.ts'
 
-const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j5WQAAAAASUVORK5CYII=', 'base64')
+const png = pngImage(120, 180)
+const tinyPixelPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j5WQAAAAASUVORK5CYII=', 'base64')
 let passed = 0; let failed = 0
 async function test(name: string, run: (h: ReturnType<typeof harness>) => Promise<void>) {
   const h = harness()
@@ -168,6 +169,13 @@ await test('artwork-only enrichment replaces a landscape work poster with the ep
   assert.ok(again.ok, again.message)
   assert.deepEqual(fs.readFileSync(dbVideo.getVideo(h.db, id)!.poster_path), fs.readFileSync(manual), '用户亲手挑的横图保留')
   scratch.close()
+})
+await test('remote 1x1 tracking pixel is rejected instead of saved as poster', async h => {
+  const id = h.item('Tiny', h.file('Tiny/video.mp4', 'video'), { poster_source: 'https://example.com/pixel.png' })
+  h.setFetch(async () => new Response(tinyPixelPng, { headers: { 'content-type': 'image/png' } }))
+  const result = await h.service.fetchVideoPoster(id)
+  assert.equal(result.ok, false)
+  assert.equal(dbVideo.getVideo(h.db, id)?.poster_path || '', '')
 })
 console.log(`视频封面回归：${passed} 通过 / ${failed} 失败`)
 process.exitCode = failed ? 1 : 0

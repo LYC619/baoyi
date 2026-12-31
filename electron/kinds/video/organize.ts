@@ -11,13 +11,15 @@ import type {
   VideoOrganizeFileResult, VideoOrganizeJournal, VideoOrganizePreview, VideoOrganizeRequest,
   VideoOrganizeWork, VideoRelocateApplyRequest, VideoRelocatePreview, VideoRelocateRequest
 } from '../../../src/types/video-organize.ts'
-import { atomicWrite, readVideoBundle, resolveBundlePath, safeWorkFolderName, writeVideoEpisodeSidecars } from './bundle.ts'
+import { atomicWrite, ensureHiddenInternalDir, readVideoBundle, resolveBundlePath, safeWorkFolderName } from './bundle.ts'
 import { ensureBundleId } from './identity.ts'
 import { upsertVideoDirectory } from './library.ts'
 import { resolveVideoOrganizeOwner } from './organize-owner.ts'
 import { cleanEpisodeTitle } from './episode-identity.ts'
 import { seriesPart as numberedEpisode } from '../../../src/utils/video-series.ts'
 import { referencedVideoFiles, videoFileKey } from './file-references.ts'
+import { isRemoteVideoPath } from './remote-path.ts'
+import { VIDEO_FALLBACK_CATEGORY } from './taxonomy.ts'
 
 export { resolveVideoOrganizeOwner } from './organize-owner.ts'
 
@@ -68,6 +70,7 @@ interface FileResult extends VideoOrganizeFileResult {
   stageIdentity?: Identity
   targetIdentity?: Identity
   sourceIdentity?: Identity
+  fastLinked?: boolean
 }
 interface Journal extends Omit<VideoOrganizeJournal, 'files' | 'canRetry' | 'canRollback'> {
   version: 1
@@ -234,10 +237,17 @@ function prepareOrganize(d: SqlDb, input: VideoOrganizeRequest): Prepared {
   }
   const snap = snapshot(d, ids)
   if (snap.resource.length !== ids.length || snap.resource.some(r => r.kind !== 'video')) throw new Error('源作品已不存在或不属于影视库')
+  if (snap.resource.some(r => isRemoteVideoPath(r.path)) || snap.video_meta.some(m => m.storage_state === 'remote')) {
+    throw new Error('在线收藏的作品尚未下载本地文件，无法进行文件整理')
+  }
   const survivorRow = snap.resource.find(r => r.id === request.survivorId)!
+  const survivorMeta = snap.video_meta.find(r => r.resource_id === request.survivorId)
+  const survivorType = safeWorkFolderName(String(survivorRow.category || '').trim() || VIDEO_FALLBACK_CATEGORY)
+  const survivorGroup = String(survivorMeta?.collection_name || '').trim() ? safeWorkFolderName(String(survivorMeta?.collection_name || '').trim()) : ''
   const bound = snap.video_directories.find(r => r.resource_id === request.survivorId)
-  const target = request.targetRoot ? path.join(request.targetRoot, safeWorkFolderName(request.collectionTitle || survivorRow.name_zh || survivorRow.file_name))
-    : request.targetDirectory || bound?.directory_path || (request.root ? path.join(request.root, safeWorkFolderName(request.collectionTitle || survivorRow.name_zh || survivorRow.file_name)) : '')
+  const workFolder = safeWorkFolderName(request.collectionTitle || survivorRow.name_zh || survivorRow.file_name)
+  const target = request.targetRoot ? path.join(request.targetRoot, survivorType, survivorGroup, workFolder)
+    : request.targetDirectory || bound?.directory_path || (request.root ? path.join(request.root, survivorType, survivorGroup, workFolder) : '')
   const root = request.targetRoot || request.root || bound?.root || (target ? path.dirname(target) : '')
   const bundleId = ensureBundleId(bound?.bundle_id || bundleUuid(request.survivorId))
   const collisions: VideoOrganizeCollision[] = [], warnings: string[] = []
@@ -357,7 +367,7 @@ function prepareOrganize(d: SqlDb, input: VideoOrganizeRequest): Prepared {
       f.destination = resolveBundlePath(target, relative)
       f.relativePath = path.relative(target, f.destination).split(path.sep).join('/')
       checkDestination(root, f.destination)
-      if (/^(?:baoyi\.json(?:\.bak)?|\.baoyi-owner\.json)$/i.test(f.relativePath)) throw new Error('目标名称由作品清单保留，请选择其他名称')
+      if (/^(?:baoyi\.json(?:\.bak)?|\.baoyi-owner\.json|\.baoyi\/(?:owner\.json|baoyi\.json\.bak))$/i.test(f.relativePath)) throw new Error('目标名称由作品清单保留，请选择其他名称')
       f.action = samePath(f.source, f.destination) ? 'keep' : request.transfer === 'move' ? 'move' : 'copy'
       const other = destinations.get(keyPath(f.destination))
       if (other && !samePath(other.source, f.source)) {
@@ -379,8 +389,10 @@ function prepareOrganize(d: SqlDb, input: VideoOrganizeRequest): Prepared {
         const bundle = validateBundle(target)
         if (!bound || bundle.bundle_id !== bundleId) throw new Error('目标目录已有其他或尚未绑定的资源清单，不能接管')
       } else if (!bound && fs.existsSync(target) && fs.readdirSync(target).length) throw new Error('目标目录非空且未绑定本作品，请选择独立目录')
-      const marker = path.join(target, '.baoyi-owner.json')
-      if (fs.existsSync(marker) && JSON.parse(fs.readFileSync(marker, 'utf8')).bundleId !== bundleId) throw new Error('目录占用标记属于另一资源清单')
+      for (const markerName of ['.baoyi/owner.json', '.baoyi-owner.json']) {
+        const marker = path.join(target, markerName)
+        if (fs.existsSync(marker) && JSON.parse(fs.readFileSync(marker, 'utf8')).bundleId !== bundleId) throw new Error('目录占用标记属于另一资源清单')
+      }
     } catch (error) { addCollision(collisions, 'directory-conflict', 'physical', textError(error), { path: target }) }
   }
   if (!target) warnings.push('尚未选择物理目标；可以仅逻辑合并')
@@ -644,7 +656,12 @@ async function copyVerified(d: SqlDb, j: Journal, f: FileResult): Promise<void> 
       const stage = inspectFile(f.stage)
       owned = !!stage.stamp && sameInode(stage.stamp, target.stamp)
     }
-    if (!owned || !f.sha256 || target.state !== 'present' || !target.stamp) throw new Error('实际目标已存在或已被修改，未覆盖：' + f.destination)
+    if (!owned || target.state !== 'present' || !target.stamp) throw new Error('实际目标已存在或已被修改，未覆盖：' + f.destination)
+    if (f.fastLinked && f.sourceIdentity && sameInode(f.sourceIdentity, target.stamp)) {
+      if (!sameIdentity(source.stamp, identity(fs.lstatSync(f.source))) || !sameIdentity(target.stamp, identity(fs.lstatSync(f.destination)))) throw new Error('恢复期间文件变化，未切换引用')
+      f.targetIdentity = target.stamp; f.status = 'copied'; save(d, j); return
+    }
+    if (!f.sha256) throw new Error('实际目标已存在或已被修改，未覆盖：' + f.destination)
     if (await fileHash(f.source) !== f.sha256) throw new Error('复制后的源文件已变化，未切换引用')
     let targetStamp = target.stamp
     const targetHash = await fileHash(f.destination)
@@ -671,6 +688,29 @@ async function copyVerified(d: SqlDb, j: Journal, f: FileResult): Promise<void> 
   ensureTargetDirectory(j, path.dirname(f.destination))
   checkDestination(j.preview.root, f.destination)
   f.sourceIdentity = source.stamp
+  // 同盘 move 优先走原子硬链接（瞬时、不覆盖、原件保留至事务提交后再删、回退无损），跨盘或不支持硬链接的文件系统自动回落到物理复制 + SHA-256
+  if (f.action === 'move') {
+    try {
+      const destDirStat = fs.statSync(path.dirname(f.destination))
+      const srcStat = fs.lstatSync(f.source)
+      if (destDirStat.dev === srcStat.dev) {
+        fs.linkSync(f.source, f.destination)
+        const linkedStamp = identity(fs.lstatSync(f.destination))
+        if (!sameInode(source.stamp, linkedStamp) || !sameIdentity(source.stamp, identity(fs.lstatSync(f.source)))) {
+          try { fs.unlinkSync(f.destination) } catch { /* best-effort */ }
+          throw new Error('同盘快速移动校验失败，已保留原文件')
+        }
+        f.targetIdentity = linkedStamp
+        f.fastLinked = true
+        f.status = 'copied'
+        save(d, j)
+        return
+      }
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code || ''
+      if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS'].includes(code)) throw error
+    }
+  }
   f.sha256 = await fileHash(f.source)
   if (!sameIdentity(source.stamp, identity(fs.lstatSync(f.source)))) throw new Error('读取期间源文件变化，请重新预览')
   f.stage = stagingPath(j.targetDirectory, `${j.id}:${f.id}:${f.attempts}`)
@@ -828,13 +868,13 @@ async function syncManifest(d: SqlDb, j: Journal): Promise<void> {
         episode_ids: all(d, 'SELECT episode_id FROM video_episode_assets WHERE asset_id = ? ORDER BY episode_id', a.id).map(row => row.episode_id) })), a => String(a.id))
   }
   for (const f of j.files) if (['switched', 'unchanged'].includes(f.status) && f.sha256) bundle.managed_files[f.relativePath] = f.sha256
-  j.warnings.push(...writeVideoEpisodeSidecars(j.targetDirectory, bundle))
   const output = JSON.stringify(bundle, null, 2) + '\n'
   const manifest = path.join(j.targetDirectory, 'baoyi.json')
   j.manifest.pendingHash = hash(output); save(d, j)
   // A unique, immutable recovery copy never overwrites an existing .bak or a user file.
   if (current !== null) {
-    const backup = path.join(j.targetDirectory, `.baoyi-organize-${j.id}-${hash(current).slice(0, 12)}.json.bak`)
+    const backupDir = ensureHiddenInternalDir(j.targetDirectory)
+    const backup = path.join(backupDir, `organize-${j.id}-${hash(current).slice(0, 12)}.json.bak`)
     checkDestination(j.preview.root, backup)
     if (!fs.existsSync(backup)) fs.writeFileSync(backup, current, { flag: 'wx' })
     if (manifestText(j.targetDirectory) !== current) throw new Error('资源清单在发布前发生变化，未覆盖')
@@ -878,12 +918,19 @@ async function runOrganize(d: SqlDb, j: Journal): Promise<VideoOrganizeJournal> 
       if (j.preview.request.transfer === 'move' && j.files.every(f => ['switched','unchanged'].includes(f.status))) {
         for (const f of j.files) {
           if (f.action !== 'move' || f.sourceRemoved || f.status === 'unchanged') continue
-          if (await fileHash(f.destination) !== f.sha256) throw new Error('移动目标已变化，保留剩余源文件')
+          const isFastMove = f.fastLinked === true && !!f.sourceIdentity && !!f.targetIdentity && sameInode(f.sourceIdentity, f.targetIdentity)
+          if (isFastMove) {
+            const destCheck = inspectFile(f.destination)
+            if (!destCheck.stamp || !sameIdentity(destCheck.stamp, f.targetIdentity!)) throw new Error('移动目标已变化，保留剩余源文件')
+          } else {
+            if (await fileHash(f.destination) !== f.sha256) throw new Error('移动目标已变化，保留剩余源文件')
+          }
           const shared = referencedVideoFiles(d).has(videoFileKey(f.source))
           if (shared) { j.warnings.push('共享源文件仍被使用，已保留：' + f.source); continue }
           if (fs.existsSync(f.source)) {
             const current = inspectFile(f.source)
-            if (!current.stamp || !f.sourceIdentity || !sameIdentity(current.stamp,f.sourceIdentity) || await fileHash(f.source) !== f.sha256) throw new Error('移动源文件已变化，保留原件：' + f.source)
+            if (!current.stamp || !f.sourceIdentity || !sameIdentity(current.stamp,f.sourceIdentity)) throw new Error('移动源文件已变化，保留原件：' + f.source)
+            if (!isFastMove && await fileHash(f.source) !== f.sha256) throw new Error('移动源文件已变化，保留原件：' + f.source)
             await fs.promises.unlink(f.source)
           }
           f.sourceRemoved = true; f.originalRetained = false; save(d,j)
@@ -1211,10 +1258,28 @@ export async function rollbackVideoOrganize(d: SqlDb, journalId: string): Promis
     if (newer) throw new Error('这些作品还有后续整理，请先回退较新的日志：' + newer.id)
     const unsafeSources = new Set<string>()
     if (j.mode !== 'logical') for (const f of j.files) {
-      if (!f.sha256 || f.action === 'keep' || f.status === 'unchanged') continue
+      if ((!f.sha256 && !f.fastLinked) || f.action === 'keep' || f.status === 'unchanged') continue
       const affected = j.changes.some(c => !c.undone && (Object.values(c.before || {}).includes(f.source) || c.pathMap?.from === f.source))
       if (!affected) continue
       try {
+        if (f.fastLinked && !f.sha256) {
+          const destCheck = inspectFile(f.destination)
+          if (!destCheck.stamp || !f.targetIdentity || !sameIdentity(destCheck.stamp, f.targetIdentity)) throw new Error('移动后的文件已变化，不能回退覆盖原位置')
+          if (f.action === 'move' && !fs.existsSync(f.source)) {
+            fs.mkdirSync(path.dirname(f.source), { recursive: true })
+            checkDestination(path.dirname(f.source), f.source)
+            try { fs.linkSync(f.destination, f.source) }
+            catch (err) {
+              if (!['EPERM', 'ENOTSUP', 'EOPNOTSUPP', 'EXDEV', 'ENOSYS'].includes((err as NodeJS.ErrnoException)?.code || '')) throw err
+              await fs.promises.copyFile(f.destination, f.source, fs.constants.COPYFILE_EXCL)
+            }
+            f.sourceRemoved = false; f.originalRetained = true; save(d, j)
+            j.warnings.push('已恢复移动的源文件，目标校验副本保留：' + f.source)
+          }
+          const srcCheck = inspectFile(f.source)
+          if (!srcCheck.stamp || !f.sourceIdentity || !sameIdentity(srcCheck.stamp, f.sourceIdentity)) throw new Error('原文件内容已变化')
+          continue
+        }
         if (f.action === 'move' && !fs.existsSync(f.source)) {
           if (await fileHash(f.destination) !== f.sha256) throw new Error('移动后的文件已变化，不能回退覆盖原位置')
           fs.mkdirSync(path.dirname(f.source), { recursive: true })

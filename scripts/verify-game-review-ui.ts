@@ -41,7 +41,7 @@ const route = async (target: string) => { await page.evaluate(target => { locati
 const detail = async (id: string, title: string) => { await route('/game/' + id); await page.getByLabel('游戏名', { exact: true }).waitFor(); await page.waitForFunction(title => (document.querySelector('.hero__name') as HTMLInputElement)?.value === title, title) }
 const check = async (name: string, fn: () => Promise<void>) => { try { await fn(); checks.push(name); console.log('PASS ' + name) } catch (e) { failures.push({ name, error: e instanceof Error ? e.stack || e.message : String(e) }); console.error('FAIL ' + name + ': ' + e) } }
 const backupText = () => page.locator('.hero-stats>div').filter({ hasText: '存档备份' }).locator('b')
-const backedCount = () => page.locator('.sidebar .row').filter({ has: page.locator('.row__label', { hasText: /^已备份$/ }) }).locator('.row__count')
+const backedFilterCount = () => page.locator('.filter-bar .filter-pill').filter({ hasText: '已备份' }).locator('small')
 try {
   assert.equal(path.resolve(await app.evaluate(({ app }) => app.getPath('userData'))), profile)
   await app.evaluate(({ BrowserWindow, shell }: any) => { const win = BrowserWindow.getAllWindows()[0]; win.setMinimumSize(800, 640); win.setSize(1366, 900); (globalThis as any).__opened = []; shell.openPath = async (p: string) => { (globalThis as any).__opened.push(p); return '' } })
@@ -66,7 +66,7 @@ try {
     await detail(ids[0], '测试甲'); const input = page.getByLabel('添加游戏标签'); await input.fill('中文标签')
     await input.dispatchEvent('keydown', { key: 'Enter', code: 'Enter', isComposing: true, keyCode: 229 })
     assert.equal(await input.inputValue(), '中文标签'); assert.deepEqual((await page.evaluate(id => window.baoyi.game.get(id), ids[0]))!.tags, [])
-    await input.press('Enter'); await page.getByLabel('删除标签 中文标签').waitFor()
+    await input.press('Enter'); await page.getByLabel('移除标签 中文标签').waitFor()
     assert.deepEqual((await page.evaluate(id => window.baoyi.game.get(id), ids[0]))!.tags, ['中文标签'])
   })
   await check('未分类为零时隐藏，正在查看空分类时保留入口', async () => {
@@ -74,23 +74,52 @@ try {
     assert.equal(await page.locator('.sidebar .row').filter({ hasText: '未分类' }).count(), 0)
     await page.evaluate(id => window.baoyi.game.update(id, { category: '' }), ids[1]); await page.reload()
     const row = page.locator('.sidebar .row').filter({ hasText: '未分类' }); await row.waitFor(); await row.click()
-    await page.getByRole('button', { name: '查看游戏 测试乙', exact: true }).click(); await page.getByLabel('游戏分类').fill('冒险'); await page.getByLabel('游戏分类').press('Tab')
+    await page.getByRole('button', { name: '查看游戏 测试乙', exact: true }).click(); await page.getByLabel('游戏分类', { exact: true }).fill('冒险'); await page.getByLabel('游戏分类', { exact: true }).press('Tab')
     await page.waitForFunction(() => [...document.querySelectorAll('.sidebar .row')].some(e => e.textContent?.includes('未分类') && e.querySelector('.row__count')?.textContent === '0'))
     assert.equal(await row.count(), 1); await page.locator('.sidebar .row').filter({ hasText: '全部游戏' }).click(); await page.locator('.gameCard').first().waitFor(); assert.equal(await row.count(), 0)
   })
-  await check('继续游玩允许未知路径状态，已知失效时两个启动按钮都禁用', async () => {
+  await check('游戏卡片允许未知路径启动，离线时隐藏启动按钮并显示路径失效', async () => {
     await app.evaluate(({ ipcMain }: any, id: string) => {
       const handlers = ipcMain._invokeHandlers, original = handlers.get('game:list'); (globalThis as any).__listOriginal = original; (globalThis as any).__pathState = undefined
       handlers.set('game:list', async (...args: any[]) => (await original(...args)).map((g: any) => g.id === id ? { ...g, path_state: (globalThis as any).__pathState } : g))
     }, ids[0])
-    await page.reload(); await page.locator('.resume').waitFor(); assert.equal(await page.locator('.resume').getByRole('button', { name: '启动', exact: true }).isEnabled(), true)
-    await app.evaluate(() => { (globalThis as any).__pathState = 'offline' }); await page.reload(); await page.locator('.resume').waitFor()
-    assert.equal(await page.locator('.resume').getByRole('button', { name: '启动', exact: true }).isDisabled(), true)
-    assert.equal(await page.locator('.resume').getByRole('button', { name: '连同修改器', exact: true }).isDisabled(), true)
+    await page.reload(); await page.locator('.gameCard').first().waitFor()
+    assert.equal(await page.getByRole('button', { name: '启动 测试甲', exact: true }).isEnabled(), true)
+    await app.evaluate(() => { (globalThis as any).__pathState = 'offline' }); await page.reload(); await page.locator('.gameCard').first().waitFor()
+    assert.equal(await page.getByRole('button', { name: '启动 测试甲', exact: true }).count(), 0)
+    assert.equal(await page.locator('.gameCard').filter({ hasText: '测试甲' }).locator('.card__missing').count(), 1)
   })
   await app.evaluate(({ ipcMain }: any) => ipcMain._invokeHandlers.set('game:list', (globalThis as any).__listOriginal))
-  await check('详情缺失入口禁用，备用入口仍可启动', async () => {
+  await check('五星评分、评价与收藏在详情与主界面封面右上角同步生效', async () => {
+    await detail(ids[0], '测试甲')
+    await page.getByRole('button', { name: '收藏', exact: true }).click()
+    await page.getByRole('button', { name: '已收藏', exact: true }).waitFor()
+    const slider = page.getByRole('slider', { name: '游戏五星评分' })
+    await slider.focus()
+    for (let i = 0; i < 9; i++) await page.keyboard.press('ArrowRight')
+    await page.waitForFunction(() => document.querySelector('.star-rating__label')?.textContent?.includes('4.5'))
+    await route('/game'); await page.locator('.gameCard').first().waitFor()
+    const ratingBadge = page.locator('.gameCard').filter({ hasText: '测试甲' }).locator('.card__rating')
+    await ratingBadge.waitFor()
+    assert.ok((await ratingBadge.innerText()).includes('4.5'))
+    await page.locator('.sidebar .row').filter({ hasText: '已收藏' }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.gameCard').length === 1)
+    await page.locator('.sidebar .row').filter({ hasText: '全部游戏' }).click()
+    await page.waitForFunction(() => document.querySelectorAll('.gameCard').length >= 5)
+    // Clearing star rating immediately resets display without stuck hover
+    await detail(ids[0], '测试甲')
+    await page.getByRole('button', { name: '清除评分', exact: true }).click()
+    await page.waitForFunction(() => document.querySelector('.star-rating__label')?.textContent?.includes('未评分'))
+    // Re-score to 4.5 for subsequent assertions
+    await page.getByRole('slider', { name: '游戏五星评分' }).focus()
+    await page.keyboard.press('5')
+    await page.waitForFunction(() => document.querySelector('.star-rating__label')?.textContent?.includes('5.0'))
+  })
+  await check('详情缺失入口禁用，备用入口仍可启动，且更新收藏不丢失路径警告', async () => {
     await detail(ids[2], '路径缺失'); await page.locator('.path-warning').waitFor()
+    await page.getByRole('button', { name: '收藏', exact: true }).click()
+    await page.getByRole('button', { name: '已收藏', exact: true }).waitFor()
+    assert.equal(await page.locator('.path-warning').count(), 1)
     assert.equal(await page.locator('.split-launch>.btn').isDisabled(), true)
     await page.getByRole('button', { name: '选择启动方式', exact: true }).click()
     assert.equal(await page.getByRole('button', { name: '★ game2.cmd', exact: true }).isDisabled(), true)
@@ -99,19 +128,23 @@ try {
     await page.getByRole('tab', { name: '文件与封面', exact: true }).click()
     assert.equal(await page.locator('.entry-row').filter({ hasText: 'game2.cmd' }).getByRole('button', { name: '启动', exact: true }).isDisabled(), true)
   })
-  await check('备份与删除立即刷新详情份数和侧栏游戏数', async () => {
+  await check('备份与删除立即刷新详情份数和主区存档筛选计数', async () => {
     await detail(ids[0], '测试甲'); await page.getByRole('tab', { name: '存档与备份', exact: true }).click()
     await page.getByRole('button', { name: '立即备份', exact: true }).click(); await page.locator('.app-dialog [data-dialog-confirm]').click(); await page.locator('.backup').waitFor()
     assert.equal(await backupText().innerText(), '1 份')
-    await page.waitForFunction(() => [...document.querySelectorAll('.sidebar .row')].some(e => e.querySelector('.row__label')?.textContent === '已备份' && e.querySelector('.row__count')?.textContent === '1'))
     await page.locator('.backup').getByRole('button', { name: '删掉这份备份', exact: true }).click(); await page.locator('.app-dialog [data-dialog-confirm]').click()
     await page.waitForFunction(() => document.querySelectorAll('.backup').length === 0)
     assert.equal(await backupText().innerText(), '0 份')
-    await page.waitForFunction(() => [...document.querySelectorAll('.sidebar .row')].some(e => e.querySelector('.row__label')?.textContent === '已备份' && e.querySelector('.row__count')?.textContent === '0'))
-    // Retain one real backup to test late replies and the difference in count units.
+    // Retain one real backup to test late replies and main-area filter bar counts.
     await page.getByRole('button', { name: '立即备份', exact: true }).click(); await page.locator('.app-dialog [data-dialog-confirm]').click(); await page.locator('.backup').waitFor()
+    await route('/game'); await page.locator('.filter-bar').waitFor()
+    await page.waitForFunction(() => {
+      const pill = [...document.querySelectorAll('.filter-bar .filter-pill')].find(e => e.textContent?.includes('已备份'))
+      return pill?.querySelector('small')?.textContent === '1'
+    })
+    assert.equal(await backedFilterCount().innerText(), '1')
   })
-  await check('快速切换游戏不带入旧备份，侧栏与详情的计数单位明确', async () => {
+  await check('快速切换游戏不带入旧备份', async () => {
     await route('/game'); await page.locator('.gameCard').first().waitFor()
     await app.evaluate(({ ipcMain }: any, id: string) => {
       const handlers = ipcMain._invokeHandlers, original = handlers.get('game:backups'); (globalThis as any).__backupOriginal = original
@@ -124,8 +157,7 @@ try {
     await page.waitForFunction(() => (document.querySelector('.hero__name') as HTMLInputElement)?.value === '测试乙')
     await page.waitForFunction(() => document.querySelector('.hero-stats>div:last-child b')?.textContent === '0 份')
     await app.evaluate(() => (globalThis as any).__releaseBackups()); await page.waitForTimeout(200)
-    assert.equal(await backupText().innerText(), '0 份'); assert.equal(await backedCount().innerText(), '1')
-    assert.match(await page.locator('.sidebar .row').filter({ hasText: /^已备份/ }).getAttribute('title') || '', /游戏/)
+    assert.equal(await backupText().innerText(), '0 份')
   })
   await app.evaluate(({ ipcMain }: any) => { if ((globalThis as any).__backupOriginal) ipcMain._invokeHandlers.set('game:backups', (globalThis as any).__backupOriginal) })
   await route('/game/' + ids[0]); await page.getByLabel('游戏名', { exact: true }).waitFor()
@@ -151,7 +183,7 @@ try {
       await page.getByRole('heading', { name: '切换影视4', exact: true }).waitFor()
       await app.evaluate(() => (globalThis as any).__releaseVideoLibrary())
       await page.waitForTimeout(200)
-      assert.equal(await page.locator('.hero__title').innerText(), '切换影视4')
+      assert.equal(await page.locator('h1').first().innerText(), '切换影视4')
       assert.ok((await page.locator('.detail').innerText()).includes('内容4'))
       assert.ok(!(await page.locator('.detail').innerText()).includes('内容0'))
     } finally {

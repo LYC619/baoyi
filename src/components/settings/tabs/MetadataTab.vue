@@ -12,7 +12,7 @@ const settings = useSettingsStore()
 
 const { success } = useToast()
 
-/* ---------------------------- TMDB 刮削配置 ---------------------------- */
+/* ---------------------------- TMDB 补全资料配置 ---------------------------- */
 
 
 const tmdbKey = ref(settings.settings.tmdb.api_key)
@@ -36,7 +36,7 @@ function currentTmdbConfig(): TmdbConfig {
     api_domain: tmdbApiDomain.value.trim(),
     image_domain: tmdbImageDomain.value.trim(),
     // 没 Key 不许是开着的，同搜索那边：开关开着而主进程判定不可用，
-    // 用户只会以为刮削在工作
+    // 用户只会以为补全资料在工作
     enabled: tmdbEnabled.value && tmdbUsable.value
   }
 }
@@ -72,7 +72,7 @@ async function testTmdbConn(): Promise<void> {
 <!-- TMDB 用于影视资料补全；首轮本地入库不依赖它。 -->
 <section v-if="activeModule === 'video'" class="panel">
   <div class="sec-head">
-    <h2>{{ $t("TMDB 刮削（影视）") }}</h2>
+    <h2>{{ $t("TMDB 补全资料（影视）") }}</h2>
     <label
       class="switch"
       :class="{ 'switch--off': !tmdbUsable }"

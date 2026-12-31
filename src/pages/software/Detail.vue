@@ -5,11 +5,10 @@ import { computed, onMounted, ref, watch } from 'vue'
 import { useRouter, useRoute } from 'vue-router'
 import DetailTabs from '@/components/ui/DetailTabs.vue'
 import {
-  Archive,
-  ArchiveRestore,
   ArrowLeft,
   ExternalLink,
   FolderOpen,
+  Heart,
   Image,
   ImageOff,
   Loader2,
@@ -22,6 +21,8 @@ import AppIcon from '@/components/ui/AppIcon.vue'
 import LibraryToolbarMenu from '@/components/library/LibraryToolbarMenu.vue'
 import EditableField from '@/components/ui/EditableField.vue'
 import TagBadge from '@/components/ui/TagBadge.vue'
+import TagEditor from '@/components/ui/TagEditor.vue'
+import { normalizeTagList } from '@/utils/tags'
 import SoftwareNotesTab from '@/components/software/SoftwareNotesTab.vue'
 import SoftwareFilesTab from '@/components/software/SoftwareFilesTab.vue'
 import ResourceBacklinksPanel from '@/components/workspace/ResourceBacklinksPanel.vue'
@@ -70,6 +71,29 @@ const ai = useAI()
 const item = ref<SoftwareItem | null>(null)
 const exeMissing = ref(false)
 const relocating = ref(false)
+const tagPoolNames = ref<string[]>([])
+
+const tagSuggestions = computed(() =>
+  normalizeTagList([
+    ...tagPoolNames.value,
+    ...store.counts.tags.map((t) => t.name),
+    ...(item.value?.tags ?? [])
+  ])
+)
+
+async function loadTagPool(): Promise<void> {
+  try {
+    const list = await window.baoyi.tags.list('software')
+    tagPoolNames.value = list.map((t) => t.name)
+  } catch {
+    /* ignore */
+  }
+}
+
+async function saveTags(next: string[]): Promise<void> {
+  const saved = await save({ tags: normalizeTagList(next) })
+  if (saved) void loadTagPool()
+}
 
 async function checkExePresent(): Promise<void> {
   if (!item.value?.exe_path) { exeMissing.value = false; return }
@@ -103,7 +127,11 @@ async function load(): Promise<void> {
   }
 }
 
-onMounted(load)
+onMounted(() => {
+  void load()
+  void loadTagPool()
+  void categories.load('software')
+})
 
 const name = computed(() => (item.value ? displayName(item.value) : ''))
 const activity = computed(() =>
@@ -131,11 +159,10 @@ function parseList(raw: string): string[] {
     .filter(Boolean)
 }
 
-const { save, toggleArchive, reveal, copyPath } = useResourceDetail({
+const { save, reveal, copyPath } = useResourceDetail({
   item,
   reveal: (id) => window.baoyi.software.revealInFolder(id),
   parseTags: parseList,
-  archivedMessage: (archived) => (archived ? tr("已归档，主列表不再默认展示") : tr("已取消归档")),
   async update(current, patch) {
     let holdsCategoryLock = false
     try {
@@ -445,9 +472,16 @@ async function dropLink(): Promise<void> {
             <ExternalLink :size="14" />{{ $t("官网") }}</button>
           <button type="button" class="btn btn--ghost" :disabled="ai.running.value" @click="reidentify">
             <Sparkles :size="14" />{{ $t("重新识别") }}</button>
-          <button type="button" class="btn btn--ghost" @click="toggleArchive">
-            <component :is="item.is_archived ? ArchiveRestore : Archive" :size="14" />
-            {{ item.is_archived ? $t('取消归档') : $t('归档') }}
+          <button
+            type="button"
+            class="btn btn--ghost"
+            :class="{ 'btn--fav': item.favorite }"
+            :aria-pressed="item.favorite"
+            :title="item.favorite ? $t('取消收藏') : $t('加入收藏')"
+            @click="save({ favorite: !item.favorite })"
+          >
+            <Heart :size="14" :fill="item.favorite ? 'currentColor' : 'none'" />
+            {{ item.favorite ? $t('已收藏') : $t('收藏') }}
           </button>
           <button type="button" class="btn btn--danger" @click="removeItem">
             <Trash2 :size="14" />{{ $t("移除") }}</button>
@@ -559,14 +593,12 @@ async function dropLink(): Promise<void> {
           </section>
           <section class="panel">
             <h2 class="sec-title">{{ $t("标签") }}</h2>
-            <div v-if="item.tags.length" class="tag-row">
-              <TagBadge v-for="t in item.tags" :key="t" :label="t" />
-            </div>
-            <EditableField
-              :model-value="item.tags.join('、')"
-              :placeholder="$t('用顿号或逗号分隔')"
-              :save="value => commitList('tags', value)"
+            <TagEditor
+              :model-value="item.tags"
+              :suggestions="tagSuggestions"
+              @update:model-value="saveTags"
             />
+            <p class="sec-note sec-note--foot">{{ $t("每次添加一个独立标签；用「/」可设置二级标签（如 用途/C盘清理），主界面可按标签分组。") }}</p>
           </section>
           <section class="panel">
             <h2 class="sec-title">{{ $t("使用统计") }}</h2>
@@ -590,7 +622,7 @@ async function dropLink(): Promise<void> {
                 />
               </dd>
             </dl>
-            <p v-if="activity.source === 'external'" class="sec-note sec-note--foot">{{ $t("尚未通过抱一启动过该软件；此处时间取自软件目录下配置文件的最近修改时间，用于辅助区分近期常用与长期闲置。") }}</p>
+            <p v-if="activity.source === 'external'" class="sec-note sec-note--foot">{{ $t("此处时间来自系统启动记录、当前运行进程或软件目录配置文件的最近变更，用于识别未通过抱一启动的使用时间。") }}</p>
           </section>
           <section v-if="item.official_url" class="panel">
             <h2 class="sec-title">{{ $t("官网") }}</h2>
@@ -639,7 +671,8 @@ async function dropLink(): Promise<void> {
 
 <style scoped>
 .split-launch { display: inline-flex; align-items: center; gap: 2px; }
-.path-alert { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border-radius: var(--radius-card); background: var(--warning-bg); color: var(--warning); font-size: var(--fs-body); }
+.btn--fav { color: var(--accent-ink, var(--accent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent); background: var(--active-surface); }
+.path-alert { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; padding: 12px 16px; border-radius: var(--radius-card); background: var(--warning-bg); color: var(--warning-ink, var(--warning)); font-size: var(--fs-body); }
 .path-alert span { flex: 1; min-width: 180px; }
 .detail {
   display: flex;
@@ -835,7 +868,7 @@ async function dropLink(): Promise<void> {
 .chip.on {
   background: var(--active-surface);
   border-color: transparent;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .sec-title {
   font-size: var(--fs-tag);

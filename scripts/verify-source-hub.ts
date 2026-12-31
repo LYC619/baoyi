@@ -40,3 +40,20 @@ test('补章目标锁定到原作品目录和分类，来源记忆不能覆盖�
   }
   db.close()
 })
+
+test('新建下载选择已绑定目录的分类时优先落盘到分类目录',async()=>{
+  const profile=await fs.mkdtemp(path.join(root,'group-root-')),globalDir=path.join(profile,'global'),catDir=path.join(profile,'cat-doujin')
+  await fs.mkdir(globalDir,{recursive:true});await fs.mkdir(catDir,{recursive:true})
+  const db=new DatabaseSync(':memory:');initSchema(db,KINDS);const library=new ImageLibrary(db)
+  const group=library.saveGroup({name:'同人',type:'comic',directory:catDir})
+  await rememberDownloadRoot(profile,'pica',globalDir)
+  await rememberDownloadRoot(profile,'jm',globalDir)
+  assert.equal((await downloadTarget(db,profile,'pica','',group.id)).root,catDir)
+  assert.equal((await downloadTarget(db,profile,'jm','',group.id)).root,catDir)
+  assert.equal((await downloadTarget(db,profile,'pica','',null)).root,globalDir)
+  // When category directory goes missing/offline, gracefully fall back to global saved root
+  await fs.rm(catDir,{recursive:true,force:true})
+  assert.equal((await downloadTarget(db,profile,'pica','',group.id)).root,globalDir)
+  assert.equal((await downloadTarget(db,profile,'jm','',group.id)).root,globalDir)
+  db.close()
+})

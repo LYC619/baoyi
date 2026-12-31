@@ -57,7 +57,7 @@ class ThumbnailWorker {
   }
 }
 
-/** The image protocol admits at most two requests; reuse one decoder per active request. */
+/** The image protocol admits at most four concurrent decodes; reuse one decoder per active request. */
 export function imageThumbnail(data: Buffer): Promise<Buffer | null> {
   let slot = [...slots].find((slot) => !slot.busy)
   if (!slot) {

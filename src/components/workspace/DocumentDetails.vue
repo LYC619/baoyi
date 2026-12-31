@@ -1,5 +1,4 @@
 <script setup lang="ts">
-import { tr } from '@/i18n'
 import { errorMessage } from '@/utils'
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
 import { BookOpen, Star, ExternalLink, FolderOpen } from 'lucide-vue-next'
@@ -9,10 +8,12 @@ import DocumentCover from './DocumentCover.vue'
 import DocumentProgress from './DocumentProgress.vue'
 import DocumentGroupSelect from './DocumentGroupSelect.vue'
 import DocumentInsightPanel from './DocumentInsightPanel.vue'
+import TagEditor from '@/components/ui/TagEditor.vue'
 
-const props = defineProps<{ item: DocumentItem; categories: DocumentCategory[]; groups: DocumentCustomGroup[] }>()
+const props = defineProps<{ item: DocumentItem; categories: DocumentCategory[]; groups: DocumentCustomGroup[]; availableTags?: string[] }>()
 const emit = defineEmits<{ open: []; updated: [] }>()
-const draft = ref({ name: '', author: '', counterpart: '', issuedOn: '', expiresOn: '', notes: '', tags: '' })
+const draft = ref({ name: '', author: '', counterpart: '', issuedOn: '', expiresOn: '', notes: '' })
+const tagsDraft = ref<string[]>([])
 const error = ref(''), saving = ref(false), saved = ref(false)
 const isArchive = computed(() => props.item.submodule === 'archive')
 const canReadInline = computed(() => ['pdf', 'md', 'markdown', 'txt', 'png', 'jpg', 'jpeg'].includes(props.item.format))
@@ -28,16 +29,16 @@ watch(
       issuedOn: props.item.issuedOn || '',
       expiresOn: props.item.expiresOn || '',
       notes: props.item.notes,
-      tags: props.item.tags.join('，'),
     }
+    tagsDraft.value = [...props.item.tags]
     error.value = ''
   },
   { immediate: true }
 )
 watch(
-  () => props.item.tags.join('，'),
+  () => props.item.tags,
   (value) => {
-    if (document.activeElement?.getAttribute('aria-label') !== tr('资料标签')) draft.value.tags = value
+    tagsDraft.value = [...value]
   }
 )
 
@@ -61,13 +62,24 @@ function save(patch: DocumentPatch) {
     .finally(() => (saving.value = false))
 }
 
-function saveField(key: 'name' | 'author' | 'counterpart' | 'issuedOn' | 'expiresOn' | 'notes' | 'tags') {
-  if (key === 'tags') {
-    const tags = [...new Set(draft.value.tags.split(/[,，;；\n]/).map((t) => t.trim()).filter(Boolean))]
-    if (JSON.stringify(tags) !== JSON.stringify(props.item.tags)) save({ tags })
-  } else if (draft.value[key] !== (props.item[key] || '')) {
+function saveField(key: 'name' | 'author' | 'counterpart' | 'issuedOn' | 'expiresOn' | 'notes') {
+  if (draft.value[key] !== (props.item[key] || '')) {
     save({ [key]: draft.value[key] })
   }
+}
+
+const READ_STATE_TAGS = ['未读', '在读', '已读']
+
+function saveTags(next: string[]) {
+  const stateInNext = next.filter((t) => READ_STATE_TAGS.includes(t))
+  let cleaned = next
+  if (stateInNext.length > 1) {
+    const prevState = new Set(tagsDraft.value.filter((t) => READ_STATE_TAGS.includes(t)))
+    const preferred = stateInNext.find((t) => !prevState.has(t)) ?? stateInNext[stateInNext.length - 1]
+    cleaned = next.filter((t) => !READ_STATE_TAGS.includes(t) || t === preferred)
+  }
+  tagsDraft.value = cleaned
+  if (JSON.stringify(cleaned) !== JSON.stringify(props.item.tags)) save({ tags: cleaned })
 }
 
 async function action(kind: 'open' | 'reveal' | 'relocate') {
@@ -144,7 +156,7 @@ onBeforeUnmount(() => clearTimeout(timer))
       </button>
     </div>
     <DocumentProgress v-if="item.readable" :item="item" />
-    <DocumentInsightPanel :id="item.id" :categories="categories" @updated="emit('updated')" />
+    <DocumentInsightPanel :id="item.id" :categories="categories" :has-insight="Boolean(item.insight)" @updated="emit('updated')" />
     <button v-if="!item.available" class="ws-button" @click="action('relocate')">{{ $t("重新定位") }}</button>
     <label>{{ $t("分组") }}<DocumentGroupSelect
         :model-value="item.customGroupId || ''"
@@ -155,14 +167,17 @@ onBeforeUnmount(() => clearTimeout(timer))
         @created="emit('updated')"
       />
     </label>
-    <label>{{ $t("标签") }}<input
-        v-model="draft.tags"
+    <div class="detail-tags-field">
+      <span>{{ $t("标签") }}</span>
+      <TagEditor
+        :model-value="tagsDraft"
+        compact
+        :suggestions="availableTags || []"
         :aria-label="$t('资料标签')"
-        :placeholder="$t('用逗号分隔标签')"
-        @blur="saveField('tags')"
-        @keydown.enter="($event.target as HTMLInputElement).blur()"
+        :placeholder="$t('输入标签回车添加')"
+        @update:model-value="saveTags"
       />
-    </label>
+    </div>
     <label>{{ $t("备注") }}<textarea v-model="draft.notes" :aria-label="$t('资料备注')" :placeholder="$t('添加备注…')" rows="3" @blur="saveField('notes')" />
     </label>
     <small class="save-state" role="status">{{ saving ? $t('正在保存…') : saved ? $t('已保存') : '' }}</small>

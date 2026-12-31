@@ -2,6 +2,7 @@
 import { errorMessage } from '@/utils'
 import { ref, computed, onMounted, watch } from 'vue'
 import ProjectDialog from '@/components/project/ProjectDialog.vue'
+import TagEditor from '@/components/ui/TagEditor.vue'
 import { workspace, plain } from '@/utils/workspace-api'
 import { type DocumentItem, type DocumentPatch, type DocumentSubmodule } from '@/types/workspace'
 import { useDocumentsStore } from '@/stores/documents'
@@ -23,7 +24,8 @@ const form = ref<DocumentPatch>({
   notes: props.item.notes,
   readState: props.item.readState,
 })
-const tags = ref(props.item.tags.join('，'))
+const tags = ref<string[]>([...props.item.tags])
+const tagEditor = ref<InstanceType<typeof TagEditor> | null>(null)
 const busy = ref(false)
 const error = ref('')
 
@@ -53,11 +55,13 @@ async function save() {
   busy.value = true
   error.value = ''
   try {
+    const flushedTags = tagEditor.value ? tagEditor.value.flush() : [...tags.value]
+    tags.value = flushedTags
     const patch: DocumentPatch = {
       ...form.value,
       submodule: currentSubmodule.value || null,
       customGroupId: form.value.customGroupId || '',
-      tags: tags.value.split(/[,，]/).map(s => s.trim()).filter(Boolean),
+      tags: flushedTags,
     }
     // A pending item keeps its existing category hint until explicitly classified.
     if (!currentSubmodule.value) delete patch.type
@@ -117,8 +121,10 @@ async function save() {
           <option value="read">{{ $t("已读") }}</option>
         </select>
       </label>
-      <label>{{ $t("标签") }}<input v-model="tags" :placeholder="$t('用逗号分隔')" />
-      </label>
+      <div class="ws-field-block">
+        <span>{{ $t("标签") }}</span>
+        <TagEditor ref="tagEditor" v-model="tags" compact :disabled="busy" :aria-label="$t('标签')" :placeholder="$t('输入标签回车添加')" />
+      </div>
       <label>{{ $t("备注") }}<textarea v-model="form.notes" maxlength="20000" />
       </label>
     </form>

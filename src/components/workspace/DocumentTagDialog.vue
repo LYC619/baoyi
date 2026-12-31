@@ -357,7 +357,7 @@ async function deleteCategoryTag(tag: string) {
 }
 
 .mode-option.active span {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .tag-add-bar {
@@ -425,7 +425,7 @@ async function deleteCategoryTag(tag: string) {
 
 .tag-pill-bubble:hover {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .tag-pill-bubble.active {

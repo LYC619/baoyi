@@ -54,6 +54,6 @@ if (parsedMedia.type === 'media') {
 
 // 不支持的加密方式要明确拒绝，不静默
 assert.throws(() => parsePlaylist('#EXTM3U\n#EXT-X-KEY:METHOD=SAMPLE-AES,URI="k"\n#EXTINF:1,\ns.ts\n', base), /不支持的加密方式/)
-assert.throws(() => parsePlaylist('<html>not a playlist</html>', base), /有效 M3U8/)
+assert.throws(() => parsePlaylist('<html>not a playlist</html>', base), /来源返回的播放列表无效/)
 
 console.log('verify-missav-parse: all assertions passed')

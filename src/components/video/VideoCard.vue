@@ -9,6 +9,7 @@ import { tr } from '../../i18n/index.ts'
  * 组件。理由和两个侧栏不合并是同一条，见 game/Sidebar.vue 顶上那段。
  */
 import { computed, ref, watch, onBeforeUnmount } from 'vue'
+import { latestOnly, STALE } from '@/composables/latestOnly'
 import VideoHoverPreview from './VideoHoverPreview.vue'
 import { Check, Film, Tv, Play } from 'lucide-vue-next'
 import {useVideoPreview,recentVideoAsset} from '@/composables/useVideoPreview'
@@ -19,23 +20,53 @@ import type { VideoItem } from '@/types'
 import type { VideoWorkContent } from '@/types/video-workflow'
 import { errorMessage, formatDuration, posterUrl, videoTitle } from '@/utils'
 import { videoDateLabel, videoEpisodeLabel } from '@/utils/video-content'
-import { WATCH_STATUS_LABEL } from '@/stores/video'
+import { WATCH_STATUS_LABEL, useVideoStore } from '@/stores/video'
+import { useVideoTypes } from '@/composables/useVideoTypes'
+import CardContextMenu, {type ContextMenuItem} from '@/components/ui/CardContextMenu.vue'
+import UnifiedVideoPlayer from './UnifiedVideoPlayer.vue'
+import {useToast} from '@/composables/useToast'
+import {promptDialog} from '@/composables/useDialog'
 
-const props = withDefaults(defineProps<{ item: VideoItem; episode?: VideoWorkContent; status?: string; recent?: string; selectable?: boolean; selected?: boolean; locked?: boolean; showPublished?: boolean }>(), { status: '', recent: '', selectable: false, selected: false, showPublished: false })
+const props = withDefaults(defineProps<{ item: VideoItem; episode?: VideoWorkContent; status?: string; recent?: string; hasIssues?: boolean; hasIgnoredIssues?: boolean; selectable?: boolean; selected?: boolean; locked?: boolean; showPublished?: boolean; landscape?: boolean }>(), { status: '', recent: '', hasIssues: false, hasIgnoredIssues: false, selectable: false, selected: false, showPublished: false, landscape: false })
 const preview=useVideoPreview()
-const frames=useVideoFrames(),frameSession=ref<VideoPreviewSession|null>(null),frameMessage=ref(''),frameActive=ref(false),frameClosing=ref(false),position=ref(0),anchor=ref<HTMLElement>()
+const frames=useVideoFrames(),frameSession=ref<VideoPreviewSession|null>(null),frameMessage=ref(''),frameActive=ref(false),position=ref(0),cardEl=ref<HTMLElement|null>(null),hoverAnchor=ref<{left:number;right:number;top:number;bottom:number;width:number;height:number}|null>(null)
 let frameController = new AbortController()
-let leaveTimer:ReturnType<typeof setTimeout>|undefined
+let hoverCloseTimer: ReturnType<typeof setTimeout> | null = null
+const clearHoverCloseTimer = () => {
+  if (hoverCloseTimer !== null) {
+    clearTimeout(hoverCloseTimer)
+    hoverCloseTimer = null
+  }
+}
+const scheduleStopFrames = () => {
+  clearHoverCloseTimer()
+  hover.leave()
+  if (!frameActive.value) return
+  hoverCloseTimer = setTimeout(() => {
+    hoverCloseTimer = null
+    stopFrames()
+  }, 160)
+}
 const frameIndex=computed(()=>{const times=frames.state.value?.times||[],target=position.value*(frames.state.value?.duration||0);return Math.max(0,times.reduce((best,time,index)=>Math.abs(time-target)<Math.abs(times[best]-target)?index:best,0))})
-function stopFrames(){frameController.abort();hover.leave();clearTimeout(leaveTimer);leaveTimer=undefined;frames.stop();const session=frameSession.value;frameSession.value=null;frameActive.value=false;frameClosing.value=false;frameMessage.value='';releaseVideoHover(stopFrames);if(session)void window.baoyi.video.preview.release(session.token).catch(() => { /* best-effort */ })}
+function stopFrames(){
+  clearHoverCloseTimer()
+  window.removeEventListener('scroll',stopFrames,true)
+  frameController.abort();hover.leave();frames.stop()
+  const session=frameSession.value
+  frameSession.value=null;frameActive.value=false;frameMessage.value='';hoverAnchor.value=null;releaseVideoHover(stopFrames)
+  if(session)void window.baoyi.video.preview.release(session.token).catch(() => { /* best-effort */ })
+}
 const hasPlayableLocal = computed(() =>
   props.episode
     ? props.episode.assets.some(asset => asset.role === 'video' && asset.state === 'present')
     : props.item.available_files !== 0
 )
 async function startFrames(){
-  if(props.selectable||!hasPlayableLocal.value||props.item.media_kind&&props.item.media_kind!=='video')return
+  if(props.selectable||!hasPlayableLocal.value||props.item.media_kind==='audio')return
   stopFrames()
+  const rect = cardEl.value?.getBoundingClientRect()
+  hoverAnchor.value = rect ? { left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom, width: rect.width, height: rect.height } : null
+  window.addEventListener('scroll',stopFrames,true)
   claimVideoHover(stopFrames);frameController=new AbortController();const {signal}=frameController;position.value=0;frameActive.value=true;frameMessage.value=tr("正在查找本地视频…")
   try{
     const choices=await window.baoyi.video.preview.choices(props.item.id,props.episode?.id);if(signal.aborted)return
@@ -48,14 +79,21 @@ async function startFrames(){
   }catch(e){if(!signal.aborted)frameMessage.value=errorMessage(e)}
 }
 const hover=videoFrameHover(()=>void startFrames())
-function enter(event:PointerEvent){keepFrames();if(frameActive.value)return;if(!props.selectable&&hasPlayableLocal.value&&event.pointerType!=='touch')hover.enter()}
-function keepFrames(){clearTimeout(leaveTimer);frameClosing.value=false}
-function leaveFrames(){hover.leave();clearTimeout(leaveTimer);leaveTimer=setTimeout(()=>{frameClosing.value=true;leaveTimer=setTimeout(stopFrames,120)},140)}
+function enter(event:PointerEvent){
+  clearHoverCloseTimer()
+  if(frameActive.value || props.selectable || !hasPlayableLocal.value || event.pointerType==='touch' || event.buttons)return
+  window.addEventListener('scroll',stopFrames,true);hover.enter()
+}
+function seek(event:PointerEvent){
+  if (!frameActive.value) return
+  const box=(event.currentTarget as HTMLElement).getBoundingClientRect()
+  position.value=Math.min(1,Math.max(0,(event.clientX-box.left)/box.width))
+}
 function previewFromFrame(){const session=frameSession.value,seconds=frames.state.value?.times[frameIndex.value]||0;stopFrames();void preview.open(props.item.id,props.episode?.id,seconds,session?.asset.key)}
 watch(()=>[props.item.id,props.episode?.id,props.selectable],stopFrames)
 onBeforeUnmount(stopFrames)
 function space(event:KeyboardEvent){if(!props.selectable){event.preventDefault();void preview.open(props.item.id,props.episode?.id)}}
-defineEmits<{ (e: 'open', id: string): void; (e: 'poster-error', id: string): void; (e: 'select', id: string, event: MouseEvent): void }>()
+const emit = defineEmits<{ (e: 'open', id: string): void; (e: 'poster-error', id: string): void; (e:'remove',id:string):void; (e: 'select', id: string, event: MouseEvent): void; (e: 'ignore-issues', id: string): void; (e: 'restore-issues', id: string): void }>()
 
 const title = computed(() => props.episode ? props.episode.title || props.episode.original_title || videoEpisodeLabel(props.episode, props.item.category === '里番') : videoTitle(props.item))
 const watchStatus = computed(() => props.episode?.watch_status || props.item.watch_status)
@@ -75,12 +113,51 @@ const hue = computed(() => {
 })
 
 /**
- * `posterUrl` 会把刮削阶段落下的 TMDB 相对路径挡掉（返回空串），
+ * `posterUrl` 会把补全资料阶段落下的 TMDB 相对路径挡掉（返回空串），
  * 于是那种条目在海报下载完之前显示首字占位，而不是一张破图。
  */
-const poster = computed(() => posterUrl(props.episode ? props.episode.poster_path || '' : props.item.poster_path, props.item.updated_at))
+const localPosterRaw = computed(() => posterUrl(props.episode ? props.episode.poster_path || '' : props.item.poster_path, props.item.updated_at))
+const localPosterBroken = ref(false)
+const localPoster = computed(() => (localPosterBroken.value ? '' : localPosterRaw.value))
+const remoteCoverProxy = ref('')
+const hasRemoteCover = computed(
+  () => !props.episode && Boolean(props.item.remote_cover_url || /^https?:\/\//i.test(String(props.item.poster_source || '')))
+)
+async function fetchRemoteCoverProxy(id: string) {
+  try {
+    const url = await window.baoyi.video.sources.proxyCover(id)
+    if (props.item.id === id) remoteCoverProxy.value = url
+  } catch { /* best-effort */ }
+}
+watch(
+  () => [props.item.id, localPosterRaw.value, props.item.remote_cover_url, props.item.poster_source],
+  async ([id, local]) => {
+    localPosterBroken.value = false
+    remoteCoverProxy.value = ''
+    if (props.episode || local || !hasRemoteCover.value) return
+    await fetchRemoteCoverProxy(String(id))
+  },
+  { immediate: true }
+)
+const poster = computed(() => localPoster.value || remoteCoverProxy.value)
 const posterFailed = ref(false)
 watch(poster, () => { posterFailed.value = false })
+async function handlePosterError() {
+  if (localPoster.value && !localPosterBroken.value && hasRemoteCover.value) {
+    localPosterBroken.value = true
+    if (!props.episode) emit('poster-error', props.item.id)
+    await fetchRemoteCoverProxy(props.item.id)
+    if (remoteCoverProxy.value) return
+  }
+  posterFailed.value = true
+  if (!props.episode) emit('poster-error', props.item.id)
+}
+const storageBadge = computed(() => {
+  if (props.episode) return ''
+  if (props.item.storage_state === 'remote') return tr('在线收藏')
+  if (props.item.storage_state === 'partial') return tr('部分已存')
+  return ''
+})
 
 /** 剧集第二行显示进度，电影显示片长 */
 const isSeries = computed(() => !props.episode && props.item.video_type === 'series')
@@ -91,23 +168,79 @@ const isSeries = computed(() => !props.episode && props.item.video_type === 'ser
  */
 const episodeLine = computed(() => {
   const { episode_watched: watched, episode_total: discovered } = props.item
-  return discovered > 0 ? tr("已发现 {p0} 项 · 已看 {p1} 项", {p0: (discovered), p1: (watched)}) : tr("内容总数尚未确定")
+  return discovered > 0 ? tr("共 {p0} 集 · 已看 {p1} 集", {p0: (discovered), p1: (watched)}) : tr("内容总数尚未确定")
 })
-const videoCount = computed(() => typeof props.item.available_files === 'number'
-  ? tr("已有 {p0} 个视频", {p0: (props.item.available_files)}) : tr("视频文件待检查"))
+const videoCount = computed(() => {
+  if (props.item.storage_state === 'remote') return tr('在线收藏')
+  if (props.item.storage_state === 'partial') return tr('部分已存')
+  if (!isSeries.value && props.item.duration_sec > 0) return formatDuration(props.item.duration_sec)
+  return props.item.available_files === undefined ? tr('视频文件待检查') : props.item.available_files > 0 ? tr('已存本地') : tr('尚无本地文件')
+})
+
+const store=useVideoStore(), {types}=useVideoTypes(), context=ref<InstanceType<typeof CardContextMenu>>()
+const online=ref<Awaited<ReturnType<typeof window.baoyi.video.sources.playResource>> | null>(null),onlineOpen=ref(false),onlineBusy=ref(false),onlineError=ref(''),onlineEpisode=ref('')
+const readOnline = latestOnly((id?: string) => window.baoyi.video.sources.playResource(props.item.id, id))
+const onlinePosition = computed(() => online.value?.episodes.find(ep => ep.id === onlineEpisode.value)?.positionSec ?? props.item.position_sec)
+async function playOnline(id = props.episode?.id) {
+  onlineOpen.value = true
+  onlineBusy.value = true
+  onlineError.value = ''
+  online.value = null
+  try {
+    const result = await readOnline(id)
+    if (result === STALE) return
+    online.value = result
+    onlineEpisode.value = result.localEpisodeId || ''
+  } catch (cause) { onlineError.value = errorMessage(cause) }
+  onlineBusy.value = false
+}
+async function changeGroup(){const value=await promptDialog({title:tr('设分组'),message:tr('填写分组名称，留空则不分组'),defaultValue:props.item.collection_name||''});if(value!==null) await patch({collection_name:value})}
+async function patch(value:Partial<VideoItem>){try{await store.update(props.item.id,value);await store.reload()}catch(cause){useToast().error(errorMessage(cause))}}
+async function playLocal() {
+  try {
+    if (props.episode) await store.playEpisode(props.episode.id)
+    else await store.play(props.item.id)
+  } catch (cause) { useToast().error(errorMessage(cause)) }
+}
+async function revealLocal() {
+  try {
+    const ok = await window.baoyi.video.revealInFolder(props.item.id)
+    if (!ok) useToast().error(tr('找不到本地文件'))
+  } catch (cause) { useToast().error(errorMessage(cause)) }
+}
+const playbackItems=computed<ContextMenuItem[]>(()=>[
+{id:'play',label:tr('外部播放器打开'),disabled:!hasPlayableLocal.value,onSelect:playLocal},
+...(props.item.media_kind !== 'audio' ? [{id:'preview',label:tr('内置试看'),disabled:!hasPlayableLocal.value,onSelect:previewFromFrame}] : []),
+{id:'online',label:tr('在线播放'),disabled:!props.item.remote_source_id&&!props.item.hanime_id,onSelect:()=>playOnline()},
+{id:'reveal',label:tr('打开所在文件夹'),disabled:!hasPlayableLocal.value,onSelect:revealLocal}
+])
+const contextItems=computed<ContextMenuItem[]>(()=>props.episode ? [
+  ...playbackItems.value,
+  {id:'episode',label:tr('查看单集详情'),onSelect:()=>emit('open',props.item.id)}
+] : [
+...playbackItems.value,
+...(['unwatched','watching','watched','dropped'] as const).map(status=>({id:status,label:WATCH_STATUS_LABEL[status],checked:props.item.watch_status===status,separatorBefore:status==='unwatched',onSelect:()=>patch({watch_status:status})})),
+...types.value.map((row,index)=>({id:row.id,label:tr('改类型：{p0}',{p0:row.name}),checked:props.item.category===row.name,separatorBefore:index===0,onSelect:()=>patch({category:row.name})})),
+{id:'group',label:tr('设分组'),separatorBefore:true,onSelect:changeGroup},
+...(props.hasIssues ? [{id:'ignore-issues',label:tr('忽略当前问题提示'),onSelect:()=>emit('ignore-issues',props.item.id)}] : []),
+...(props.hasIgnoredIssues ? [{id:'restore-issues',label:tr('恢复已忽略的问题提示'),onSelect:()=>emit('restore-issues',props.item.id)}] : []),
+{id:'remove',label:tr('移除'),danger:true,onSelect:()=>emit('remove',props.item.id)}])
 </script>
 
 <template>
-  <article class="card" :class="{ 'card--selected': selectable && selected }" :title="title" @focusout="!($event.relatedTarget&&($event.currentTarget as HTMLElement).contains($event.relatedTarget as Node))&&leaveFrames()">
+  <article ref="cardEl" @contextmenu="!selectable && !locked && context?.openAt($event)" class="card" :class="{ 'card--selected': selectable && selected }" :title="title" @pointerenter="clearHoverCloseTimer" @pointerleave="scheduleStopFrames" @pointerdown="stopFrames" @click="stopFrames" @keydown.esc="stopFrames" @pointermove="seek">
     <button class="card__open" :disabled="selectable && locked" type="button" :aria-label="(selectable?$t('选择作品：'):$t('打开作品：'))+title" :aria-pressed="selectable ? selected : undefined" @click="selectable ? $emit('select', item.id, $event) : $emit('open', item.id)" @keydown.space="space">
-    <div ref="anchor" class="card__poster" :style="{ '--hue': hue }" @pointerenter="enter" @pointerleave="leaveFrames">
+    <div class="card__poster" :class="{ 'card__poster--landscape': landscape }" :style="{ '--hue': hue }" @pointerenter="enter">
       <img v-if="poster && !posterFailed" :src="poster" :alt="title" class="card__img"
-        @error="posterFailed = true; !episode && $emit('poster-error', item.id)" />
+        @error="handlePosterError" />
       <span v-else class="card__initial">{{ initial }}</span>
       <span v-if="selectable" class="card__selection" aria-hidden="true"><Check v-if="selected" :size="14" /></span>
 
       <span v-if="watchStatus !== 'unwatched'" class="card__status">
         {{ WATCH_STATUS_LABEL[watchStatus] }}
+      </span>
+      <span v-if="storageBadge" class="card__storage" :class="{ 'card__storage--remote': item.storage_state === 'remote' }">
+        {{ storageBadge }}
       </span>
 
       <!-- 右上角只标类型。和左下的状态角标对开，两个同时出现也不叠 -->
@@ -128,13 +261,20 @@ const videoCount = computed(() => typeof props.item.available_files === 'number'
       <p v-if="isSeries" class="card__detail">{{ episodeLine }}</p>
       <p v-if="showPublished" class="card__detail">{{item.published_end ? $t('发布 ') + videoDateLabel(item.published_end) : $t('发布日期未知')}}</p>
       <p v-if="status" class="card__pending">{{ status }}</p>
-      <p v-if="item.matched_content" class="card__match">{{ $t("命中内容：{p0}", {p0: (item.matched_content)}) }}</p>
-      <p v-else-if="recent" class="card__detail">{{ $t("最近新增：{p0}", {p0: (recent)}) }}</p>
+      <p v-if="item.matched_content" class="card__match">{{ $t("命中 {p0} 集 · 点击展开", {p0: item.matched_episode_count || 1}) }}</p>
+      <p v-else-if="recent" class="card__detail card__detail--clamp" :title="$t('最近新增：{p0}', {p0: recent})">{{ $t("最近新增：{p0}", {p0: (recent)}) }}</p>
       </template>
     </div>
     </button>
-    <button v-if="!selectable&&hasPlayableLocal&&(!item.media_kind||item.media_kind==='video')" class="card__preview" :aria-label="$t('试看视频')" :title="$t('内嵌试看')" @pointerenter="keepFrames" @pointerleave="leaveFrames" @click="previewFromFrame"><Play :size="15"/></button>
-    <VideoHoverPreview v-if="frameActive&&anchor" :anchor="anchor" :closing="frameClosing" :state="frames.state.value" :message="frameMessage||frames.error.value" :label="frameSession?.asset.label||frameSession?.asset.name||''" :position="position" @enter="keepFrames" @leave="leaveFrames" @close="stopFrames" @seek="position=$event" @play="previewFromFrame" @open="stopFrames();$emit('open',item.id)"/>
+    <button
+      v-if="!frameActive && !selectable && item.media_kind !== 'audio' && (hasPlayableLocal || item.remote_source_id || item.hanime_id)"
+      class="card__preview"
+      :aria-label="hasPlayableLocal ? $t('试看视频') : $t('在线播放')"
+      :title="hasPlayableLocal ? $t('内置播放器试看') : $t('在线播放')"
+      @click="hasPlayableLocal ? previewFromFrame() : playOnline()"
+    ><Play :size="15"/></button>
+    <CardContextMenu ref="context" :label="title" :items="contextItems"/><UnifiedVideoPlayer v-if="onlineOpen" :play-info="online" :resource-id="item.id" :episode-id="onlineEpisode" :episodes="online?.episodes" :start-at="onlinePosition" :busy="onlineBusy" :error="onlineError" @select-episode="playOnline" @close="onlineOpen=false"/>
+    <VideoHoverPreview v-if="frameActive" :state="frames.state.value" :message="frameMessage||frames.error.value" :position="position" :index="frameIndex" :anchor="hoverAnchor" @enter="clearHoverCloseTimer" @leave="scheduleStopFrames" @seek="position=$event" @play="previewFromFrame"/>
   </article>
 </template>
 
@@ -149,7 +289,9 @@ const videoCount = computed(() => typeof props.item.available_files === 'number'
   width: 100%;
   align-self: start;
 }
-.card__open{display:flex;flex-direction:column;gap:7px;text-align:left;width:100%;min-width:0;padding:0}.card__preview{position:absolute;right:8px;top:8px;display:flex;align-items:center;gap:4px;background:#000a;color:white;border-radius:5px;padding:7px;font-size:12px}
+.card__open{display:flex;flex-direction:column;gap:7px;text-align:left;width:100%;min-width:0;padding:0}.card__preview{opacity:0;pointer-events:none;position:absolute;right:8px;top:8px;display:flex;align-items:center;gap:4px;background:var(--media-scrim);color:var(--media-ink);border-radius:var(--radius-btn);padding:7px;font-size:var(--fs-tag)}
+.card:hover .card__preview,.card:focus-within .card__preview{opacity:1;pointer-events:auto}
+.card:has(.card__preview):is(:hover,:focus-within) .card__type{visibility:hidden}
 .card__open:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 
 .card--selected { background: var(--hover-surface); outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 5px; }
@@ -173,6 +315,9 @@ const videoCount = computed(() => typeof props.item.available_files === 'number'
     transform var(--t-fast) ease,
     box-shadow var(--t-fast) ease;
 }
+.card__poster--landscape {
+  aspect-ratio: 16 / 10;
+}
 
 .card:hover .card__poster,
 .card:focus-within .card__poster {
@@ -193,7 +338,7 @@ const videoCount = computed(() => typeof props.item.available_files === 'number'
 .card__initial {
   font-family: var(--font-display);
   font-size: 40px;
-  color: rgb(255 255 255 / 0.82);
+  color: var(--media-ink);
 }
 
 .card__status {
@@ -203,22 +348,38 @@ const videoCount = computed(() => typeof props.item.available_files === 'number'
   padding: 2px 7px;
   border-radius: var(--radius-tag);
   font-size: var(--fs-tag);
-  color: #fff;
-  background: rgb(0 0 0 / 0.5);
+  color: var(--media-ink);
+  background: var(--media-scrim);
   backdrop-filter: blur(4px);
+}
+
+.card__storage {
+  position: absolute;
+  right: 7px;
+  bottom: 7px;
+  padding: 2px 7px;
+  border-radius: var(--radius-tag);
+  font-size: var(--fs-tag);
+  color: var(--media-ink);
+  background: color-mix(in srgb,var(--media-scrim) 85%,var(--success));
+  backdrop-filter: blur(4px);
+}
+
+.card__storage--remote {
+  background: color-mix(in srgb,var(--media-scrim) 85%,var(--accent));
 }
 
 .card__type {
   position: absolute;
   right: 7px;
-  top: 45px;
+  top: 7px;
   display: grid;
   place-items: center;
   width: 20px;
   height: 20px;
   border-radius: 50%;
-  color: #fff;
-  background: rgb(0 0 0 / 0.5);
+  color: var(--media-ink);
+  background: var(--media-scrim);
   backdrop-filter: blur(4px);
 }
 
@@ -239,10 +400,11 @@ const videoCount = computed(() => typeof props.item.available_files === 'number'
 .card__year {
   font-variant-numeric: tabular-nums;
 }
-.card { --text-faint: var(--text-sub); border-radius: var(--radius-input); }
+.card {  border-radius: var(--radius-input); }
 .card__body { display: flex; flex-direction: column; gap: 5px; min-width: 0; width: 100%; }
 .card__name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.6; min-height: 3.2em; }
 .card__detail, .card__pending, .card__match { color: var(--text-sub); font-size: var(--fs-tag); line-height: 1.5; overflow-wrap: anywhere; }
+.card__detail--clamp { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; overflow-wrap: normal; }
 .card__pending { color: var(--text-main); }
 .card__match { padding-top: 4px; border-top: 1px solid var(--divider); }
 </style>

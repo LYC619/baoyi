@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { nextTick, onMounted, onUnmounted, ref, useId } from 'vue'
-import { ChevronDown,MoreHorizontal } from 'lucide-vue-next'
+import { ChevronDown, MoreHorizontal } from 'lucide-vue-next'
 
-defineProps<{ label: string;icon?:'more'|'chevron' }>()
+defineProps<{ label: string; icon?: 'more' | 'chevron' }>()
 const id = useId(), open = ref(false)
 const root = ref<HTMLElement>(), trigger = ref<HTMLButtonElement>(), panel = ref<HTMLElement>()
 function close(restoreFocus = true) {
@@ -23,7 +23,17 @@ function action(event: MouseEvent) {
   if (button && !button.disabled && !button.hasAttribute('aria-pressed') && !button.hasAttribute('data-keep-open')) close()
 }
 function key(event: KeyboardEvent) {
-  if (open.value && event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); close() }
+  if (!open.value) return
+  if (event.key === 'Escape') { event.stopPropagation(); event.preventDefault(); close(); return }
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    const items = Array.from(panel.value?.querySelectorAll<HTMLElement>('button:not(:disabled)') ?? [])
+    if (items.length <= 1) return
+    const idx = items.indexOf(document.activeElement as HTMLElement)
+    if (idx < 0 && document.activeElement?.tagName === 'INPUT') return
+    event.preventDefault()
+    const next = event.key === 'ArrowDown' ? (idx + 1) % items.length : (idx - 1 + items.length) % items.length
+    items[next]?.focus()
+  }
 }
 function leave(event: FocusEvent) {
   if (event.relatedTarget && !root.value?.contains(event.relatedTarget as Node)) close(false)

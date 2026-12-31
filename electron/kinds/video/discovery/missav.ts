@@ -123,7 +123,7 @@ export async function resolveMissav(code: string, fetchPage: typeof fetch, signa
 /** 把详情页 HTML + 最终地址解析成可下载的信息。抽不到 m3u8 抛错（由调用方决定降级）。 */
 export function parseMissavDetail(html: string, pageUrl: string, host: string): MissavResolved {
   const m3u8 = extractMissavM3u8(html)
-  if (!m3u8) throw new Error('MissAV 页面没有找到可用 M3U8 地址（可能需要人机验证或站点结构已变）')
+  if (!m3u8) throw new Error('来源页面未找到可播放地址，请完成安全验证或更换来源')
   const actors = [...String(html).matchAll(/<meta[^>]+property=["']og:video:actor["'][^>]+content=["']([^"']*)["']/gi)].map(match => match[1].trim()).filter(Boolean)
   const duration = Number(meta(html, 'og:video:duration')) || 0
   return {

@@ -22,7 +22,7 @@ export function videoCompanionFiles(binding:VideoDirectory) {
     const bundle=readVideoBundle(root)
     if(!bundle || bundle.bundle_id!==binding.bundleId)return files
     files.push({path:manifest})
-    for(const name of ['baoyi.json.bak','.baoyi-owner.json']) {
+    for(const name of ['.baoyi/baoyi.json.bak','.baoyi/owner.json','baoyi.json.bak','.baoyi-owner.json']) {
       const file=resolveBundlePath(root,name)
       try {
         const stat=fs.lstatSync(file)
@@ -31,6 +31,21 @@ export function videoCompanionFiles(binding:VideoDirectory) {
         if((name.endsWith('.bak')?saved.schema_version===1&&saved.bundle_id:saved.bundleId)===binding.bundleId)files.push({path:file})
       }catch{/* Unverified companions stay. */}
     }
+    const internalDir=path.join(root,'.baoyi')
+    try {
+      if(fs.existsSync(internalDir)&&withoutLinks(root,internalDir)&&fs.lstatSync(internalDir).isDirectory()) {
+        for(const entry of fs.readdirSync(internalDir,{withFileTypes:true})) {
+          if(!entry.isFile()||!/^organize-.*\.json\.bak$/i.test(entry.name))continue
+          const file=resolveBundlePath(root,'.baoyi/'+entry.name)
+          try {
+            const stat=fs.lstatSync(file)
+            if(!stat.isFile()||!withoutLinks(root,file)||stat.size>8*1024**2)continue
+            const saved=JSON.parse(fs.readFileSync(file,'utf8'))
+            if(saved.schema_version===1&&saved.bundle_id===binding.bundleId)files.push({path:file})
+          }catch{/* Unverified organize backup stays. */}
+        }
+      }
+    }catch{/* best-effort */}
     for(const [relative,expected] of Object.entries(bundle.managed_files||{})) {
       try {
         const file=resolveBundlePath(root,relative)

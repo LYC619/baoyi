@@ -8,12 +8,12 @@ import { createLatestGuard, errorMessage, isLocalPosterPath, plain } from '@/uti
 
 /** 侧边栏一次只选一样东西。同游戏那边的 GameSelection */
 export type VideoSelection =
-  | { kind: 'group'; value: 'all' | 'archived'; type?: 'hentai' | 'audio' }
+  | { kind: 'group'; value: 'all' | 'archived'; category?: string; type?: 'hentai' | 'audio' }
   | { kind: 'type'; value: VideoFilterType }
   | { kind: 'status'; value: WatchStatus }
   | { kind: 'category'; value: string; type?: 'audio' }
   | { kind: 'tag'; value: string; category?: string; type?: 'hentai' | 'audio' }
-  | { kind: 'collection'; value: string; type?: 'hentai' | 'audio' }
+  | { kind: 'collection'; value: string; category?: string; type?: 'hentai' | 'audio' }
 
 /**
  * 四态的说法。
@@ -25,8 +25,8 @@ export type VideoSelection =
 export const WATCH_STATUS_LABEL: Record<WatchStatus, string> = {
   get unwatched() { return tr('想看') },
   get watching() { return tr('在看') },
-  get watched() { return tr('看完') },
-  get dropped() { return tr('弃') }
+  get watched() { return tr('已看') },
+  get dropped() { return tr('弃看') }
 }
 
 export const VIDEO_TYPE_LABEL: Record<VideoFilterType, string> = {
@@ -67,20 +67,21 @@ export const useVideoStore = defineStore('video', () => {
 
   const keyword = ref('')
   const sort = ref<NonNullable<VideoQuery['sort']>>('added')
-  const filters = reactive<VideoLibraryFilters>({ publishedFrom:'',publishedTo:'',status:'',local:'' })
-  const hasFilters = computed(() => Object.values(filters).some(Boolean))
+  const tag = ref('')
+  const filters = reactive<VideoLibraryFilters>({ publishedFrom:'',publishedTo:'',status:'',local:'',storage:'all' })
+  const hasFilters = computed(() => Boolean(filters.publishedFrom || filters.publishedTo || filters.status || filters.local || (filters.storage && filters.storage !== 'all')))
   const selection = reactive<VideoSelection>({ kind: 'group', value: 'all' })
 
   const activeKey = computed(() => `${selection.kind}:${selection.value}`)
-  const inAudioScope = computed(() => (selection.kind === 'type' && selection.value === 'audio') || (('type' in selection) && selection.type === 'audio') || (selection.kind === 'category' && selection.value === '音频'))
+  const inAudioScope = computed(() => (selection.kind === 'type' && selection.value === 'audio') || (('type' in selection) && selection.type === 'audio') || (('category' in selection) && selection.category === '音频') || (selection.kind === 'category' && selection.value === '音频'))
   const inHentaiScope = computed(() =>
-    (selection.kind === 'type' && selection.value === 'hentai') ||
+    (selection.kind === 'type' && selection.value === 'hentai') || (selection.kind === 'category' && selection.value === '里番') ||
     ((selection.kind === 'tag' || selection.kind === 'collection' || selection.kind === 'group') && (selection.type === 'hentai' || ('category' in selection && selection.category === '里番')))
   )
 
   const heading = computed(() => {
-    if (selection.kind === 'collection') return selection.value || (inAudioScope.value ? tr('未分组音频') : tr('未设置收藏分组'))
-    if (selection.kind === 'category') return selection.value === '其他' ? tr('其他分类') : selection.value
+    if (selection.kind === 'collection') return selection.value || (inAudioScope.value ? tr('未分组音频') : tr('未设置分组'))
+    if (selection.kind === 'category') return selection.value === '音频' ? tr('我的音频') : selection.value
     if (selection.kind === 'tag') return `# ${selection.value}`
     if (selection.kind === 'status') return WATCH_STATUS_LABEL[selection.value]
     if (selection.kind === 'type') return VIDEO_TYPE_LABEL[selection.value]
@@ -88,12 +89,12 @@ export const useVideoStore = defineStore('video', () => {
   })
 
   function buildQuery(): VideoQuery {
-    const q: VideoQuery = { keyword: keyword.value.trim() || undefined, sort: sort.value }
-    if (selection.kind === 'group') q.group = selection.value
+    const q: VideoQuery = { keyword: keyword.value.trim() || undefined, tag: tag.value || undefined, sort: sort.value }
+    if (selection.kind === 'group') {q.group = selection.value; if(selection.category) q.category=selection.category}
     if (selection.kind === 'type') q.type = selection.value
     if (selection.kind === 'status') q.status = selection.value
     if (selection.kind === 'category') q.category = selection.value
-    if (selection.kind === 'collection') q.collection = selection.value
+    if (selection.kind === 'collection') { q.collection = selection.value; if (selection.category) q.category = selection.category }
     if (inHentaiScope.value) q.type = 'hentai'
     else if (inAudioScope.value) q.type = 'audio'
     if (selection.kind === 'tag') {
@@ -104,6 +105,7 @@ export const useVideoStore = defineStore('video', () => {
     if (filters.publishedTo) q.publishedTo = filters.publishedTo
     if (filters.status) q.status = filters.status
     if (filters.local) q.local = filters.local
+    if (filters.storage && filters.storage !== 'all') q.storage = filters.storage
     return q
   }
   function setFilters(value: VideoLibraryFilters): void { Object.assign(filters, value); void load() }
@@ -123,6 +125,11 @@ export const useVideoStore = defineStore('video', () => {
             const signature = JSON.stringify(query)
             const next = await window.baoyi.video.list(query)
             if (loadRounds.isCurrent(round) && signature === querySignature.value) {
+              if (brokenPosters.value.size) {
+                for (const row of next) {
+                  if (isLocalPosterPath(row.poster_path)) brokenPosters.value.delete(row.id)
+                }
+              }
               items.value = next
               loadedQuery.value = signature
               loadFailed.value = false
@@ -145,7 +152,7 @@ export const useVideoStore = defineStore('video', () => {
           countsPending = false
           const round = countsRounds.begin()
           try {
-            const next = await window.baoyi.video.counts()
+            const next = await window.baoyi.video.counts(plain(buildQuery()))
             if (countsRounds.isCurrent(round)) {
               counts.value = next
               if (next.hentai_visible === false && inHentaiScope.value) select({ kind: 'group', value: 'all' })
@@ -169,7 +176,9 @@ export const useVideoStore = defineStore('video', () => {
       if (!(key in next)) delete (selection as Record<string, unknown>)[key]
     }
     Object.assign(selection, next)
-    void load()
+    tag.value = ''
+    if (inAudioScope.value) Object.assign(filters, {storage:'all',local:'',publishedFrom:'',publishedTo:''})
+    void reload()
   }
 
   /** 把一条更新过的条目并回列表。海报、观看状态那些都从各自的入口回来 */
@@ -189,7 +198,7 @@ export const useVideoStore = defineStore('video', () => {
   }
 
   /**
-   * 撤掉字段保护，让它们下次重扫时重新跟着刮削走。传空数组 = 全撤。
+   * 撤掉字段保护，让它们下次重扫时重新跟着补全资料走。传空数组 = 全撤。
    *
    * 不刷新计数：这个动作不改任何值，只改「下次重扫要不要写这一栏」，
    * 侧栏那些数字一个都不会变。
@@ -258,12 +267,21 @@ export const useVideoStore = defineStore('video', () => {
   /**
    * 缺海报的那些。
    *
-   * 判据不是「poster_path 为空」而是「不是本机文件」—— 刮削阶段这一列存的是
+   * 判据不是「poster_path 为空」而是「不是本机文件」—— 补全资料阶段这一列存的是
    * TMDB 的相对路径，非空但显示不出来。漏掉这一类的话，刚扫完的片库会一片
    * 首字占位，而补海报那个动作以为自己没事可做。
    */
   const missingPosters = computed(() =>
-    items.value.filter((x) => !isLocalPosterPath(x.poster_path) || brokenPosters.value.has(x.id)).map((x) => x.id)
+    items.value
+      .filter((x) => {
+        if (brokenPosters.value.has(x.id)) return true
+        if (isLocalPosterPath(x.poster_path)) return false
+        if (x.storage_state === 'remote' && (x.remote_cover_url || /^https?:\/\//i.test(x.poster_source || ''))) {
+          return false
+        }
+        return true
+      })
+      .map((x) => x.id)
   )
 
   return {
@@ -275,6 +293,8 @@ export const useVideoStore = defineStore('video', () => {
     queryPending,
     loadFailed,
     keyword,
+    tag,
+    toggleTag: (value: string) => { tag.value = tag.value === value ? '' : value; void load() },
     sort,
     filters,
     hasFilters,

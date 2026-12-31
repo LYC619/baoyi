@@ -47,19 +47,18 @@ try {
   assert.equal(path.resolve(await app.evaluate(({ app }: any) => app.getPath('userData'))), profile)
   await app.evaluate(({ BrowserWindow }: any) => BrowserWindow.getAllWindows()[0].setSize(1440, 900))
   await page.evaluate(() => { location.hash = '/image' })
+  await page.getByRole('button', { name: '漫画', exact: true }).click()
   await page.locator('.image-card').first().waitFor()
 
-  // 1. 继续阅读只属于首页
-  await page.locator('.image-continue').waitFor()
-  assert.ok(await page.locator('.continue-card').count() >= 1, '首页要有继续阅读卡片')
+  // 1. 顶部冗余「继续阅读」条已精简移除，统一由左侧「最近阅读」入口承接阅读进度
+  assert.equal(await page.locator('.image-continue').count(), 0, '书架顶部不再重复展示继续阅读条')
+  await page.locator('.image-sidebar').getByRole('button', { name: /最近阅读/ }).click()
+  await page.locator('.image-card').first().waitFor()
+  assert.equal(await page.locator('.image-card').count(), 1, '最近阅读列表应展示有进度的作品')
   await page.getByRole('button', { name: /喜欢的作品/ }).click()
-  // 摘除区块是异步渲染的结果：直接数 count 会读到点击那一帧的 DOM，必须等它真的摘掉
-  await page.locator('.image-continue').waitFor({ state: 'detached' })
   assert.equal(await page.locator('.image-card').count(), 1, '切到分类后书架仍然有这件作品')
-  assert.equal(await page.locator('.image-continue').count(), 0, '切到分类后不该再显示继续阅读')
   await page.getByRole('button', { name: /全部漫画/ }).click()
-  await page.locator('.image-continue').waitFor()
-  checks.push('continue-reading-home-only')
+  checks.push('recent-reading-replaces-continue-strip')
 
   // 2. 已入库标注的查询依据
   const state = await page.evaluate(() => window.baoyi.image.sourceOwned(['rank1', 'missing']))
@@ -93,7 +92,7 @@ try {
   checks.push('reveal-in-folder')
 
   // 4. 阅读器最大化要铺满整个窗口，不再留出顶栏
-  await page.locator('.detail-actions .im-primary').click()
+  await page.locator('.detail-toolbar .im-primary').click()
   await page.getByLabel('最大化阅读窗口', { exact: true }).click()
   const size = await app.evaluate(({ BrowserWindow }: any) => { const s = BrowserWindow.getAllWindows()[0].getContentSize(); return { width: s[0], height: s[1] } })
   const box = await page.locator('.image-reader').boundingBox()

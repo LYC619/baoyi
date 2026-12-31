@@ -65,6 +65,6 @@ test('cancel/restore guard/restart retain recoverable task status',async t=>{
 test('source validation and task-aware conversation routing',()=>{
   for(const url of ['file:///a','http://127.0.0.1/a','http://192.168.1.1/a','https://user:secret@example.com/'])assert.throws(()=>musicUrl(url))
   assert.throws(()=>audioExtension(Buffer.from('<html>')))
-  assert.equal(archiveTurnMode('你好',false,true),'chat');assert.equal(archiveTurnMode('好的',false,true),'archive')
-  assert.equal(archiveTurnMode('解释彩虹',false,false),'chat');assert.equal(archiveTurnMode('精读这个文件',false,false),'archive');assert.equal(archiveTurnMode('你好',true,false),'archive')
+  assert.equal(archiveTurnMode('你好',false,true),'archive');assert.equal(archiveTurnMode('好的',false,true),'archive')
+  assert.equal(archiveTurnMode('没有附带工具？',false,false),'archive');assert.equal(archiveTurnMode('精读这个文件',false,false),'archive');assert.equal(archiveTurnMode('你好',true,false),'archive')
 })

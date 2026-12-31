@@ -3,13 +3,16 @@ import { closeSync, openSync, readSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { withImageCollections } from './collections.ts'
 import type { SqlDb } from '../../services/storage/schema.ts'
+import { getPrivacyPolicy, imagePrivacySql } from '../../services/privacy/policy.ts'
+import { filterNoisyComicTags } from '../../../src/utils/image-tags.ts'
 import type { ImageBulkPatch, ImageChapter, ImageGroup, ImageItem, ImagePage, ImagePatch, ImageQuery, ScannedImage } from '../../../src/types/image.ts'
 
 type Row = Record<string, any>
 type IndexedImagePage = ImagePage & { file: string; entry: string }
 const hash = (value: string) => createHash('sha256').update(value).digest('hex').slice(0, 32)
 const keyPath = (value: string) => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value)
-const visible = "(m.group_id IS NULL OR NOT EXISTS(SELECT 1 FROM image_groups g WHERE g.id=m.group_id AND g.hidden=1))"
+const photoTakenCache = new Map<string, number>()
+const MAX_TAKEN_CACHE = 40000
 function imageItem(r: Row, chapters: ImageChapter[], count: number, p: Row | undefined, cover: string): ImageItem {
   return { id: r.id, type: r.item_type, path: r.path, sourceDir: r.source_dir || '', name: r.name_zh || r.file_name, description: r.description || '', tags: JSON.parse(r.tags || '[]'),
     groupId: r.group_id, favorite: !!r.favorite, read: !!r.is_read, publication: r.publication, coverPageId: cover, source: r.source, sourceId: r.source_id,authors:JSON.parse(r.authors||'[]'),
@@ -36,8 +39,9 @@ export class ImageLibrary {
   }
   removeGroup(id: string): void { this.db.prepare('DELETE FROM image_groups WHERE id=?').run(id) }
   list(query: ImageQuery = {}): ImageItem[] {
-    const args: unknown[] = []
-    const where = ["r.kind='image'", visible]
+    const vis = imagePrivacySql(getPrivacyPolicy(this.db), 'm')
+    const args: unknown[] = [...vis.params]
+    const where = ["r.kind='image'", `(${vis.sql})`]
     if (query.type) { where.push('m.item_type=?'); args.push(query.type) }
     if (query.groupId) { where.push('m.group_id=?'); args.push(query.groupId) }
     if (query.uncategorized) where.push('m.group_id IS NULL')
@@ -69,7 +73,8 @@ export class ImageLibrary {
     return withImageCollections(this.db, rows.map(r => imageItem(r, chapters.get(r.id) || [], r.page_count, r.progress_page_id ? { page_id: r.progress_page_id, chapter_id: r.progress_chapter_id, ordinal: r.progress_ordinal, scroll_offset: r.scroll_offset, updated_at: r.progress_updated_at } : undefined, r.selected_cover || '')))
   }
   get(id: string): ImageItem | null {
-    const r = this.db.prepare(`SELECT r.*,m.*,s.is_read FROM resource r JOIN image_meta m ON m.resource_id=r.id LEFT JOIN image_reader_state s ON s.resource_id=r.id WHERE r.id=? AND ${visible}`).get(id) as Row | undefined
+    const vis = imagePrivacySql(getPrivacyPolicy(this.db), 'm')
+    const r = this.db.prepare(`SELECT r.*,m.*,s.is_read FROM resource r JOIN image_meta m ON m.resource_id=r.id LEFT JOIN image_reader_state s ON s.resource_id=r.id WHERE r.id=? AND (${vis.sql})`).get(id, ...vis.params) as Row | undefined
     if (!r) return null
     const chapters = (this.db.prepare(`SELECT c.*,COUNT(p.id) AS page_count FROM image_chapters c LEFT JOIN image_pages p ON p.resource_id=c.resource_id AND p.chapter_id=c.id AND p.missing=0 WHERE c.resource_id=? GROUP BY c.id ORDER BY c.ordinal`).all(id) as Row[])
       .map((c): ImageChapter => ({ id: c.id, title: c.title, ordinal: c.ordinal, pageCount: c.page_count, sourceId: c.source_id }))
@@ -89,9 +94,10 @@ export class ImageLibrary {
     this.db.exec('SAVEPOINT image_bulk')
     try {
       if (patch.groupId && !this.db.prepare('SELECT 1 FROM image_groups WHERE id=? AND hidden=0').get(patch.groupId)) throw new Error('目标分类不可用或已隐藏')
-      const lookup = this.db.prepare(`SELECT r.tags,m.item_type FROM resource r JOIN image_meta m ON m.resource_id=r.id WHERE r.id=? AND r.kind='image' AND ${visible}`)
+      const vis = imagePrivacySql(getPrivacyPolicy(this.db), 'm')
+      const lookup = this.db.prepare(`SELECT r.tags,m.item_type FROM resource r JOIN image_meta m ON m.resource_id=r.id WHERE r.id=? AND r.kind='image' AND (${vis.sql})`)
       const changes = unique.map(id => {
-        const item = lookup.get(id) as Row | undefined
+        const item = lookup.get(id, ...vis.params) as Row | undefined
         if (!item) throw new Error('所选资源不可用或已隐藏，请刷新后重试')
         if (patch.groupId && !this.groups().some(g=>g.id===patch.groupId && g.type===item.item_type)) throw new Error('分类与图片类型不匹配')
         const old = JSON.parse(item.tags || '[]') as string[]
@@ -114,14 +120,20 @@ export class ImageLibrary {
   gallery(ids:string[],offset=0,limit=120,sort='') {
     if(!Array.isArray(ids)||ids.length>5000||ids.some(id=>typeof id!=='string'||id.length>128)||!Number.isSafeInteger(offset)||offset<0||!Number.isSafeInteger(limit)||limit<1||limit>240)throw new Error('图片浏览范围无效')
     const selected=JSON.stringify([...new Set(ids)])
-    const from=`FROM json_each(?) chosen JOIN image_pages p ON p.resource_id=chosen.value JOIN resource r ON r.id=p.resource_id JOIN image_meta m ON m.resource_id=r.id WHERE p.missing=0 AND m.item_type IN ('photo','misc') AND ${visible}`
-    const total=(this.db.prepare(`SELECT COUNT(*) n ${from}`).get(selected) as Row).n as number
+    const vis = imagePrivacySql(getPrivacyPolicy(this.db), 'm')
+    const from=`FROM json_each(?) chosen JOIN image_pages p ON p.resource_id=chosen.value JOIN resource r ON r.id=p.resource_id JOIN image_meta m ON m.resource_id=r.id WHERE p.missing=0 AND m.item_type IN ('photo','misc') AND (${vis.sql})`
+    const total=(this.db.prepare(`SELECT COUNT(*) n ${from}`).get(selected, ...vis.params) as Row).n as number
     if (sort === 'taken' || sort === 'taken-asc') {
-      const allRows = this.db.prepare(`SELECT p.*,r.path,r.name_zh,r.file_name,r.updated_at ${from} ORDER BY CAST(chosen.key AS INTEGER),p.ordinal,p.id`).all(selected) as Row[]
+      const allRows = this.db.prepare(`SELECT p.*,r.path,r.name_zh,r.file_name,r.updated_at ${from} ORDER BY CAST(chosen.key AS INTEGER),p.ordinal,p.id`).all(selected, ...vis.params) as Row[]
       const exifRe = /\b((?:19|20)\d{2}):([01]\d):([0-3]\d) ([0-2]\d):([0-5]\d):([0-5]\d)\b/
       const stampOf = (r: Row): number => {
         if (!r.entry && typeof r.file === 'string') {
+          const cacheKey = `${r.file}|${r.size || 0}`
+          const cached = photoTakenCache.get(cacheKey)
+          if (cached !== undefined) return cached
+          let resolved = Number(r.updated_at) || 0
           try {
+            let foundExif = false
             if (/\.jpe?g$/i.test(r.file)) {
               const fd = openSync(r.file, 'r')
               try {
@@ -130,12 +142,15 @@ export class ImageLibrary {
                 const m = exifRe.exec(buf.subarray(0, n).toString('latin1'))
                 if (m) {
                   const parsed = Date.parse(`${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}`)
-                  if (Number.isFinite(parsed)) return parsed
+                  if (Number.isFinite(parsed)) { resolved = parsed; foundExif = true }
                 }
               } finally { closeSync(fd) }
             }
-            return statSync(r.file).mtimeMs || Number(r.updated_at) || 0
-          } catch { return Number(r.updated_at) || 0 }
+            if (!foundExif) resolved = statSync(r.file).mtimeMs || resolved
+          } catch { /* best-effort */ }
+          if (photoTakenCache.size >= MAX_TAKEN_CACHE) photoTakenCache.clear()
+          photoTakenCache.set(cacheKey, resolved)
+          return resolved
         }
         return Number(r.updated_at) || 0
       }
@@ -145,7 +160,7 @@ export class ImageLibrary {
       const pages = decorated.slice(offset, offset + limit).map(({ r: p }) => ({ id: p.id, resourceId: p.resource_id, chapterId: p.chapter_id, ordinal: p.ordinal, size: p.size, missing: false, name: path.basename(p.entry || p.file), folder: path.dirname(p.entry || path.relative(p.path, p.file)) }))
       return { pages, total }
     }
-    const pages=(this.db.prepare(`SELECT p.*,r.path,r.name_zh,r.file_name ${from} ORDER BY CAST(chosen.key AS INTEGER),p.ordinal,p.id LIMIT ? OFFSET ?`).all(selected,limit,offset) as Row[]).map(p=>({id:p.id,resourceId:p.resource_id,chapterId:p.chapter_id,ordinal:p.ordinal,size:p.size,missing:false,name:path.basename(p.entry||p.file),folder:path.dirname(p.entry||path.relative(p.path,p.file))}))
+    const pages=(this.db.prepare(`SELECT p.*,r.path,r.name_zh,r.file_name ${from} ORDER BY CAST(chosen.key AS INTEGER),p.ordinal,p.id LIMIT ? OFFSET ?`).all(selected, ...vis.params, limit, offset) as Row[]).map(p=>({id:p.id,resourceId:p.resource_id,chapterId:p.chapter_id,ordinal:p.ordinal,size:p.size,missing:false,name:path.basename(p.entry||p.file),folder:path.dirname(p.entry||path.relative(p.path,p.file))}))
     return {pages,total}
   }
   pages(id: string, chapterId?: string): IndexedImagePage[] {
@@ -168,8 +183,15 @@ export class ImageLibrary {
     }
     this.db.exec('SAVEPOINT image_register')
     try {
+      const filterNoisyRow = this.db.prepare("SELECT value FROM settings WHERE key='image_filter_noisy_tags'").get() as { value?: string } | undefined
+      const shouldFilterNoisy = filterNoisyRow?.value === 'true'
+      const normalizedTags = [...new Set((scan.tags || []).map(t => (typeof t === 'string' ? t.trim() : '')).filter(Boolean))]
+      const initialTags =
+        (scan.source === 'pica' || scan.source === 'jm') && shouldFilterNoisy
+          ? filterNoisyComicTags(normalizedTags)
+          : normalizedTags
       this.db.prepare(`INSERT INTO resource(id,kind,path,created_at,updated_at,file_name,source_dir,name_zh,description,tags,category,ai_status) VALUES(?,'image',?,?,?,?,?,?,?,?,?,'done')
-        ON CONFLICT(id) DO UPDATE SET path=excluded.path,source_dir=excluded.source_dir,file_name=excluded.file_name,updated_at=excluded.updated_at`).run(id, scan.path, Date.now(), Date.now(), path.basename(scan.path), scan.sourceDir, scan.name, scan.description || '', JSON.stringify(scan.tags || []), scan.type === 'comic' ? '漫画' : scan.type === 'misc' ? '杂图' : '照片')
+        ON CONFLICT(id) DO UPDATE SET path=excluded.path,source_dir=excluded.source_dir,file_name=excluded.file_name,updated_at=excluded.updated_at`).run(id, scan.path, Date.now(), Date.now(), path.basename(scan.path), scan.sourceDir, scan.name, scan.description || '', JSON.stringify(initialTags), scan.type === 'comic' ? '漫画' : scan.type === 'misc' ? '杂图' : '照片')
       this.db.prepare(`INSERT INTO image_meta(resource_id,item_type,source,source_id,publication,authors) VALUES(?,?,?,?,?,?) ON CONFLICT(resource_id) DO NOTHING`).run(id, scan.type, scan.source || '', scan.sourceId || '', scan.publication || 'unknown',JSON.stringify(scan.authors||[]))
       this.db.prepare('UPDATE image_pages SET missing=1 WHERE resource_id=?').run(id)
       const priorChapters = this.db.prepare('SELECT id,ordinal,customized FROM image_chapters WHERE resource_id=?').all(id) as Row[]

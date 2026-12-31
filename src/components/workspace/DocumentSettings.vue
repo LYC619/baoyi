@@ -13,6 +13,7 @@ import {
   FolderSync,
   RefreshCw,
   CheckCircle,
+  AlertTriangle,
   History,
   Undo2
 } from 'lucide-vue-next'
@@ -34,7 +35,7 @@ import type {
 import '@/styles/workspace.css'
 
 const store = useDocumentsStore()
-const props = withDefaults(defineProps<{ section?: string }>(), { section: 'scan' })
+const props = withDefaults(defineProps<{ section?: string; hideRecycle?: boolean }>(), { section: 'scan', hideRecycle: false })
 const tab = computed(() => props.section)
 const tagCategory = ref('')
 const tagsBusy = ref(false)
@@ -56,7 +57,44 @@ const transferTarget = ref('')
 const groupForm = ref<{ id?: string; submodule: DocumentSubmodule; categoryId?: string; name: string; sortOrder?: number } | null>(null)
 const removingGroup = ref<DocumentCustomGroup | null>(null)
 
-onMounted(() => void store.refresh())
+const ORGANIZE_ROOT_KEY = 'baoyi.document.organizeRoot.v1'
+
+function loadSavedOrganizeRoot(): string {
+  if (typeof localStorage === 'undefined') return ''
+  try {
+    return (localStorage.getItem(ORGANIZE_ROOT_KEY) || '').trim()
+  } catch {
+    return ''
+  }
+}
+
+function saveOrganizeRoot(dir: string) {
+  if (typeof localStorage === 'undefined') return
+  try {
+    const trimmed = dir.trim()
+    if (trimmed) localStorage.setItem(ORGANIZE_ROOT_KEY, trimmed)
+    else localStorage.removeItem(ORGANIZE_ROOT_KEY)
+  } catch {
+    // best-effort
+  }
+}
+
+onMounted(async () => {
+  await store.refresh()
+  if (!organizeRoot.value) {
+    const saved = loadSavedOrganizeRoot()
+    if (saved) {
+      organizeRoot.value = saved
+    } else {
+      try {
+        const dir = await workspace.preferences.dataDirectory()
+        if (dir) organizeRoot.value = dir
+      } catch {
+        // best-effort
+      }
+    }
+  }
+})
 
 async function run(action: () => Promise<void>) {
   busy.value = true
@@ -178,8 +216,37 @@ const organizeResult = ref<DocumentOrganizeResult | null>(null)
 const previewSignature = ref('')
 const organizeSignature = computed(() => JSON.stringify([organizeRoot.value, organizeMode.value, organizeSubmodule.value, organizeUseGroups.value]))
 const organizeLoading = ref(false)
+const hideAtTarget = ref(true)
 const showHistory = ref(false)
 const historyList = ref<any[]>([])
+let previewSeq = 0
+
+watch(organizeRoot, (next) => {
+  saveOrganizeRoot(next)
+})
+
+watch(organizeSignature, () => {
+  organizeResult.value = null
+})
+
+const displayedPreviewItems = computed(() => {
+  const items = organizePreview.value?.items || []
+  return hideAtTarget.value ? items.filter((item) => item.status !== 'skip') : items
+})
+
+const organizeFailureSummary = computed(() => {
+  const failedItems = (organizeResult.value?.items || []).filter((item) => item.status === 'failed')
+  if (!failedItems.length) return []
+  const grouped = new Map<string, { reason: string; count: number; names: string[] }>()
+  for (const item of failedItems) {
+    const reason = (item.error || tr('未知原因')).trim()
+    const bucket = grouped.get(reason) || { reason, count: 0, names: [] }
+    bucket.count++
+    bucket.names.push(item.name)
+    grouped.set(reason, bucket)
+  }
+  return [...grouped.values()].sort((a, b) => b.count - a.count)
+})
 
 async function pickOrganizeRoot() {
   const picked = await workspace.documents.pickDirectory()
@@ -191,10 +258,12 @@ async function pickOrganizeRoot() {
   }
 }
 
-async function generatePreview() {
+async function generatePreview(options?: { preserveResult?: boolean }) {
   if (!organizeRoot.value) return
+  const seq = ++previewSeq
   organizeLoading.value = true
   error.value = ''
+  if (!options?.preserveResult) organizeResult.value = null
   try {
     const signature = organizeSignature.value
     const result = await workspace.documents.previewOrganize({
@@ -203,11 +272,14 @@ async function generatePreview() {
       submodule: organizeSubmodule.value === 'all' ? undefined : organizeSubmodule.value,
       useCustomGroups: organizeUseGroups.value
     })
-    if (signature === organizeSignature.value) { organizePreview.value = result; previewSignature.value = signature }
+    if (seq === previewSeq && signature === organizeSignature.value) {
+      organizePreview.value = result
+      previewSignature.value = signature
+    }
   } catch (e) {
-    error.value = errorMessage(e)
+    if (seq === previewSeq) error.value = errorMessage(e)
   } finally {
-    organizeLoading.value = false
+    if (seq === previewSeq) organizeLoading.value = false
   }
 }
 
@@ -215,6 +287,7 @@ async function executeOrganize() {
   if (!organizePreview.value || previewSignature.value !== organizeSignature.value) { error.value = tr("整理选项已变化，请重新生成预览"); return }
   organizeLoading.value = true
   error.value = ''
+  organizeResult.value = null
   try {
     const res = await workspace.documents.executeOrganize({
       rootDir: organizeRoot.value,
@@ -224,7 +297,7 @@ async function executeOrganize() {
     })
     organizeResult.value = res
     await store.refresh()
-    await generatePreview()
+    await generatePreview({ preserveResult: true })
   } catch (e) {
     error.value = errorMessage(e)
   } finally {
@@ -245,6 +318,7 @@ async function undoOrganize(id: string) {
     const res = await workspace.documents.undoOrganize(id)
     if (res.undone) {
       await store.refresh()
+      organizeResult.value = null
       historyList.value = await workspace.documents.organizeHistory()
       if (organizePreview.value) await generatePreview()
     } else {
@@ -271,13 +345,13 @@ async function recoverOrganize(id: string) {
 
 <template>
   <section class="ws document-settings">
-    <p v-if="error || store.error" class="ws-error" role="alert">{{ error || store.error }}</p>
+    <p v-if="error || store.error" class="ws-error" role="alert">{{ $systemMessage(error || store.error) }}</p>
 
     <!-- Tab 1: General & Assistant -->
     <div v-if="tab === 'scan' || tab === 'reader'" class="settings-subpage">
       <DocumentImportSettings v-if="tab === 'scan'" />
       <ModulePreferences :key="tab" module="document" :section="tab" />
-      <DocumentInsightSettings />
+      <DocumentInsightSettings v-if="tab === 'scan'" />
     </div>
 
     <!-- Tab 2: Categories & Custom Groups -->
@@ -467,25 +541,57 @@ async function recoverOrganize(id: string) {
 
           <div class="organize-actions">
             <button
-              class="ws-button ws-button--primary"
+              class="ws-button primary"
               type="button"
               :disabled="!organizeRoot || organizeLoading"
-              @click="generatePreview"
+              @click="generatePreview()"
             >
               <RefreshCw :size="15" :class="{ 'spin-icon': organizeLoading }" />{{ $t("生成整理预览") }}</button>
           </div>
         </div>
 
         <!-- Result summary -->
-        <div v-if="organizeResult" class="organize-result-summary">
-          <CheckCircle :size="18" class="text-success" />
-          <span>{{ $t("本次整理完成：成功 {p0} 项，跳过 {p1} 项，失败 {p2} 项。", {p0: (organizeResult.succeeded), p1: (organizeResult.skipped), p2: (organizeResult.failed)}) }}</span>
+        <div
+          v-if="organizeResult"
+          class="organize-result-summary"
+          :class="{
+            'organize-result-summary--danger': organizeResult.failed > 0 && organizeResult.succeeded === 0,
+            'organize-result-summary--warn': organizeResult.failed > 0 && organizeResult.succeeded > 0
+          }"
+          role="status"
+        >
+          <div class="organize-result-head">
+            <AlertTriangle v-if="organizeResult.failed > 0 && organizeResult.succeeded === 0" :size="18" class="text-danger" />
+            <AlertTriangle v-else-if="organizeResult.failed > 0" :size="18" class="text-warning" />
+            <CheckCircle v-else :size="18" class="text-success" />
+            <span>{{ $t("本次整理完成：成功 {p0} 项，跳过 {p1} 项，失败 {p2} 项。", {p0: (organizeResult.succeeded), p1: (organizeResult.skipped), p2: (organizeResult.failed)}) }}</span>
+          </div>
+          <ul v-if="organizeFailureSummary.length" class="organize-failure-list">
+            <li v-for="entry in organizeFailureSummary" :key="entry.reason">
+              <strong>{{ $systemMessage(entry.reason) }}</strong>
+              <span v-if="entry.count <= 3" class="ws-muted">
+                {{ $t("（{p0} 项：{p1}）", { p0: entry.count, p1: entry.names.join($locale === 'en' ? ', ' : '、') }) }}
+              </span>
+              <details v-else class="failure-details">
+                <summary class="ws-muted">
+                  {{ $t("（{p0} 项，如：{p1}，展开全部）", { p0: entry.count, p1: entry.names.slice(0, 3).join($locale === 'en' ? ', ' : '、') }) }}
+                </summary>
+                <div class="failure-all-names ws-muted">{{ entry.names.join($locale === 'en' ? ', ' : '、') }}</div>
+              </details>
+            </li>
+          </ul>
         </div>
 
         <!-- Preview Table -->
         <div v-if="organizePreview" class="organize-preview-box">
           <div class="preview-header">
-            <h4>{{ $t("整理预览清单（共 {p0} 项）", {p0: (organizePreview.total)}) }}</h4>
+            <div class="preview-header__left">
+              <h4>{{ $t("整理预览清单（共 {p0} 项）", {p0: (organizePreview.total)}) }}</h4>
+              <label v-if="organizePreview.skip > 0" class="preview-filter-toggle">
+                <input v-model="hideAtTarget" type="checkbox" />
+                <span>{{ $t("隐藏已在目标位置的 {p0} 项", { p0: organizePreview.skip }) }}</span>
+              </label>
+            </div>
             <div class="preview-stats">
               <span class="stat-pill ready">{{ $t("待整理: {p0}", {p0: (organizePreview.ready)}) }}</span>
               <span class="stat-pill skip">{{ $t("已在目标: {p0}", {p0: (organizePreview.skip)}) }}</span>
@@ -493,6 +599,10 @@ async function recoverOrganize(id: string) {
               <span v-if="organizePreview.missing" class="stat-pill missing">{{ $t("缺失: {p0}", {p0: (organizePreview.missing)}) }}</span>
             </div>
           </div>
+
+          <p v-if="previewSignature !== organizeSignature" class="preview-stale-hint" role="status">
+            {{ $t("整理选项已变化，请重新点击「生成整理预览」后再执行。") }}
+          </p>
 
           <div class="preview-table-wrapper">
             <table class="preview-table">
@@ -502,11 +612,22 @@ async function recoverOrganize(id: string) {
                   <th>{{ $t("所属结构") }}</th>
                   <th>{{ $t("当前位置") }}</th>
                   <th>{{ $t("目标路径") }}</th>
-                  <th>{{ $t("状态") }}</th>
+                  <th class="col-status">{{ $t("状态") }}</th>
                 </tr>
               </thead>
               <tbody>
-                <tr v-for="item in organizePreview.items" :key="item.id" :class="'row-' + item.status">
+                <tr v-if="!displayedPreviewItems.length">
+                  <td colspan="5" class="ws-muted preview-empty-row">
+                    {{
+                      organizePreview.total === 0
+                        ? $t("当前筛选条件下没有可整理的资料。")
+                        : organizeMode === 'copy'
+                          ? $t("所有资料均已在目标位置，无需复制。")
+                          : $t("所有资料均已在目标位置，无需移动。")
+                    }}
+                  </td>
+                </tr>
+                <tr v-for="item in displayedPreviewItems" :key="item.id" :class="'row-' + item.status">
                   <td class="cell-name" :title="item.name"><strong>{{ item.name }}</strong></td>
                   <td class="cell-struct">
                     {{ item.submodule === 'archive' ? $t('资料') : $t('阅读') }} / {{ item.categoryName }}
@@ -526,20 +647,30 @@ async function recoverOrganize(id: string) {
           </div>
 
           <footer class="preview-footer">
-            <span class="ws-muted">{{ $t("移动操作将复制文件并严格比对校验码，确保数据一致后再清理源文件。") }}</span>
+            <span class="ws-muted">
+              {{
+                organizeMode === 'copy'
+                  ? $t("复制操作会保留原文件并在目标目录建立副本，不会删除源文件。")
+                  : $t("移动操作将复制文件并严格比对校验码，确保数据一致后再清理源文件。")
+              }}
+            </span>
             <button
-              class="ws-button ws-button--primary"
+              class="ws-button primary"
               type="button"
               :disabled="organizePreview.ready === 0 || organizeLoading || previewSignature !== organizeSignature"
               @click="executeOrganize"
             >
-              <FolderSync :size="16" />{{ $t("执行整理（{p0} 项待处理）", {p0: (organizePreview.ready)}) }}</button>
+              <FolderSync :size="16" />{{
+                organizeMode === 'copy'
+                  ? $t("执行复制（{p0} 项可整理）", { p0: organizePreview.ready })
+                  : $t("执行移动（{p0} 项可整理）", { p0: organizePreview.ready })
+              }}</button>
           </footer>
         </div>
       </section>
 
       <!-- Recycle bin -->
-      <RecycleBin />
+      <RecycleBin v-if="!props.hideRecycle" />
     </div>
 
     <section v-if="tab === 'tags'" class="settings-card ws-form">
@@ -898,7 +1029,7 @@ async function recoverOrganize(id: string) {
 
 .organize-result-summary {
   display: flex;
-  align-items: center;
+  flex-direction: column;
   gap: 8px;
   margin-top: 14px;
   padding: 10px 14px;
@@ -906,6 +1037,70 @@ async function recoverOrganize(id: string) {
   background: var(--success-bg);
   color: var(--text-main);
   font-size: 13px;
+}
+
+.organize-result-summary--warn {
+  background: var(--warning-bg);
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+}
+
+.organize-result-summary--danger {
+  background: var(--danger-bg);
+  border: 1px solid color-mix(in srgb, var(--danger) 35%, transparent);
+}
+
+.organize-result-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.text-danger {
+  color: var(--danger);
+  flex: none;
+}
+
+.text-warning {
+  color: var(--warning-ink, var(--warning));
+  flex: none;
+}
+
+.text-success {
+  color: var(--success);
+  flex: none;
+}
+
+.organize-failure-list {
+  margin: 0;
+  padding-left: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+}
+
+.failure-details {
+  display: inline-block;
+  margin-left: 4px;
+}
+
+.failure-details summary {
+  cursor: pointer;
+}
+
+.failure-all-names {
+  margin-top: 4px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.preview-stale-hint {
+  margin: 0 0 10px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--warning-bg);
+  color: var(--warning-ink, var(--warning));
+  font-size: 12px;
 }
 
 .organize-preview-box {
@@ -917,8 +1112,34 @@ async function recoverOrganize(id: string) {
 .preview-header {
   display: flex;
   justify-content: space-between;
-  align-items: center;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
   margin-bottom: 12px;
+}
+
+.preview-header__left {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.preview-header__left h4 {
+  margin: 0;
+}
+
+.preview-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-sub);
+  cursor: pointer;
+}
+
+.preview-empty-row {
+  text-align: center;
+  padding: 20px 10px;
 }
 
 .preview-stats {
@@ -935,12 +1156,12 @@ async function recoverOrganize(id: string) {
 
 .stat-pill.ready { background: var(--success-bg); color: var(--success); }
 .stat-pill.skip { background: var(--hover-surface); color: var(--text-sub); }
-.stat-pill.conflict { background: var(--warning-bg); color: var(--warning); }
+.stat-pill.conflict { background: var(--warning-bg); color: var(--warning-ink, var(--warning)); }
 .stat-pill.missing { background: var(--danger-bg); color: var(--danger); }
 
 .preview-table-wrapper {
   max-height: 360px;
-  overflow-y: auto;
+  overflow: auto;
   border: 1px solid var(--divider);
   border-radius: 6px;
 }
@@ -983,21 +1204,32 @@ async function recoverOrganize(id: string) {
   white-space: nowrap;
 }
 
+.col-status,
+.cell-status {
+  white-space: nowrap;
+  min-width: 72px;
+}
+
 .status-badge {
   display: inline-block;
-  padding: 2px 6px;
+  padding: 2px 7px;
   border-radius: 4px;
   font-size: 11px;
+  white-space: nowrap;
 }
 
 .badge-ready { background: var(--success-bg); color: var(--success); }
 .badge-skip { background: var(--hover-surface); color: var(--text-sub); }
-.badge-conflict { background: var(--warning-bg); color: var(--warning); }
+.badge-conflict { background: var(--warning-bg); color: var(--warning-ink, var(--warning)); }
 .badge-missing { background: var(--danger-bg); color: var(--danger); }
 
 .block-hint {
   display: block;
-  font-size: 10px;
+  margin-top: 3px;
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: normal;
+  max-width: 180px;
 }
 
 .preview-footer {

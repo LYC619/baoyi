@@ -7,6 +7,7 @@ import type { VideoWorkLibrary } from '../../../src/types/video-workflow.ts'
 import { getVideo, listEpisodes } from './db.ts'
 import { resolveVideoOrganizeOwner } from './organize-owner.ts'
 import { isDirectory, linkLegacyEpisode } from './episode-details.ts'
+import { isRemoteVideoPath } from './remote-path.ts'
 
 /** missing 列是 JSON 数组；坏值当空 */
 export function parseMissing(raw: unknown): string[] {
@@ -89,17 +90,19 @@ export function getVideoWorkLibrary(d: SqlDb, resourceId: string): VideoWorkLibr
   for (const asset of listVideoAssets(d, resourceId)) if (isDirectory(asset.path)) d.prepare('DELETE FROM video_assets WHERE id = ?').run(asset.id)
   linkLegacyEpisode(d, resourceId)
   const episodes = listEpisodes(d, resourceId)
-  for (const episode of episodes) if (episode.path && !isDirectory(episode.path)) registerVideoAsset(d, { resourceId, episodeId: episode.id, path: episode.path, size: episode.file_size })
+  for (const episode of episodes) if (episode.path && !isRemoteVideoPath(episode.path) && !isDirectory(episode.path)) registerVideoAsset(d, { resourceId, episodeId: episode.id, path: episode.path, size: episode.file_size })
   if (item.video_type === 'movie') {
-    if (item.path && !isDirectory(item.path) && /\.[a-z0-9]{2,5}$/i.test(item.path)) registerVideoAsset(d, { resourceId, path: item.path })
-    for (const part of item.parts) if (part.path && !isDirectory(part.path)) registerVideoAsset(d, { resourceId, path: part.path })
+    if (item.path && !isRemoteVideoPath(item.path) && !isDirectory(item.path) && /\.[a-z0-9]{2,5}$/i.test(item.path)) registerVideoAsset(d, { resourceId, path: item.path })
+    for (const part of item.parts) if (part.path && !isRemoteVideoPath(part.path) && !isDirectory(part.path)) registerVideoAsset(d, { resourceId, path: part.path })
   }
   checkVideoAssets(d, resourceId)
   const assets = listVideoAssets(d, resourceId)
   const row = d.prepare(`SELECT resource_id AS resourceId, bundle_id AS bundleId, root, relative_path AS relativePath,
     directory_path AS path, metadata_state AS metadataState, missing FROM video_directories WHERE resource_id = ?`).get(resourceId) as (Omit<VideoDirectory, 'missing'> & { missing: string }) | undefined
   const directory: VideoDirectory | null = row ? { ...row, missing: parseMissing(row.missing) } : null
-  return { resourceId, directory, assets, contents: episodes.map(ep => ({ ...ep, assets: listVideoAssets(d, resourceId, ep.id),
+  const sources = d.prepare(`SELECT provider, external_id AS externalId, scope, page_url AS pageUrl, evidence
+    FROM video_sources WHERE resource_id = ? ORDER BY scope = 'work' DESC, confirmed DESC, created_at`).all(resourceId) as VideoWorkLibrary['sources']
+  return { resourceId, directory, assets, sources, contents: episodes.map(ep => ({ ...ep, assets: listVideoAssets(d, resourceId, ep.id),
     sources: d.prepare('SELECT provider, external_id AS externalId, scope, page_url AS pageUrl, evidence FROM video_sources WHERE episode_id = ?').all(ep.id) as VideoWorkLibrary['contents'][number]['sources'] })) }
 }
 
@@ -164,4 +167,40 @@ export function relocateVideoAsset(d: SqlDb, assetId: string, target: string): b
     }
     d.exec('RELEASE SAVEPOINT relocate_video_asset'); return true
   } catch (error) { d.exec('ROLLBACK TO SAVEPOINT relocate_video_asset'); d.exec('RELEASE SAVEPOINT relocate_video_asset'); throw error }
+}
+
+/** 根据当前库内简介与海报实际状态重算 video_directories.missing / metadata_state（避免历史缺项标记永久残留）。 */
+export function reconcileVideoDirectoryMissing(d: SqlDb, resourceId: string): void {
+  const binding = d
+    .prepare('SELECT metadata_state, missing FROM video_directories WHERE resource_id = ?')
+    .get(resourceId) as { metadata_state: string; missing: string } | undefined
+  if (!binding) return
+  const current = parseMissing(binding.missing)
+  if (!current.length && binding.metadata_state === 'complete') return
+  const work = getVideo(d, resourceId)
+  if (!work) return
+  const hasDescription =
+    Boolean((work.description || work.summary || '').trim()) ||
+    Boolean(
+      d
+        .prepare("SELECT 1 FROM episode WHERE resource_id = ? AND LENGTH(TRIM(COALESCE(description, ''))) > 0 LIMIT 1")
+        .get(resourceId)
+    )
+  const hasPoster =
+    (Boolean(work.poster_path) && path.isAbsolute(work.poster_path) && fs.existsSync(work.poster_path)) ||
+    Boolean(work.storage_state === 'remote' && (work.remote_cover_url || work.poster_source))
+  const next = current.filter((item) => {
+    if (item === 'description' && hasDescription) return false
+    if (item === 'poster' && hasPoster) return false
+    return true
+  })
+  const nextState = next.length ? 'pending' : 'complete'
+  if (nextState !== binding.metadata_state || JSON.stringify(next) !== JSON.stringify(current)) {
+    d.prepare('UPDATE video_directories SET metadata_state = ?, missing = ?, updated_at = ? WHERE resource_id = ?').run(
+      nextState,
+      JSON.stringify(next),
+      Date.now(),
+      resourceId
+    )
+  }
 }

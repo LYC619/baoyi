@@ -71,7 +71,7 @@ try {
         }
       }
     },
-    { Response, URL, Uint8Array }
+    { Response, URL, Uint8Array, setTimeout, clearTimeout }
   )('electron/kinds/image/protocol.ts')
   const response = protocol.imageResponse(
     new URL('baoyi://image/' + library.pages(item.id)[0].id + '?thumb=1')
@@ -86,7 +86,47 @@ try {
     404,
     'hiding a work revokes an in-flight thumbnail before delivery'
   )
-  console.log('PASS local WebP and WebP data behind legacy JPG filenames')
+  // Verify 2-tier persistent disk thumbnail cache hits without re-decoding after memory eviction
+  library.saveGroup({ ...group, hidden: false })
+  let decodeCalls = 0
+  const cacheDir = path.join(root, 'thumb-cache')
+  const makeProtocol = () => createRendererLoader(
+    {
+      '../../services/storage/database.ts': { getDb: () => db },
+      './files.ts': imageFiles,
+      './thumbnails.ts': {
+        imageThumbnail: async () => {
+          decodeCalls++
+          return thumb
+        }
+      }
+    },
+    { Response, URL, Uint8Array, setTimeout, clearTimeout }
+  )('electron/kinds/image/protocol.ts')
+  const pageUrl = new URL('baoyi://image/' + library.pages(item.id)[0].id + '?thumb=1')
+  const protoA = makeProtocol()
+  protoA.setImageThumbCacheDir(cacheDir)
+  assert.equal((await protoA.imageResponse(pageUrl)).status, 200)
+  assert.equal(decodeCalls, 1)
+  // Wait briefly for fire-and-forget disk cache write
+  await new Promise((r) => setTimeout(r, 80))
+  // Fresh module instance (empty RAM map) must hit persistent disk cache without calling imageThumbnail
+  const protoB = makeProtocol()
+  protoB.setImageThumbCacheDir(cacheDir)
+  assert.equal((await protoB.imageResponse(pageUrl)).status, 200)
+  assert.equal(decodeCalls, 1, 'persistent disk thumbnail cache should satisfy request without re-decoding')
+  // Corrupt disk cache entry (truncated JPEG missing FF D9 EOI) -> fresh protocol must reject & self-heal
+  const buckets = await fs.readdir(cacheDir)
+  const bucketDir = path.join(cacheDir, buckets[0])
+  const jpgs = (await fs.readdir(bucketDir)).filter((f) => f.endsWith('.jpg'))
+  await fs.writeFile(path.join(bucketDir, jpgs[0]), Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]))
+  const protoC = makeProtocol()
+  protoC.setImageThumbCacheDir(cacheDir)
+  assert.equal((await protoC.imageResponse(pageUrl)).status, 200)
+  assert.equal(decodeCalls, 2, 'truncated JPEG missing EOI must trigger self-healing re-decode')
+  await protoC.clearImageThumbnailCache()
+  assert.equal(await fs.access(cacheDir).then(() => true, () => false), false, 'clearImageThumbnailCache should remove cache directory')
+  console.log('PASS local WebP, WebP behind legacy JPG, and persistent disk thumbnail cache + EOI self-heal')
 } finally {
   await closeImageThumbnails()
   db.close()

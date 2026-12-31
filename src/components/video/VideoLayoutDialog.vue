@@ -39,7 +39,7 @@ onBeforeUnmount(() => dialog.value?.close())
   <Teleport to="body">
     <dialog ref="dialog" class="layout" aria-labelledby="layout-title" @cancel.prevent="!busy && emit('close')" @click="($event.target === dialog && !busy) && emit('close')">
       <header>
-        <div><h2 id="layout-title">{{ $t("统一移动") }}</h2><p>{{ $t("把已入库的视频挪成「整理根目录 / 收藏分组 / 作品文件夹」；没有分组的直接放在根目录下。移动的是文件本身，观看记录和资料跟着走。") }}</p></div>
+        <div><h2 id="layout-title">{{ $t("统一移动") }}</h2><p>{{ $t("把已在库中的视频挪成「整理根目录 / 类型 / 分组 / 作品文件夹」；未分组的作品直接放在对应类型目录下。移动的是文件本身，观看记录和资料跟着走。") }}</p></div>
         <button type="button" :disabled="busy" :aria-label="$t('关闭统一移动')" @click="emit('close')"><X :size="18" /></button>
       </header>
       <p v-if="loading" class="layout__hint">{{ $t("正在核对每部作品的位置…") }}</p>
@@ -48,7 +48,7 @@ onBeforeUnmount(() => dialog.value?.close())
         <p class="layout__hint">{{ $t("整理根目录：") }}<span class="mono">{{ preview.root }}</span>{{ $t("。要移动 {p0} 部，已就位 {p1} 部，这次不动 {p2} 部。", {p0: (summary.move), p1: (summary.inPlace), p2: (summary.skip)}) }}</p>
         <ul class="layout__list" :aria-label="$t('移动计划')">
           <li v-for="entry in preview.entries" :key="entry.resourceId" :class="'layout__row--' + entry.action">
-            <div class="layout__head"><strong>{{ entry.title }}</strong><span class="layout__tag">{{ actionLabel[entry.action] }}</span><span v-if="entry.group" class="layout__group">{{ $t("分组：{p0}", {p0: (entry.group)}) }}</span></div>
+            <div class="layout__head"><strong>{{ entry.title }}</strong><span class="layout__tag">{{ actionLabel[entry.action] }}</span><span v-if="entry.category" class="layout__group">{{ $t("类型：{p0}", {p0: (entry.category)}) }}</span><span v-if="entry.group" class="layout__group">{{ $t("分组：{p0}", {p0: (entry.group)}) }}</span></div>
             <p v-if="entry.action === 'move-directory' || entry.action === 'move-files'" class="layout__path mono"><span>{{ entry.from }}</span><ArrowRight :size="13" /><span>{{ entry.to }}</span></p>
             <p v-if="entry.reason" class="layout__reason">{{ $systemMessage(entry.reason) }}</p>
           </li>
@@ -70,7 +70,7 @@ onBeforeUnmount(() => dialog.value?.close())
 
 <style scoped>
 .layout { width: min(760px, calc(100vw - 36px)); max-height: calc(100vh - 48px); margin: auto; border: 1px solid var(--divider); border-radius: 12px; background: var(--bg-elevated); color: var(--text-main); padding: 23px; box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: 16px; }
-.layout::backdrop { background: rgba(10, 10, 20, .55); }
+.layout::backdrop { background: var(--overlay); }
 .layout header { display: flex; align-items: start; justify-content: space-between; gap: 16px; }
 .layout header button { color: var(--text-sub); padding: 3px; }
 .layout h2 { font-size: 17px; font-weight: 600; }
@@ -82,7 +82,7 @@ onBeforeUnmount(() => dialog.value?.close())
 .layout__head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .layout__head strong { font-weight: 500; overflow-wrap: anywhere; }
 .layout__tag { padding: 1px 7px; border-radius: 999px; border: 1px solid var(--card-border); color: var(--text-sub); font-size: 11px; }
-.layout__row--move-directory .layout__tag, .layout__row--move-files .layout__tag { color: var(--accent); border-color: var(--accent); }
+.layout__row--move-directory .layout__tag, .layout__row--move-files .layout__tag { color: var(--accent-ink); border-color: var(--accent-ink); }
 .layout__group { color: var(--text-faint); }
 .layout__path { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; color: var(--text-sub); overflow-wrap: anywhere; }
 .layout__reason { margin-top: 5px; color: var(--text-sub); }

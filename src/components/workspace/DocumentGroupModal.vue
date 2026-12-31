@@ -38,6 +38,7 @@ const pickedIds = ref<string[]>([])
 let pressedOutside = false
 
 const isCreateMode = computed(() => !props.group)
+const isReading = computed(() => props.submodule === 'reading')
 
 const countText = computed(() => {
   const n = props.groupItems.length
@@ -126,10 +127,10 @@ onMounted(() => {
       <header class="group-modal__head">
         <div class="group-modal__title-block">
           <h1 :id="titleId">
-            {{ isCreateMode ? $t('新建书架分组') : group!.name }}
+            {{ isCreateMode ? (isReading ? $t('新建书架分组') : $t('新建资料分组')) : group!.name }}
           </h1>
           <p v-if="!isCreateMode">{{ countText }}</p>
-          <p v-else>{{ $t('输入分组名称，并勾选要一并归入分组的藏书（也可先建空分组）') }}</p>
+          <p v-else>{{ isReading ? $t('输入分组名称，并勾选要一并归入分组的藏书（也可先建空分组）') : $t('输入分组名称，并勾选要一并归入分组的资料（也可先建空分组）') }}</p>
         </div>
 
         <button
@@ -150,7 +151,7 @@ onMounted(() => {
             :disabled="busy"
             @click="picking = !picking; pickedIds = []"
           >
-            <Plus :size="14" />{{ picking ? $t('返回组内书架') : $t('添加书籍') }}
+            <Plus :size="14" />{{ picking ? (isReading ? $t('返回组内书架') : $t('返回组内列表')) : (isReading ? $t('添加书籍') : $t('添加资料')) }}
           </button>
           <button type="button" class="ws-button small" :disabled="busy" @click="emit('renameGroup', group)">
             <Pencil :size="13" />{{ $t('重命名') }}
@@ -173,7 +174,7 @@ onMounted(() => {
             autofocus
             maxlength="60"
             :disabled="busy"
-            :placeholder="$t('例如：仙侠追更、科幻经典、待精读论文…')"
+            :placeholder="isReading ? $t('例如：仙侠追更、科幻经典、待精读论文…') : $t('例如：房产证件、年度合同、常用证明…')"
             @keydown.enter.prevent="submitPicker"
           />
         </label>
@@ -183,9 +184,9 @@ onMounted(() => {
           <input
             v-model="pickerQuery"
             type="search"
-            :placeholder="$t('搜索书名、作者或标签筛选要加入的书籍…')"
+            :placeholder="isReading ? $t('搜索书名、作者或标签筛选要加入的书籍…') : $t('搜索名称、机构或标签筛选要加入的资料…')"
           />
-          <span class="picker-selected-count">{{ $t('已选 {p0} 本', { p0: pickedIds.length }) }}</span>
+          <span class="picker-selected-count">{{ isReading ? $t('已选 {p0} 本', { p0: pickedIds.length }) : $t('已选 {p0} 份', { p0: pickedIds.length }) }}</span>
         </div>
 
         <div v-if="availableCandidates.length" class="picker-book-list">
@@ -215,7 +216,7 @@ onMounted(() => {
           </label>
         </div>
         <div v-else class="group-modal__empty">
-          <p>{{ $t('没有更多可加入的书籍') }}</p>
+          <p>{{ isReading ? $t('没有更多可加入的书籍') : $t('没有更多可加入的资料') }}</p>
         </div>
 
         <footer class="group-modal__footer">
@@ -236,9 +237,9 @@ onMounted(() => {
             {{
               isCreateMode
                 ? pickedIds.length
-                  ? $t('创建并加入 {p0} 本', { p0: pickedIds.length })
+                  ? (isReading ? $t('创建并加入 {p0} 本', { p0: pickedIds.length }) : $t('创建并加入 {p0} 份', { p0: pickedIds.length }))
                   : $t('创建空分组')
-                : $t('加入所选 {p0} 本', { p0: pickedIds.length })
+                : (isReading ? $t('加入所选 {p0} 本', { p0: pickedIds.length }) : $t('加入所选 {p0} 份', { p0: pickedIds.length }))
             }}
           </button>
         </footer>
@@ -282,7 +283,7 @@ onMounted(() => {
               <DocumentCover :item="book" size="grid" />
               <span class="group-book-read-pill">
                 <BookOpen :size="12" />
-                <span>{{ book.readState === 'reading' ? $t('继续阅读') : $t('立即阅读') }}</span>
+                <span>{{ isReading ? (book.readState === 'reading' ? $t('继续阅读') : $t('立即阅读')) : $t('打开资料') }}</span>
               </span>
             </div>
 
@@ -292,9 +293,9 @@ onMounted(() => {
         </div>
 
         <div v-else class="group-modal__empty">
-          <p>{{ $t('这个分组里还没有书，点击上方「添加书籍」即可勾选加入。') }}</p>
+          <p>{{ isReading ? $t('这个分组里还没有书，点击上方「添加书籍」即可勾选加入。') : $t('这个分组里还没有资料，点击上方「添加资料」即可勾选加入。') }}</p>
           <button type="button" class="ws-button primary" @click="picking = true">
-            <Plus :size="15" />{{ $t('添加书籍') }}
+            <Plus :size="15" />{{ isReading ? $t('添加书籍') : $t('添加资料') }}
           </button>
         </div>
       </div>
@@ -461,7 +462,7 @@ onMounted(() => {
 }
 
 .tile-action-btn:hover {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   border-color: var(--accent);
 }
 
@@ -573,7 +574,7 @@ onMounted(() => {
 
 .picker-selected-count {
   font-size: 12px;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   white-space: nowrap;
 }
 
@@ -634,7 +635,7 @@ onMounted(() => {
 }
 
 .picker-check-mark {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   flex-shrink: 0;
 }
 

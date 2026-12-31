@@ -289,7 +289,7 @@ async function finish(): Promise<void> {
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--bg-main);
+  background: var(--page-bg);
 }
 
 .stage {
@@ -329,7 +329,7 @@ async function finish(): Promise<void> {
   font-family: var(--font-display);
   font-size: 15px;
   letter-spacing: 3px;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .quote {
@@ -350,7 +350,7 @@ async function finish(): Promise<void> {
 .eyebrow {
   font-size: 11px;
   letter-spacing: 2px;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .head {

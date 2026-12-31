@@ -96,6 +96,7 @@ import { elapsedSeconds, endSession, type SessionOutcome } from './session'
 import { inspectDir, probeSave, scanGameRoot, type GameCandidate } from './scanner'
 import { buildGameTools, type GameToolContext } from './tools'
 import { gamePathState } from './files'
+import { gameOrganizeBusy } from './organize'
 
 /**
  * 单个游戏目录的轮数上限。
@@ -148,7 +149,8 @@ export function updateGameItem(id: string, patch: Partial<GameItem>): GameItem |
     const known = confirmedGameIdentity(patch.identity_name ?? current.identity_name)
     if (known) patch = { ...normalizedIdentityPatch({ ...current, ...patch }, known), ...patch, identity_name: known.identity_name }
   }
-  return updateGame(getDb(), id, patch)
+  const updated = updateGame(getDb(), id, patch)
+  return updated ? gamePathState(updated) : null
 }
 
 /** 本地登记只读取所选入口；识别和补图可在登记后单独进行。 */
@@ -566,6 +568,19 @@ async function cacheCandidatePreview(candidate: CoverCandidate): Promise<CoverCa
     stage = 'decode'
     if (/^\s*(?:<!doctype\s+html\b|<(?:html|head|body)\b)/i.test(bytes.subarray(0, 512).toString('utf8'))) {
       throw new Error('来源返回 HTML 网页，可能需要验证或登录，没有收到图片')
+    }
+    if (typeof nativeImage.createFromBuffer === 'function') {
+      const decoded = nativeImage.createFromBuffer(bytes)
+      const size = decoded.getSize()
+      if ((typeof decoded.isEmpty === 'function' && decoded.isEmpty()) || !size.width || !size.height) {
+        throw new Error('下载内容不是可解码的图片，未写入缓存')
+      }
+      if (Math.min(size.width, size.height) < MIN_COVER_SHORT_EDGE || Math.max(size.width, size.height) < MIN_COVER_LONG_EDGE) {
+        throw new Error(`图片尺寸太小（${size.width} × ${size.height}），短边至少 ${MIN_COVER_SHORT_EDGE}、长边至少 ${MIN_COVER_LONG_EDGE} 像素`)
+      }
+      if (Math.max(size.width, size.height) > MAX_COVER_EDGE || size.width * size.height > MAX_COVER_PIXELS) {
+        throw new Error('图片像素尺寸超出封面限制')
+      }
     }
     const key = createHash('sha1').update(candidate.url).digest('hex').slice(0, 20)
     const file = path.join(coversDir(), `preview-${key}${ext}`)
@@ -1116,6 +1131,7 @@ function closeSession(id: string): void {
 const launchingGames=new Set<string>()
 export async function launchGame(id:string,options:import('../../../src/types/game-workspace').GameLaunchOptions={}){
  if(mutatingSaves.size)return {ok:false,message:'存档操作正在进行，请完成后再启动'}
+ if(gameOrganizeBusy())return {ok:false,message:'游戏目录正在整理或清理中，请完成后再启动'}
  if(launchingGames.has(id))return {ok:false,message:'正在启动，请稍候'}
  if(!options||typeof options!=='object')return {ok:false,message:'启动选项无效'}
  launchingGames.add(id)
@@ -1198,7 +1214,7 @@ export function finalizeGameSessions(): void {
 
 /** 这个游戏此刻是不是正被抱一跟着 */
 export const isGameRunning = (id: string): boolean => playing.has(id)
-export const gameActivityBusy = (): boolean => mutatingSaves.size > 0 || launchingGames.size > 0 || playing.size > 0
+export const gameActivityBusy = (): boolean => mutatingSaves.size > 0 || launchingGames.size > 0 || playing.size > 0 || gameOrganizeBusy() || controller !== null
 
 /**
  * 打开游戏库时扫一遍所有已记下的存档路径，把当下不存在的那些报回去。

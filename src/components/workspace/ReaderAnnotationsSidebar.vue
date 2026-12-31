@@ -161,7 +161,7 @@ function toggleAll(checked: boolean) {
   color: var(--text-sub);
 }
 .annotation-location {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .annotation-footer {
   position: sticky;

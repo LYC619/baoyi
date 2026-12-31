@@ -18,16 +18,16 @@ import type { VideoWorkLibrary } from '@/types/video-workflow'
 
 const props = defineProps<{
   item: VideoItem
+  sourceName: string
   library: VideoWorkLibrary | null
-  collectionGroups: Array<{ name: string; count: number }>
+  sourceUrl:string
 }>()
 
 const emit = defineEmits<{
   (e: 'reveal'): void
   (e: 'open-organize', mode: 'relocate' | 'history'): void
-  (e: 'save', patch: Partial<VideoItem>): void
-  (e: 'open-source'): void
-  (e: 'view-collection', name: string): void
+  (e: 'open-url',url:string):void
+  (e: 'manage-source'): void
   (e: 'unprotect', fields: string[]): void
   (e: 'copy-path', path: string): void
   (e: 'reveal-sub', path: string): void
@@ -50,44 +50,27 @@ const trackText = (t: MediaTrack): string => [t.label || t.language || tr("未�
     <div class="detail-info-grid">
       <section class="panel">
         <h2 class="sec-title">{{ $t("作品目录") }}</h2>
-        <p class="read-text mono">{{ library?.directory?.path || item.path }}</p>
-        <div class="file-management-actions">
-          <button class="btn btn--ghost" type="button" @click="emit('reveal')">
+        <p v-if="item.storage_state !== 'remote'" class="read-text mono">{{ library?.directory?.path || item.path }}</p>
+        <p v-else class="read-text">{{ $t('在线来源') }}：{{ sourceName || $t('在线收藏') }}</p>
+        <div v-if="item.storage_state !== 'remote'" class="file-management-actions">
+          <button class="btn btn--ghost" type="button" :title="$t('打开所在文件夹')" :aria-label="$t('打开所在文件夹')" @click="emit('reveal')">
             <FolderOpen :size="13" />{{ $t("打开目录") }}</button>
-          <button class="btn btn--ghost" type="button" @click="emit('open-organize', 'relocate')">{{ $t("管理目录") }}</button>
-          <button class="btn btn--subtle" type="button" @click="emit('open-organize', 'history')">{{ $t("整理记录") }}</button>
+          <button class="btn btn--ghost" type="button" :title="$t('将作品移动到其他目录，或重新指定已移动的本地文件夹')" :aria-label="$t('移动或重新指定文件夹')" @click="emit('open-organize', 'relocate')">{{ $t('移动或重新指定文件夹') }}</button>
+          <button class="btn btn--subtle" type="button" :title="$t('查看此前移动或重命名文件的记录，支持撤销')" :aria-label="$t('文件变动记录')" @click="emit('open-organize', 'history')">{{ $t('文件变动记录') }}</button>
         </div>
       </section>
 
       <section class="panel">
-        <h2 class="sec-title">{{ $t("收藏分组") }}</h2>
-        <input
-          class="input"
-          :value="item.collection_name || ''"
-          :aria-label="$t('视频分组')"
-          maxlength="80"
-          list="video-collection-options"
-          :placeholder="$t('未分组')"
-          @change="emit('save', { collection_name: ($event.target as HTMLInputElement).value.trim() })"
-        />
-        <p class="panel__note">{{ $t("收藏分组用于归拢作品，不会改动磁盘文件位置。") }}</p>
+        <h2 class="sec-title">{{ $t('来源信息') }}</h2>
+        <p class="read-text">{{ sourceName || $t('本地导入') }}</p>
         <div class="file-management-actions">
-          <button type="button" class="btn btn--subtle" @click="emit('open-source')">{{ $t("搜索 / 绑定来源") }}</button>
-          <button
-            v-if="item.collection_name"
-            type="button"
-            class="btn btn--ghost"
-            @click="emit('view-collection', item.collection_name)"
-          >
-            <FolderOpen :size="14" />{{ $t("查看分组") }}</button>
+          <button v-if="sourceUrl" class="btn btn--ghost" type="button" :title="$t('打开来源页')" :aria-label="$t('打开来源页')" @click="emit('open-url',sourceUrl)">{{ $t('打开来源页') }} ↗</button>
+          <button class="btn btn--subtle" type="button" :title="$t('更换、绑定或解除在线来源')" :aria-label="$t('更换 / 管理来源')" @click="emit('manage-source')">{{ $t('更换 / 管理来源') }}</button>
         </div>
-        <datalist id="video-collection-options">
-          <option v-for="group in collectionGroups" :key="group.name" :value="group.name" />
-        </datalist>
       </section>
 
       <section v-if="editedFields.length > 0" class="panel">
-        <h2 class="sec-title">{{ $t("手动保留的字段") }}</h2>
+        <h2 class="sec-title">{{ $t('已锁定的手动修改') }}</h2>
         <p class="panel__note">{{ $t("重新识别时以下字段会保留你的手动修改，不会被自动覆盖。") }}</p>
         <ul class="edited">
           <li v-for="f in editedFields" :key="f.field" class="edited__row">
@@ -95,12 +78,13 @@ const trackText = (t: MediaTrack): string => [t.label || t.language || tr("未�
             <button
               type="button"
               class="edited__undo"
+              :aria-label="$t('恢复自动更新')+f.label"
               :title="$t('下次重新识别时允许更新此栏')"
               @click="emit('unprotect', [f.field])"
-            >{{ $t("取消保留") }}</button>
+            >{{ $t('恢复自动更新') }}</button>
           </li>
         </ul>
-        <button v-if="editedFields.length > 1" type="button" class="edited__all" @click="emit('unprotect', [])">{{ $t("全部取消保留") }}</button>
+        <button v-if="editedFields.length > 1" type="button" class="edited__all" :title="$t('全部恢复自动更新')" :aria-label="$t('全部恢复自动更新')" @click="emit('unprotect', [])">{{ $t('全部恢复自动更新') }}</button>
       </section>
 
       <section class="panel">
@@ -146,11 +130,12 @@ const trackText = (t: MediaTrack): string => [t.label || t.language || tr("未�
             <dt>{{ $t("内嵌字幕") }}</dt>
             <dd>{{ embeddedSubs.map(trackText).join('，') }}</dd>
           </template>
-          <dt>{{ isSeries ? $t('目录') : $t('文件') }}</dt>
-          <dd>
+          <dt v-if="item.storage_state!=='remote'">{{ isSeries ? $t('目录') : $t('文件') }}</dt>
+          <dd v-if="item.storage_state!=='remote'">
             <button
               type="button"
               class="mono truncate link"
+              :aria-label="$t('复制文件路径')"
               :title="$t('{p0}（点击复制）', {p0: item.path})"
               @click="emit('copy-path', item.path)"
             >
@@ -175,6 +160,7 @@ const trackText = (t: MediaTrack): string => [t.label || t.language || tr("未�
             <button
               type="button"
               class="sub__act"
+              :aria-label="$t('在文件夹中定位字幕文件')"
               :title="$t('在文件夹中定位字幕文件')"
               @click="emit('reveal-sub', sub.path)"
             >
@@ -190,10 +176,12 @@ const trackText = (t: MediaTrack): string => [t.label || t.language || tr("未�
 <style scoped>
 .detail-info-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(2,minmax(0,1fr));
   gap: 12px;
   align-items: start;
 }
+.panel{min-width:0;overflow-wrap:anywhere;padding:18px;background:var(--bg-card);border-radius:var(--radius-card)}
+@container(max-width:690px){.detail-info-grid{grid-template-columns:minmax(0,1fr)}}
 .sec-title {
   display: flex;
   align-items: center;
@@ -256,7 +244,7 @@ const trackText = (t: MediaTrack): string => [t.label || t.language || tr("未�
 }
 .edited__undo:hover,
 .edited__all:hover {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .edited__all {
   margin-top: 8px;
@@ -283,7 +271,7 @@ const trackText = (t: MediaTrack): string => [t.label || t.language || tr("未�
   color: var(--text-sub);
 }
 .link:hover {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .subs {
   display: flex;
@@ -334,6 +322,6 @@ const trackText = (t: MediaTrack): string => [t.label || t.language || tr("未�
   opacity: 1;
 }
 .sub__act:hover {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 </style>

@@ -311,7 +311,7 @@ function focusCover(event: MouseEvent) {
   color: var(--text-faint);
 }
 .sec-title__act:hover {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .sec-title__note {
   font-size: var(--fs-tag);
@@ -444,7 +444,7 @@ function focusCover(event: MouseEvent) {
   color: var(--text-sub);
 }
 .link:hover {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .hint {
   font-size: var(--fs-tag);

@@ -9,7 +9,8 @@ import {WorkspaceLinks} from '../workspace/links.ts'
 import {DocumentFiles} from '../workspace/document-files.ts'
 import {readDocumentText} from '../workspace/document-text.ts'
 import {readProjectTextPage,listProjectFilesPage,searchProjectText} from '../kinds/project/workspace.ts'
-import {HENTAI_CATEGORY} from '../kinds/video/taxonomy.ts'
+import {getPrivacyPolicy, legacyPrivacyPolicy, resourcePrivacySql} from '../services/privacy/policy.ts'
+import {isRemoteVideoPath} from '../kinds/video/remote-path.ts'
 import {zhSearchKey} from '../../src/utils/zh.ts'
 import * as v from '../workspace/validation.ts'
 import {ensureArchiveSchema} from './schema.ts'
@@ -38,9 +39,7 @@ function validatePatch(kind:string,patch:Row){
 const select=(row:Row,keys:string[])=>Object.fromEntries(keys.map(k=>[k,row[k]??null]))
 const canonical=(value:unknown)=>JSON.stringify(value,(_k,x)=>x&&typeof x==='object'&&!Array.isArray(x)?Object.fromEntries(Object.keys(x).sort().map(k=>[k,x[k]])):x)
 const stamp=(value:unknown)=>createHash('sha256').update(canonical(value)).digest('hex')
-const visibility=`NOT EXISTS(SELECT 1 FROM document_recycle x WHERE x.resource_id=r.id AND x.state!='restored')
- AND NOT EXISTS(SELECT 1 FROM image_meta m JOIN image_groups g ON g.id=m.group_id WHERE m.resource_id=r.id AND g.hidden=1)
- AND NOT(r.kind='video' AND COALESCE(r.category,'')=? AND ?=1)`
+const recycleFree=`NOT EXISTS(SELECT 1 FROM document_recycle x WHERE x.resource_id=r.id AND x.state!='restored')`
 
 /** Archive vocabulary over existing libraries. File writes remain in their journalled services. */
 export class ArchiveLibrary {
@@ -49,10 +48,17 @@ export class ArchiveLibrary {
   private personal:PersonalLibrary
   private options:Options
   constructor(options:Options){this.options=options;this.db=options.db;this.docs=new DocumentLibrary(this.db);this.personal=new PersonalLibrary(this.db);ensureArchiveSchema(this.db)}
-  get scope(){return this.options.hideHentai()?'public':'all'}
+  private policy(){
+    const stored=getPrivacyPolicy(this.db)
+    const active=this.options.hideHentai()
+    if(stored.enabled===active)return stored
+    return {...legacyPrivacyPolicy(active),rules:stored.rules,hasPluginTable:stored.hasPluginTable}
+  }
+  get scope():'public'|'all'{return this.policy().enabled?'public':'all'}
   private row(id:string):Row {
     id=v.text(id,'资源编号',128)
-    const row=this.db.prepare(`SELECT r.* FROM resource r WHERE r.id=? AND ${visibility}`).get(id,HENTAI_CATEGORY,Number(this.options.hideHentai())) as Row|undefined
+    const vis=resourcePrivacySql(this.policy(),'r')
+    const row=this.db.prepare(`SELECT r.* FROM resource r WHERE r.id=? AND ${recycleFree} AND ${vis.sql}`).get(id,...vis.params) as Row|undefined
     if(row)return row
     const personal=this.personal.get(id)
     if(personal)return {...personal,kind:'personal',subtype:personal.kind,path:'',updated_at:personal.updatedAt}
@@ -76,9 +82,13 @@ export class ArchiveLibrary {
   search(options:{query?:string;kinds?:string[];offset?:number;limit?:number}={}){
     const query=v.text(options.query||'','搜索内容',300),offset=v.number(options.offset??0,'起点',0,1e7),limit=v.number(options.limit??30,'数量',1,100)
     const tokens=zhSearchKey(query).split(/\s+/).filter(Boolean),kinds=options.kinds||[]
-    const raw=this.db.prepare(`SELECT r.*,d.author,d.counterpart,(SELECT group_concat(a.quote||' '||a.note,' ') FROM document_annotations a WHERE a.resource_id=r.id) AS annotationText FROM resource r LEFT JOIN document_meta d ON d.resource_id=r.id WHERE ${visibility} ORDER BY r.updated_at DESC,r.id`).all(HENTAI_CATEGORY,Number(this.options.hideHentai())) as Row[]
-    const personal:Row[]=this.personal.list().map(p=>({...p,kind:'personal',subtype:p.kind,path:'',updated_at:p.updatedAt}))
-    const items=[...raw,...personal].filter(r=>!kinds.length||kinds.includes(r.kind)).filter(r=>{const value=zhSearchKey([r.name,r.name_zh,r.name_en,r.file_name,r.path,r.summary,r.description,r.notes,r.tags,r.body,r.author,r.counterpart,r.annotationText,JSON.stringify(r.data||{})].join(' '));return tokens.every(t=>value.includes(t))}).sort((a,b)=>b.updated_at-a.updated_at||a.id.localeCompare(b.id))
+    const policy=this.policy(),vis=resourcePrivacySql(policy,'r')
+    const resourceKinds=kinds.filter(k=>k!=='personal')
+    const kindSql=kinds.length?(resourceKinds.length?` AND r.kind IN (${resourceKinds.map(()=>'?').join(',')})`:' AND 0=1'):''
+    const raw=this.db.prepare(`SELECT r.*,d.author,d.counterpart,(SELECT group_concat(a.quote||' '||a.note,' ') FROM document_annotations a WHERE a.resource_id=r.id) AS annotationText FROM resource r LEFT JOIN document_meta d ON d.resource_id=r.id WHERE ${recycleFree} AND ${vis.sql}${kindSql} ORDER BY r.updated_at DESC,r.id`).all(...vis.params,...resourceKinds) as Row[]
+    const includePersonal=!kinds.length||kinds.includes('personal')
+    const personal:Row[]=includePersonal?this.personal.list().map(p=>({...p,kind:'personal',subtype:p.kind,path:'',updated_at:p.updatedAt})):[]
+    const items=[...raw,...personal].filter(r=>{if(!tokens.length)return true;const value=zhSearchKey([r.name,r.name_zh,r.name_en,r.file_name,r.path,r.summary,r.description,r.notes,r.tags,r.body,r.author,r.counterpart,r.annotationText,JSON.stringify(r.data||{})].join(' '));return tokens.every(t=>value.includes(t))}).sort((a,b)=>b.updated_at-a.updated_at||a.id.localeCompare(b.id))
     return {items:items.slice(offset,offset+limit).map(r=>this.source(r)),preview:true,total:items.length,next:offset+limit<items.length?offset+limit:null}
   }
   get(id:string){
@@ -89,7 +99,21 @@ export class ArchiveLibrary {
     const protection=this.protection(id,kind),protectedFields=kind==='document'?[...new Set([...(item.editedFields||[]),...(item.typeLocked?['type']:[])])]:kind==='software'&&protection?.category_locked?['category']:kind==='video'?JSON.parse(protection?.user_edited||'[]'):[]
     return {...this.source(row),path:item.path??row.path,registeredPath:row.path,metadata,writableFields:fields[kind],fieldHints:fieldHints[kind]||'category 使用当前模块的分类名称。',protectedFields,version:stamp({metadata,protection}),related,...(kind==='document'?{annotations:this.docs.annotations(id),locations:new DocumentFiles(this.db).locations(id)}:{}),...(kind==='personal'?{recordKind:row.subtype}:{})}
   }
-  catalog(){return {counts:this.search({limit:1}).total,documentCategories:this.docs.categories(),documentGroups:this.docs.customGroups(),imageGroups:new ImageLibrary(this.db).groups().filter(x=>!x.hidden),categories:this.db.prepare('SELECT kind,name FROM categories WHERE NOT(kind=\'video\' AND name=? AND ?=1) ORDER BY kind,sort_order').all(HENTAI_CATEGORY,Number(this.options.hideHentai()))}}
+  catalog(){
+    const p=this.policy(),r=p.rules
+    const docCats=this.docs.categories().filter(c=>!p.enabled||(!r.hidden_modules.includes('document')&&!r.document_submodules.includes(c.submodule)&&!r.document_category_ids.includes(c.id)))
+    const docGroups=this.docs.customGroups().filter(g=>!p.enabled||(!r.hidden_modules.includes('document')&&!r.document_submodules.includes(g.submodule)&&!r.document_group_ids.includes(g.id)&&(!g.categoryId||!r.document_category_ids.includes(g.categoryId))))
+    const imgGroups=new ImageLibrary(this.db).groups().filter(x=>!x.hidden&&(!p.enabled||(!r.hidden_modules.includes('image')&&!r.image_types.includes(x.type)&&!r.image_group_ids.includes(x.id))))
+    const cats=(this.db.prepare('SELECT kind,name FROM categories ORDER BY kind,sort_order').all() as Array<{kind:string;name:string}>).filter(c=>{
+      if(!p.enabled)return true
+      if(r.hidden_modules.includes(c.kind as any))return false
+      if(c.kind==='video'&&r.video_categories.includes(c.name))return false
+      if(c.kind==='game'&&r.game_categories.includes(c.name))return false
+      if(c.kind==='software'&&r.software_categories.includes(c.name))return false
+      return true
+    })
+    return {counts:this.search({limit:1}).total,documentCategories:docCats,documentGroups:docGroups,imageGroups:imgGroups,categories:cats}
+  }
   createTaxonomy(input:{kind:string;name:string;submodule?:'archive'|'reading';description?:string;behavior?:'reading'|'contract'|'certificate'|'other';categoryId?:string;imageType?:'comic'|'photo'|'misc'}){
     const name=v.name(input.name)
     if(input.kind==='document_category'){
@@ -199,5 +223,5 @@ export class ArchiveLibrary {
       this.db.prepare("UPDATE archive_actions SET state='undone' WHERE id=?").run(id);return {undone:true,reason:'已恢复修改前内容'}
     })
   }
-  async check(ids:string[]){const items=[];for(const id of v.strings(ids,200)){const source=this.sourceById(id);if(source.kind==='personal'){items.push({...source,available:true});continue}try{const stat=await fs.stat(source.path);items.push({...source,available:true,size:stat.size,directory:stat.isDirectory(),...(source.kind==='document'?{locations:new DocumentFiles(this.db).locations(id)}:{})})}catch(e){items.push({...source,available:false,reason:(e as NodeJS.ErrnoException).code==='ENOENT'?'文件已移动或磁盘暂时不可用':(e as Error).message})}}return {items}}
+  async check(ids:string[]){const items=[];for(const id of v.strings(ids,200)){const source=this.sourceById(id);if(source.kind==='personal'){items.push({...source,available:true});continue}if(source.kind==='video'&&isRemoteVideoPath(source.path)){items.push({...source,available:true,remote:true});continue}try{const stat=await fs.stat(source.path);items.push({...source,available:true,size:stat.size,directory:stat.isDirectory(),...(source.kind==='document'?{locations:new DocumentFiles(this.db).locations(id)}:{})})}catch(e){items.push({...source,available:false,reason:(e as NodeJS.ErrnoException).code==='ENOENT'?'文件已移动或磁盘暂时不可用':(e as Error).message})}}return {items}}
 }

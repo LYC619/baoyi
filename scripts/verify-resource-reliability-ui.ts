@@ -179,7 +179,7 @@ try {
   })
   await check('tag save acknowledges normalized text even when the normalized value is unchanged', async () => {
     await page.getByRole('tab', { name: '简介', exact: true }).click()
-    const input = page.getByPlaceholder('用顿号或逗号分隔', { exact: true })
+    const input = page.locator('.tag-editor__input').first()
     await app.evaluate(({ ipcMain }: any, id: string) => {
       const original = ipcMain._invokeHandlers.get('software:update')
       const state: any = (globalThis as any).__tagSaves = { original, count: 0 }
@@ -190,20 +190,17 @@ try {
       })
     }, softwareId)
     try {
-      for (const [raw, expected] of [
-        [' 甲 , 乙 ', '甲、乙'],
-        ['甲， 乙', '甲、乙'], // Same persisted value: no modelValue watcher notification.
-        ['甲，乙，丙', '甲、乙、丙'],
-      ]) {
-        await input.fill(raw); await input.press('Tab')
-        await expect(input).toHaveValue(expected)
-        await expect.poll(async () => (await page.evaluate((id: string) => window.baoyi.software.get(id), softwareId)).tags.join('、')).toBe(expected)
-      }
+      await input.fill(' 甲 , 乙 '); await input.press('Enter')
+      await expect.poll(async () => (await page.evaluate((id: string) => window.baoyi.software.get(id), softwareId)).tags.join('、')).toBe('甲、乙')
+      await input.fill('甲， 乙'); await input.press('Enter')
+      await expect.poll(async () => (await page.evaluate((id: string) => window.baoyi.software.get(id), softwareId)).tags.join('、')).toBe('甲、乙')
+      await input.fill('丙'); await input.press('Enter')
+      await expect.poll(async () => (await page.evaluate((id: string) => window.baoyi.software.get(id), softwareId)).tags.join('、')).toBe('甲、乙、丙')
       const saves = await app.evaluate(() => (globalThis as any).__tagSaves.count)
-      assert.equal(saves, 3)
+      assert.equal(saves, 2)
       await input.focus(); await input.press('Tab')
-      await page.waitForTimeout(150)
-      assert.equal(await app.evaluate(() => (globalThis as any).__tagSaves.count), saves, 'acknowledged normalized text is clean and must not save again')
+      await page.waitForTimeout(180)
+      assert.equal(await app.evaluate(() => (globalThis as any).__tagSaves.count), saves, 'empty blur after acknowledged tags must not save again')
     } finally {
       await app.evaluate(({ ipcMain }: any) => {
         ipcMain.removeHandler('software:update')

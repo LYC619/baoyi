@@ -5,8 +5,10 @@ import { latestOnly, STALE } from '@/composables/latestOnly'
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter, useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { isWindowsGameEntry } from '@/utils/game-entry'
+import { projectOf } from '@/utils/game-project'
 import GameProjectRecord from '@/components/game/GameProjectRecord.vue'
 import GameCover from '@/components/game/GameCover.vue'
+import GameStarRating from '@/components/game/GameStarRating.vue'
 import GameNotes from '@/components/game/GameNotes.vue'
 import GameTools from '@/components/game/GameTools.vue'
 import GameDocs from '@/components/game/GameDocs.vue'
@@ -23,15 +25,18 @@ import {
   ExternalLink,
   FileText,
   FolderOpen,
+  Heart,
   Image,
   Play,
   Save,
+  Star,
   StickyNote,
   Unlink,
   Wrench,
 } from 'lucide-vue-next'
 import DetailTabs from '@/components/ui/DetailTabs.vue'
 import EditableField from '@/components/ui/EditableField.vue'
+import TagEditor from '@/components/ui/TagEditor.vue'
 import { confirmDialog } from '@/composables/useDialog'
 import { useResourceDetail } from '@/composables/useResourceDetail'
 import { useToast } from '@/composables/useToast'
@@ -66,11 +71,17 @@ const scrollRoot = ref<HTMLElement>()
 const tabRoot = ref<HTMLElement>()
 const scrolled = ref(false)
 const notesPanel = ref<InstanceType<typeof GameNotes>>()
+const reviewField = ref<InstanceType<typeof EditableField>>()
+const descriptionField = ref<InstanceType<typeof EditableField>>()
 const gameNotes = ref<GameNote[]>([])
 const categories = ref<string[]>([])
 const categoryOpen = ref(false)
 const guideVisited = ref(activeTab.value === 'guide')
-const closeCategoryDropdown = () => setTimeout(() => { categoryOpen.value = false }, 140)
+function onCategoryBlur(e: FocusEvent): void {
+  const host = (e.currentTarget as HTMLElement | null)?.closest('.cat-combo')
+  if (host && e.relatedTarget instanceof Node && host.contains(e.relatedTarget)) return
+  categoryOpen.value = false
+}
 
 const trainers = computed(() => item.value?.linked_files.filter((f) => f.type === 'trainer') || [])
 const executableTrainers = computed(() => trainers.value.filter((f) => f.role !== 'usage' && /\.(exe|cmd|bat|lnk)$/i.test(f.path)))
@@ -120,6 +131,8 @@ const detailTabs = computed(() => [
 ])
 
 async function leaveNotes() {
+  await Promise.all([reviewField.value?.commit(), descriptionField.value?.commit()])
+  await flushSaves()
   return (await notesPanel.value?.flush()) ?? true
 }
 onBeforeRouteLeave(leaveNotes)
@@ -459,7 +472,7 @@ onBeforeUnmount(() => {
   closeCoverHits()
 })
 
-const { save, commitTags, toggleArchive, reveal, copyPath } = useResourceDetail({
+const { save, flushSaves, reveal, copyPath } = useResourceDetail({
   item,
   reveal: (id) => window.baoyi.game.revealInFolder(id),
   async update(current, patch) {
@@ -731,6 +744,7 @@ onMounted(() => {
     if (e.id !== props.id) return
     running.value = false
     void load()
+    void store.refreshCounts()
     if (e.counted) success(e.message)
     else toast(e.message)
     if (e.status_changed) toast(tr("状态已更新为「{p0}」", {p0: (PLAY_STATUS_LABEL[e.play_status])}))
@@ -782,7 +796,16 @@ async function removeItem(): Promise<void> {
           <span class="breadcrumb-sep" :class="{ visible: scrolled }">/</span>
           <span class="breadcrumb-title" :class="{ visible: scrolled }">{{ title }}</span>
           <div class="head__actions">
-
+            <button
+              type="button"
+              class="btn btn--ghost"
+              :class="{ 'btn--fav': item.favorite }"
+              :aria-pressed="item.favorite"
+              :title="item.favorite ? $t('取消收藏') : $t('加入收藏')"
+              @click="save({ favorite: !item.favorite })"
+            >
+              <Heart :size="14" :fill="item.favorite ? 'currentColor' : 'none'" />{{ item.favorite ? $t('已收藏') : $t('收藏') }}
+            </button>
             <button type="button" :class="!isWindowsGameEntry(item.path) ? 'btn btn--primary' : 'btn btn--ghost'" @click="reveal">
               <FolderOpen :size="14" />{{ !isWindowsGameEntry(item.path) ? $t('打开安装包目录') : $t('打开文件夹') }}
 
@@ -797,9 +820,6 @@ async function removeItem(): Promise<void> {
               <ExternalLink :size="14" />
             </button>
             <LibraryToolbarMenu icon="more" :label="$t('游戏操作')">
-              <button type="button" @click="toggleArchive">
-                {{ item.is_archived ? $t('取消归档') : $t('归档') }}
-              </button>
               <button type="button" @click="copyPath(item.path)">{{ $t("复制路径") }}</button>
               <button type="button" @click="removeItem">{{ $t("从库里移除") }}</button>
             </LibraryToolbarMenu>
@@ -821,7 +841,7 @@ async function removeItem(): Promise<void> {
                   !isWindowsGameEntry(item.path) ? $t('安卓资料') : running ? $t('正在运行') : $t('启动')
                 }}
               </button>
-              <LibraryToolbarMenu icon="chevron" :label="$t('选择启动方式')">
+              <LibraryToolbarMenu v-if="isWindowsGameEntry(item.path)" icon="chevron" :label="$t('选择启动方式')">
                 <button
                   v-for="entry in entries"
                   :key="entry.path"
@@ -919,6 +939,14 @@ async function removeItem(): Promise<void> {
                   }}
                 </button>
               </div>
+              <div class="hero-rating">
+                <span class="hero-rating__label">{{ $t('我的评分') }}</span>
+                <GameStarRating
+                  :model-value="item.rating || 0"
+                  :size="17"
+                  @update:model-value="save({ rating: $event })"
+                />
+              </div>
               <div class="hero-stats">
                 <div>
                   <small>{{ $t("游玩时长") }}</small><b>{{ formatPlaytime(item.total_playtime_sec) }}</b>
@@ -943,7 +971,11 @@ async function removeItem(): Promise<void> {
                   :aria-label="$t('游戏分类')"
                   @focus="categoryOpen = true"
                   @click="categoryOpen = true"
-                  @blur="closeCategoryDropdown"
+                  @blur="onCategoryBlur"
+                  @keydown.escape.stop="categoryOpen = false"
+                  @keydown.enter="
+                    !$event.isComposing && (save({ category: ($event.target as HTMLInputElement).value.trim() }), (categoryOpen = false))
+                  "
                   @change="save({ category: ($event.target as HTMLInputElement).value.trim() })"
                 />
                 <div v-if="categoryOpen && categories.length" class="cat-dropdown">
@@ -953,36 +985,23 @@ async function removeItem(): Promise<void> {
                     type="button"
                     class="cat-option"
                     :class="{ active: item.category === c }"
-                    @mousedown.prevent="save({ category: c }); categoryOpen = false"
+                    @mousedown.prevent
+                    @click="save({ category: c }); categoryOpen = false"
                   >
                     {{ c }}
                   </button>
                 </div>
-
-
               </label>
               <div class="hero-tags">
                 <span>{{ $t("标签") }}</span>
-                <div>
-                  <button
-                    v-for="t in item.tags"
-                    :key="t"
-                    type="button"
-                    :aria-label="$t('删除标签 ') + t"
-                    @click="save({ tags: item.tags.filter((v) => v !== t) })"
-                  >
-                    {{ t }} ×
-                  </button>
-                  <input
-                    :aria-label="$t('添加游戏标签')"
-                    :placeholder="$t('+ 添加')"
-                    @keydown.enter="
-                      !$event.isComposing &&
-                        commitTags([...item.tags, ($event.target as HTMLInputElement).value].join('、'));
-                      !$event.isComposing && (($event.target as HTMLInputElement).value = '')
-                    "
-                  />
-                </div>
+                <TagEditor
+                  :model-value="item.tags"
+                  compact
+                  :suggestions="store.counts.tags.map((t) => t.name)"
+                  :aria-label="$t('添加游戏标签')"
+                  :placeholder="$t('输入标签回车添加')"
+                  @update:model-value="save({ tags: $event })"
+                />
               </div>
               <h3>{{ $t("记录") }}</h3>
               <dl class="facts">
@@ -1065,27 +1084,48 @@ async function removeItem(): Promise<void> {
               </button>
             </div>
 
-            <GameProjectRecord :key="item.id" :game="item" @read="reportPath = $event; activeTab = 'guide'" />
-
-            <ResourceBacklinksPanel :resource-id="item.id" />
+            <section class="panel review-panel">
+              <h2 class="sec-title">
+                <Star :size="14" class="review-panel__icon" />{{ $t("我的评价") }}
+                <span v-if="item.rating > 0" class="review-panel__score">{{ $t("{p0} 分", { p0: item.rating.toFixed(1) }) }}</span>
+                <small>{{ $t("离开输入框自动保存") }}</small>
+              </h2>
+              <EditableField
+                ref="reviewField"
+                :model-value="item.review || ''"
+                multiline
+                :maxlength="2000"
+                :placeholder="$t('写下通关感想、推荐理由或避坑简评…')"
+                :save="async value => (await save({ review: value }))?.review ?? null"
+              />
+            </section>
 
             <section class="panel description-panel">
-              <h2 class="sec-title">{{ $t("我的简介与补充") }}<small>{{ $t("失焦自动保存") }}</small></h2>
-              <p v-if="report" class="description-hint">{{ $t("这里保留你的编辑和早期介绍；最新修复情况见上方状态及使用导航。") }}</p>
+              <h2 class="sec-title">{{ $t("游戏简介与备忘") }}<small>{{ $t("离开输入框自动保存") }}</small></h2>
               <EditableField
+                ref="descriptionField"
                 :model-value="item.description"
                 multiline
-                :placeholder="$t('讲的是什么、玩法是什么样的')"
+                :placeholder="$t('写下这游戏讲的是什么、玩法特色、路线或个人通关备忘…')"
                 :save="async value => (await save({ description: value }))?.description ?? null"
               />
             </section>
 
-            <section v-if="report" class="panel project-record" :aria-label="$t('精修工作记录')">
+            <ResourceBacklinksPanel :resource-id="item.id" />
+
+            <GameProjectRecord :key="item.id" :game="item" @read="reportPath = $event; activeTab = 'guide'" />
+
+            <section
+              v-if="report"
+              class="panel project-record"
+              :class="{ 'project-record--compact': !!projectOf(item) }"
+              :aria-label="$t('精修工作记录')"
+            >
               <div class="project-record__head">
                 <h2 class="sec-title">{{ $t("精修工作记录") }}</h2>
                 <button type="button" class="btn btn--ghost" @click="readReport">{{ $t("阅读完整精修记录") }}</button>
               </div>
-              <details class="project-record__details">
+              <details v-if="!projectOf(item) || projectSections.length" class="project-record__details">
                 <summary>{{ $t("展开工作摘要与历史说明") }}</summary>
                 <div class="project-record__sections">
                   <p v-for="(section, i) in projectSections" :key="i">{{ section }}</p>
@@ -1194,18 +1234,25 @@ async function removeItem(): Promise<void> {
 .cat-combo { position: relative; }
 .cat-dropdown { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 25; max-height: 220px; overflow-y: auto; padding: 4px; border-radius: var(--radius-input); border: 1px solid var(--divider-strong); background: var(--bg-elevated); box-shadow: var(--shadow-pop); display: flex; flex-direction: column; gap: 2px; }
 .cat-option { width: 100%; padding: 5px 8px; border-radius: 5px; font-size: var(--fs-tag); color: var(--text-main); text-align: left; }
-.cat-option:hover, .cat-option.active { background: var(--hover-surface); color: var(--accent); }
+.cat-option:hover, .cat-option.active { background: var(--hover-surface); color: var(--accent-ink, var(--accent)); }
 .launch-trainer-group { display: flex; flex-direction: column; gap: 6px; padding: 6px 4px; border-top: 1px solid var(--divider); }
 .launch-trainer-group > small { font-size: 11px; color: var(--text-faint); }
 .launch-trainer-opt { display: flex; align-items: center; justify-content: flex-start !important; gap: 8px; font-size: 12px; color: var(--text-main); cursor: pointer; }
 .launch-trainer-opt input { accent-color: var(--accent); }
+.btn--fav { color: var(--accent-ink, var(--accent)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 42%, transparent); background: var(--active-surface); }
+.hero-rating { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.hero-rating__label { font-size: 12px; color: var(--text-sub); }
+.review-panel .sec-title { color: var(--text-main); font-size: 15px; font-weight: 600; }
+.review-panel__icon { color: var(--warning-ink, var(--warning)); }
+.review-panel__score { font-size: 12px; font-weight: 500; color: var(--warning-ink, var(--warning)); font-variant-numeric: tabular-nums; }
+.review-panel :deep(textarea) { border: 1px solid transparent; background: transparent; min-height: 72px; font-size: 13px; line-height: 1.85; padding: 2px 0; }
+.review-panel :deep(textarea:hover) { background: var(--hover-surface); }
 .path-warning {
-  display: flex;
   display: flex;
   align-items: center;
   gap: 12px;
   padding: 14px 24px;
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
   background: var(--bg-card);
 }
 .detail {
@@ -1214,6 +1261,7 @@ async function removeItem(): Promise<void> {
   height: 100%;
   min-height: 0;
   overflow-y: auto;
+  background: var(--page-bg);
 }
 .detail__state {
   display: flex;
@@ -1323,7 +1371,7 @@ async function removeItem(): Promise<void> {
 .chip.on {
   background: var(--active-surface);
   border-color: transparent;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .facts {
   display: grid;
@@ -1342,6 +1390,13 @@ async function removeItem(): Promise<void> {
 }
 .project-record {
   grid-column: 1 / -1;
+}
+.project-record--compact {
+  padding: 12px 18px !important;
+  background: var(--bg-main) !important;
+}
+.project-record--compact .sec-title {
+  margin-bottom: 0;
 }
 .project-record__head {
   display: flex;

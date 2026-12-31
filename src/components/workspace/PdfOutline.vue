@@ -101,6 +101,6 @@ function toggle(node: OutlineNode) {
 .outline-title:hover,
 .outline-title.active {
   background: var(--ws-tint);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 </style>

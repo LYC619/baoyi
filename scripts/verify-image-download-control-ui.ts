@@ -22,10 +22,10 @@ try {
   const page = await application.firstWindow(); page.setDefaultTimeout(6000)
   const errors: string[] = []; page.on('pageerror', (error: Error) => errors.push(error.message))
   await page.waitForFunction(() => !!window.baoyi?.image)
-  await application.evaluate(({ net, dialog }: any, { downloadRoot, png }: any) => {
+  await application.evaluate(({ net, dialog, session }: any, { downloadRoot, png }: any) => {
     const state = { release: false, calls: [] as string[] }; (globalThis as any).__controlFixture = state
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [downloadRoot] })
-    net.fetch = async (raw: string) => {
+    const mockFetch = async (raw: string) => {
       const url = new URL(raw), id = url.pathname.split('/')[2]
       const ok = (data: any) => Response.json({ code: 200, data })
       if (url.pathname === '/auth/sign-in') return ok({ token: 'synthetic' })
@@ -33,6 +33,8 @@ try {
       if (url.pathname.endsWith('/eps')) return ok({ eps: { pages: 1, docs: [{ _id: 'c1', title: '第一章', order: 1 }] } })
       return ok({ comic: { _id: id, title: id + '下载测试', author: 'fixture', tags: [], epsCount: 1, pagesCount: 3, finished: true } })
     }
+    net.fetch = mockFetch
+    session.fromPartition('persist:image-source-network').fetch = mockFetch
     net.request = (options: any) => {
       const { EventEmitter } = process.getBuiltinModule('node:events'), { PassThrough } = process.getBuiltinModule('node:stream')
       let stream: any
@@ -47,6 +49,7 @@ try {
     }
   }, { downloadRoot, png: pngImage(14, 20).toString('base64') })
   await page.evaluate(() => { location.hash = '/image' })
+  await page.getByRole('button', { name: '漫画', exact: true }).click()
   await page.getByRole('button', { name: '在线漫画', exact: true }).click()
   await page.getByRole('button', { name: '哔咔 Pica', exact: true }).click()
   await page.getByLabel('用户名', { exact: true }).fill('fixture')

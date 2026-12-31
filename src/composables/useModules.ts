@@ -61,12 +61,14 @@ export function moduleOf(meta: { module?: unknown }): ModuleKey | null {
 export function settingsModule(value: unknown, tab: unknown, fallback: ModuleKey): ModuleKey {
   const explicit = moduleOf({ module: value })
   if (explicit) return explicit
-  if (['downloads', 'metadata', 'network', 'online', 'hentai', 'hentai-groups', 'hentai-tags'].includes(String(tab))) return 'video'
+  if (['downloads', 'metadata', 'network', 'online', 'hentai-groups', 'hentai-tags'].includes(String(tab))) return 'video'
   if (tab === 'project') return 'project'
   if (tab === 'document') return 'document'
   if (tab === 'image') return 'image'
   if (tab === 'saves') return 'game'
-  if (tab === 'organize') return 'software'
+  if (tab === 'organize') {
+    return ['software', 'game', 'video', 'image', 'document'].includes(fallback) ? fallback : 'software'
+  }
   return fallback
 }
 

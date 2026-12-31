@@ -25,10 +25,20 @@ interface DraftState {
 }
 
 // A preview belongs to the work (or the URL entry), never to a mounted route.
+const showRecords = ref(false)
 const drafts = new Map<string, DraftState>()
-export const videoLibraryView = reactive({ compact: false, pendingOnly: false, issue: 'any' as NonNullable<import('@/types').VideoQuery['issue']> })
+export const videoLibraryView = reactive({
+  compact: typeof localStorage !== 'undefined' && localStorage.getItem('baoyi.video.compact') === '1',
+  pendingOnly: false,
+  issue: 'any' as NonNullable<import('@/types').VideoQuery['issue']>,
+  page: 1,
+  pageSize: (typeof localStorage !== 'undefined' && Number(localStorage.getItem('baoyi.video.pageSize'))) || 60,
+  historyActive: false
+})
 const allJobs = ref<VideoDownloadJob[]>([])
 const hideHentai = ref(false)
+const hideVideoModule = ref(false)
+const hiddenVideoCategories = ref<string[]>(['里番'])
 const privacyReady = ref(typeof window === 'undefined' || !window.baoyi?.settings?.getAll)
 const jobsError = ref('')
 const actionIds = ref(new Set<string>())
@@ -46,10 +56,15 @@ const readWorkflow = latestOnly(async () => {
 })
 let preferencesScope = new AbortController()
 
-const visible = (category: string): boolean => category !== '里番' || (privacyReady.value && !hideHentai.value)
+const visible = (category: string): boolean => {
+  if (!privacyReady.value) return category !== '里番'
+  if (!hideHentai.value) return true
+  if (hideVideoModule.value) return false
+  return !hiddenVideoCategories.value.includes(category)
+}
 const active = (job: VideoDownloadJob): boolean => job.status === 'queued' || job.status === 'running'
 const codeBusy = (code: string, except = ''): boolean => submittingCodes.value.has(code)
-  || allJobs.value.some(job => job.id !== except && active(job) && job.items.some(item => item.videoCode === code))
+  || allJobs.value.some(job => !job.id.startsWith('unified-') && job.id !== except && active(job) && job.items.some(item => item.videoCode === code))
 
 export function videoJobRetryStages(job: VideoDownloadJob): VideoJobRetry[] {
   if (active(job)) return []
@@ -67,9 +82,11 @@ function mergeJob(job: VideoDownloadJob): void {
     .sort((a, b) => b.createdAt - a.createdAt || b.updatedAt - a.updatedAt)
 }
 
-function applyPreferences(settings: Pick<AppSettings, 'hide_hentai' | 'video_download_quality' | 'video_download_strict_quality' | 'video_download_register'>): void {
+function applyPreferences(settings: Pick<AppSettings, 'hide_hentai' | 'privacy_rules' | 'video_download_quality' | 'video_download_strict_quality' | 'video_download_register'>): void {
   preferencesScope.abort(); preferencesScope = new AbortController()
   hideHentai.value = settings.hide_hentai === true
+  hideVideoModule.value = settings.privacy_rules?.hidden_modules?.includes('video') === true
+  hiddenVideoCategories.value = settings.privacy_rules?.video_categories ?? ['里番']
   privacyReady.value = true
   if (hideHentai.value) jobsError.value = ''
   preferences.quality = settings.video_download_quality || ''
@@ -118,7 +135,7 @@ export function useVideoWorkflow(resourceId = '', discovery?: import('@/types/vi
     if (episode.state === 'other-work') return episode
     if (codeBusy(episode.videoCode)) return { ...episode, state: 'queued' as const }
     if (episode.state === 'queued') {
-      const finished = allJobs.value.find(job => !active(job) && job.items.some(item => item.videoCode === episode.videoCode))
+      const finished = allJobs.value.find(job => !job.id.startsWith('unified-') && !active(job) && job.items.some(item => item.videoCode === episode.videoCode))
       const item = finished?.items.find(item => item.videoCode === episode.videoCode)
       if (item) return { ...episode, state: item.transfer === 'complete' ? 'local' as const : 'available' as const }
     }
@@ -229,6 +246,10 @@ export function useVideoWorkflow(resourceId = '', discovery?: import('@/types/vi
   const retry = (id: string, stage: VideoJobRetry) => act(id, async () => {
     const job = jobs.value.find(job => job.id === id)
     if (!job || active(job)) throw new Error(tr('该任务不可重试或仍在处理中'))
+    if (id.startsWith('unified-')) {
+      mergeJob(await window.baoyi.video.retryDownloadJob(id, stage))
+      return
+    }
     const codes = job.items.filter(item => stage !== 'remaining' || item.transfer !== 'complete').map(item => item.videoCode)
     if (codes.some(code => codeBusy(code, id))) throw new Error(tr('这些内容已在其他下载任务中，请等待当前任务结束'))
     submittingCodes.value = new Set([...submittingCodes.value, ...codes])
@@ -247,6 +268,6 @@ export function useVideoWorkflow(resourceId = '', discovery?: import('@/types/vi
     if (!(await window.baoyi.video.revealDownloadJob(id))) throw new Error(tr('保存位置暂不可用，请检查磁盘是否在线'))
   })
 
-  return { ...toRefs(current), jobs, currentJob, draftHidden, hideHentai, privacyReady, needsPrepare, episodes, jobsError, actionIds,
+  return { ...toRefs(current), showRecords, jobs, currentJob, draftHidden, hideHentai, privacyReady, needsPrepare, episodes, jobsError, actionIds,
     prepare, pickRoot, enqueue, reset, refresh, retry, cancel, dismiss, reveal, applyPreferences }
 }

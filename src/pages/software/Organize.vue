@@ -11,14 +11,14 @@ import { confirmDialog } from '@/composables/useDialog'
  */
 import { computed, onMounted, ref } from 'vue'
 import { onBeforeRouteLeave, useRouter } from 'vue-router'
-import { AlertTriangle, ArrowLeft, FolderTree, Leaf, Link2, Loader2 } from 'lucide-vue-next'
+import { AlertTriangle, ArrowLeft, ChevronDown, FolderTree, Leaf, Link2, Loader2, RotateCcw } from 'lucide-vue-next'
 import TagBadge from '@/components/ui/TagBadge.vue'
 import OrganizedSoftware from '@/components/software/OrganizedSoftware.vue'
 import { useOrganize } from '@/composables/useOrganize'
 import { useToast } from '@/composables/useToast'
 import { useCategoriesStore } from '@/stores/categories'
 import { useSoftwareStore } from '@/stores/software'
-import type { OrganizeAction, OrganizeEntry, OrganizeResult, OrganizedEntry, OrganizeSyncReport } from '@/types'
+import type { OrganizeAction, OrganizeEntry, OrganizePlan, OrganizeResult, OrganizedEntry, OrganizeSyncReport } from '@/types'
 import { errorMessage } from '@/utils'
 
 const router = useRouter()
@@ -31,14 +31,17 @@ const entries = ref<OrganizeEntry[]>([])
 const root = ref('')
 const loading = ref(true)
 const completed = ref<OrganizeResult | null>(null)
-const active = ref<'pending' | 'organized'>('pending')
+const active = ref<'pending' | 'organized' | 'history'>('pending')
 const organizedEntries = ref<OrganizedEntry[]>([])
+const plans = ref<OrganizePlan[]>([])
+const openPlan = ref('')
+const undoing = ref('')
 const syncReport = ref<OrganizeSyncReport | null>(null)
 const selectedLinks = ref<string[]>([])
 const actionBusy = ref(false)
 const refreshing = ref(false)
-const busy = computed(() => loading.value || actionBusy.value || refreshing.value || organize.running.value)
-onBeforeRouteLeave(() => { if (actionBusy.value || refreshing.value || organize.running.value) { toast(tr("目录操作尚未结束，请稍后再离开")); return false } return true })
+const busy = computed(() => loading.value || actionBusy.value || refreshing.value || organize.running.value || !!undoing.value)
+onBeforeRouteLeave(() => { if (actionBusy.value || refreshing.value || organize.running.value || !!undoing.value) { toast(tr("目录操作尚未结束，请稍后再离开")); return false } return true })
 
 const ACTIONS: Array<{ value: OrganizeAction; label: string }> = [
   { value: 'move', get label() { return tr("剪切移动") } },
@@ -50,10 +53,48 @@ const ACTIONS: Array<{ value: OrganizeAction; label: string }> = [
 const loadError = ref('')
 
 async function load(): Promise<void> {
-  const preview = await organize.preview()
+  const [preview, organized, history] = await Promise.all([
+    organize.preview(),
+    organize.organized(),
+    window.baoyi.organize.plans()
+  ])
   root.value = preview.root
   entries.value = preview.entries
-  organizedEntries.value = (await organize.organized()).entries
+  organizedEntries.value = organized.entries
+  plans.value = history
+}
+
+function planTally(p: OrganizePlan) {
+  return {
+    moved: p.steps.filter((s) => s.ok && s.type === 'move').length,
+    linked: p.steps.filter((s) => s.ok && s.type === 'junction').length,
+    failed: p.steps.filter((s) => !s.ok).length
+  }
+}
+
+async function undoPlan(p: OrganizePlan): Promise<void> {
+  const t = planTally(p)
+  const ok = await confirmDialog({
+    title: tr('撤销这次整理？'),
+    message: tr("移动过的 {p0} 个文件夹将搬回原位置，建立的 {p1} 个目录链接将被移除（真实文件不受影响）。", {p0: (t.moved), p1: (t.linked)}),
+    confirmText: tr('确认撤销')
+  })
+  if (!ok) return
+
+  undoing.value = p.id
+  try {
+    const r = await window.baoyi.organize.undo(p.id)
+    await Promise.all([load(), store.reload()])
+    if (r.failed > 0) {
+      error(tr("撤销完成 {p0} 条，{p1} 条失败：{p2}", {p0: (r.restored), p1: (r.failed), p2: (r.notes.slice(0, 2).join('；'))}))
+      return
+    }
+    success(tr("已还原 {p0} 条", {p0: (r.restored)}))
+  } catch (err) {
+    error(errorMessage(err))
+  } finally {
+    undoing.value = ''
+  }
 }
 
 async function initialLoad(): Promise<void> {
@@ -156,7 +197,7 @@ async function execute(): Promise<void> {
     tr("剪切会真的移动磁盘上的文件夹。链接不动任何文件。"),
     warned > 0 ? tr("其中 {p0} 条带有提示信息，建议先逐条看过。", {p0: (warned)}) : '',
     '',
-    tr("执行后可以在设置 → 目录整理里撤销。确认继续？")
+    tr("执行后可在本页「整理历史与撤销」标签或设置中随时撤销。确认继续？")
   ].filter(Boolean)
   if (!(await confirmDialog({ title: tr('确认执行目录整理？'), message: lines.join('\n'), confirmText: tr('开始整理') }))) return
 
@@ -201,6 +242,7 @@ async function execute(): Promise<void> {
     <nav class="organize-tabs" :aria-label="$t('整理视图')">
       <button :class="{ chosen: active === 'pending' }" :aria-pressed="active === 'pending'" :disabled="busy" @click="active = 'pending'">{{ $t("待整理") }}<span>{{ entries.length }}</span></button>
       <button :class="{ chosen: active === 'organized' }" :aria-pressed="active === 'organized'" :disabled="busy" @click="active = 'organized'">{{ $t("已整理") }}<span>{{ organizedEntries.length }}</span></button>
+      <button :class="{ chosen: active === 'history' }" :aria-pressed="active === 'history'" :disabled="busy" @click="active = 'history'">{{ $t("整理历史与撤销") }}<span>{{ plans.length }}</span></button>
     </nav>
 
     <div class="body">
@@ -237,6 +279,41 @@ async function execute(): Promise<void> {
         <p class="err">{{ loadError }}</p>
         <button class="btn btn--primary" @click="initialLoad">{{ $t("重试") }}</button>
       </div>
+
+      <section v-else-if="active === 'history'" class="panel organize-history">
+        <div class="organize-history__head">
+          <h2>{{ $t("整理历史与撤销") }}</h2>
+          <span class="hint">{{ $t("每次整理都完整记下动过哪些目录，随时可原路撤回。") }}</span>
+        </div>
+        <ul v-if="plans.length" class="plans">
+          <li v-for="p in plans" :key="p.id">
+            <div class="plans__line">
+              <button class="plans__toggle" @click="openPlan = openPlan === p.id ? '' : p.id">
+                <ChevronDown :size="13" :class="['chev', { 'chev--open': openPlan === p.id }]" />
+                <span>{{ new Date(p.created_at).toLocaleString('sv') }}</span>
+              </button>
+              <span class="plans__sum">
+                {{ $t("移动 {p0} 链接 {p1}", {p0: (planTally(p).moved), p1: (planTally(p).linked)}) }}
+                <span v-if="planTally(p).failed > 0" class="bad">{{ $t("失败 {p0}", {p0: (planTally(p).failed)}) }}</span>
+              </span>
+              <TagBadge v-if="p.undone_at > 0" :label="$t('已撤销')" tone="muted" />
+              <button v-else class="btn btn--subtle" :disabled="undoing === p.id || busy" @click="undoPlan(p)">
+                <Loader2 v-if="undoing === p.id" :size="13" class="spin" />
+                <RotateCcw v-else :size="13" />{{ $t("撤销") }}
+              </button>
+            </div>
+            <ul v-if="openPlan === p.id" class="steps">
+              <li v-for="(s, i) in p.steps" :key="i" :class="{ bad: !s.ok }">
+                <span class="steps__type">{{ s.type === 'move' ? $t('移动') : $t('链接') }}</span>
+                <span class="steps__name truncate" :title="s.name">{{ s.name }}</span>
+                <span class="steps__path mono truncate" :title="`${s.from} → ${s.to}`">{{ s.from }} → {{ s.to }}</span>
+                <span v-if="s.note" class="steps__note">{{ s.note }}</span>
+              </li>
+            </ul>
+          </li>
+        </ul>
+        <p v-else class="hint">{{ $t("还没有整理过。") }}</p>
+      </section>
 
       <div v-else-if="!root" class="state">
         <h2>{{ $t("还没有设置整理目标目录") }}</h2>
@@ -374,8 +451,26 @@ async function execute(): Promise<void> {
 </template>
 
 <style scoped>
-.head__sync{margin-left:auto}.organize-tabs{display:flex;gap:18px;flex:none;padding:0 24px;border-bottom:1px solid var(--divider);background:var(--bg-main)}.organize-tabs button{padding:12px 4px;border-bottom:2px solid transparent;color:var(--text-sub);font-size:13px}.organize-tabs .chosen{border-color:var(--accent);color:var(--text-main)}.organize-tabs span{font-size:11px;margin-left:5px;color:var(--text-faint)}.sync-report{padding:12px 16px;font-size:12px;line-height:1.8}.sync-report .hint{margin-top:4px}.sync-report details{margin-top:7px}.sync-report summary{cursor:pointer;color:var(--text-sub)}.sync-report ul{padding-left:20px;overflow-wrap:anywhere}.warning{color:var(--warning)}.orphan-links label{display:flex;align-items:flex-start;gap:8px;margin:10px 0}.orphan-links input{margin-top:5px;accent-color:var(--accent)}.orphan-links small{display:block;color:var(--text-faint);overflow-wrap:anywhere}.head{flex-wrap:wrap}
-.organize-result{padding:14px;line-height:1.7}.organize-result details{margin:8px 0;color:var(--warning)}.organize-result ul{padding-left:20px}
+.head__sync{margin-left:auto}.organize-tabs{display:flex;gap:18px;flex:none;padding:0 24px;border-bottom:1px solid var(--divider);background:color-mix(in srgb,var(--bg-main) 88%,transparent);backdrop-filter:blur(12px)}.organize-tabs button{padding:12px 4px;border-bottom:2px solid transparent;color:var(--text-sub);font-size:13px}.organize-tabs .chosen{border-color:var(--accent);color:var(--text-main)}.organize-tabs span{font-size:11px;margin-left:5px;color:var(--text-faint)}.sync-report{padding:12px 16px;font-size:12px;line-height:1.8}.sync-report .hint{margin-top:4px}.sync-report details{margin-top:7px}.sync-report summary{cursor:pointer;color:var(--text-sub)}.sync-report ul{padding-left:20px;overflow-wrap:anywhere}.warning{color:var(--warning-ink, var(--warning))}.orphan-links label{display:flex;align-items:flex-start;gap:8px;margin:10px 0}.orphan-links input{margin-top:5px;accent-color:var(--accent)}.orphan-links small{display:block;color:var(--text-faint);overflow-wrap:anywhere}.head{flex-wrap:wrap}
+.organize-result{padding:14px;line-height:1.7}.organize-result details{margin:8px 0;color:var(--warning-ink, var(--warning))}.organize-result ul{padding-left:20px}
+.organize-history{padding:16px 18px;display:flex;flex-direction:column;gap:12px}
+.organize-history__head{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap}
+.organize-history__head h2{font-size:15px;font-weight:500;margin:0}
+.plans{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:8px}
+.plans>li{padding:10px 12px;border-radius:var(--radius-input);background:var(--bg-main);border:1px solid var(--divider)}
+.plans__line{display:flex;align-items:center;gap:10px}
+.plans__toggle{display:flex;align-items:center;gap:6px;font-size:var(--fs-tag);color:var(--text-sub);font-variant-numeric:tabular-nums}
+.plans__toggle:hover{color:var(--text-main)}
+.plans__sum{margin-left:auto;font-size:var(--fs-tag);color:var(--text-faint);white-space:nowrap}
+.plans__sum .bad{color:var(--danger)}
+.chev{flex:none;color:var(--text-faint);transition:transform var(--t-fast) ease}
+.chev--open{transform:rotate(180deg)}
+.steps{list-style:none;margin:9px 0 0;padding:9px 0 0;border-top:1px solid var(--divider);display:flex;flex-direction:column;gap:5px}
+.steps li{display:grid;grid-template-columns:36px minmax(0,130px) minmax(0,1fr);gap:8px;align-items:center;font-size:11px}
+.steps__type,.steps__path{color:var(--text-faint)}
+.steps__name{color:var(--text-sub)}
+.steps li.bad .steps__name{color:var(--danger)}
+.steps__note{grid-column:2/-1;color:var(--warning-ink, var(--warning));line-height:1.6}
 .organize {
   display: flex;
   flex-direction: column;
@@ -510,7 +605,7 @@ async function execute(): Promise<void> {
 }
 
 .tally li.warn b {
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
 }
 
 .row {
@@ -611,7 +706,7 @@ async function execute(): Promise<void> {
 
 .warn-icon {
   flex: none;
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
   cursor: help;
 }
 
@@ -655,7 +750,7 @@ async function execute(): Promise<void> {
   padding: 7px 9px;
   border-radius: var(--radius-input);
   background: var(--warning-bg);
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
   font-size: 11px;
   line-height: 1.7;
 }

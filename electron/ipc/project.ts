@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { spawn,execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { getDb } from '../services/storage/database.ts'
+import { getDb, vaultDir } from '../services/storage/database.ts'
 import { getSettings } from '../services/storage/settings-store.ts'
 import { assertLibraryIdle } from './library-backup.ts'
 import { HENTAI_CATEGORY } from '../kinds/video/taxonomy.ts'
@@ -32,8 +32,8 @@ import type { ProjectCandidate,ProjectMovePlan,ProjectSource } from '../../src/t
 import { optBool, optId, optRecord, optString, optStringArray, reqId, reqNumber, reqRecord, reqString } from './validate.ts'
 
 export function registerProjectIpc(getWindow:()=>BrowserWindow|null,ipc:Pick<IpcMain,'handle'>) {
-  const library=()=>new ProjectLibrary(getDb()),journalDir=()=>path.join(app.getPath('userData'),'project-moves')
-  const protectedPaths=()=>[app.getAppPath(),app.getPath('userData'),path.dirname(process.execPath)]
+  const library=()=>new ProjectLibrary(getDb()),journalDir=()=>path.join(vaultDir(),'project-moves')
+  const protectedPaths=()=>[app.getAppPath(),app.getPath('userData'),vaultDir(),path.dirname(process.execPath)]
   let preview:{token:string;at:number;items:ProjectCandidate[]}|null=null, move:{token:string;plan:ProjectMovePlan}|null=null
   const changed=()=>{const win=getWindow();if(win&&!win.isDestroyed())win.webContents.send('project:changed')}
   projectAvailability.onChanged=changed
@@ -65,7 +65,16 @@ export function registerProjectIpc(getWindow:()=>BrowserWindow|null,ipc:Pick<Ipc
     return agent
   }
   let checking:Promise<void>|undefined
-  const monitor=setInterval(()=>{try{if(!checking){assistant();checking=automation?.tick().catch(cause=>console.error('[项目后台检查]',cause)).finally(()=>{checking=undefined})}}catch(cause){console.error('[项目后台检查]',cause)}},20000)
+  const monitor=setInterval(()=>{
+    try{
+      if(checking)return
+      const db=getDb()
+      if(!db.prepare("SELECT 1 FROM resource WHERE kind='project' LIMIT 1").get())return
+      if(!new ModulePreferences(db,() => getSettings(db)).config('project').enabled)return
+      assistant()
+      checking=automation?.tick().catch(cause=>console.error('[项目后台检查]',cause)).finally(()=>{checking=undefined})
+    }catch(cause){console.error('[项目后台检查]',cause)}
+  },20000)
   monitor.unref?.()
   const handle=(name:string,action:(...args:any[])=>unknown)=>ipc.handle('project:'+name,(event:IpcMainInvokeEvent,...args:any[])=>{
     const win=getWindow();if(!win||win.isDestroyed()||event.sender!==win.webContents||event.senderFrame!==win.webContents.mainFrame)throw new Error('只允许主窗口操作项目库')

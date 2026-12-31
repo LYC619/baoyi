@@ -103,7 +103,7 @@ function collectIpcHandlers(): IpcFileSummary[] {
     }
 
     if (prefix) {
-      const wrappedRe = /\b(?:handle|write)\(\s*['"]([^'"]+)['"]/g
+      const wrappedRe = /\b(?:handle|write|lightWrite)\(\s*['"]([^'"]+)['"]/g
       for (const m of txt.matchAll(wrappedRe)) {
         if (m[1].endsWith(':')) continue
         const channel = prefix + m[1]

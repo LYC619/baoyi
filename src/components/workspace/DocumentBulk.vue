@@ -304,7 +304,7 @@ async function remove() {
 }
 
 .count-badge strong {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .bulk-actions {

@@ -29,12 +29,45 @@ const bar = ref<HTMLElement>()
 const queuePanel = ref<HTMLElement>()
 const queueBtn = ref<HTMLButtonElement>()
 const queueOpen = ref(false)
+const PLAYBACK_RATES = [0.75, 1, 1.25, 1.5, 2] as const
+const playbackRate = ref<number>(1)
+
+function applyPlaybackRate(rate: number): void {
+  playbackRate.value = rate
+  if (player.value) player.value.playbackRate = rate
+}
+
+function cyclePlaybackRate(): void {
+  const idx = PLAYBACK_RATES.indexOf(playbackRate.value as typeof PLAYBACK_RATES[number])
+  applyPlaybackRate(PLAYBACK_RATES[(idx + 1) % PLAYBACK_RATES.length])
+}
 
 useDockBoundary(bar, 'footer', () => !!audio.current || !!audio.online)
-watch(player, value => audio.attach(value || null))
+watch(player, value => {
+  audio.attach(value || null)
+  if (value) value.playbackRate = playbackRate.value
+})
 watch(() => !audio.current && !audio.online, empty => {
   if (empty) queueOpen.value = false
 })
+
+function syncMediaSession(): void {
+  if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return
+  const title = audio.current?.title || audio.online?.title || ''
+  if (!title) {
+    navigator.mediaSession.metadata = null
+    navigator.mediaSession.playbackState = 'none'
+    return
+  }
+  const artist = audio.music?.artist || audio.current?.resource.name_zh || audio.current?.resource.file_name || ''
+  const album = audio.music?.album || ''
+  try {
+    navigator.mediaSession.metadata = new MediaMetadata({ title, artist, album })
+    navigator.mediaSession.playbackState = audio.playing ? 'playing' : 'paused'
+  } catch { /* best-effort */ }
+}
+
+watch(() => [audio.current?.id, audio.online?.title, audio.music?.artist, audio.music?.album, audio.playing], syncMediaSession, { immediate: true })
 
 function onDocPointerDown(e: MouseEvent) {
   if (!queueOpen.value) return
@@ -55,11 +88,24 @@ function onDocKeyDown(e: KeyboardEvent) {
 onMounted(() => {
   document.addEventListener('mousedown', onDocPointerDown)
   document.addEventListener('keydown', onDocKeyDown, true)
+  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+    try {
+      navigator.mediaSession.setActionHandler('play', () => { if (!audio.playing) audio.toggle() })
+      navigator.mediaSession.setActionHandler('pause', () => { if (audio.playing) audio.toggle() })
+      navigator.mediaSession.setActionHandler('previoustrack', () => { if (audio.hasPrevious) audio.next(-1) })
+      navigator.mediaSession.setActionHandler('nexttrack', () => { if (audio.hasNext) audio.next() })
+    } catch { /* best-effort */ }
+  }
 })
 
 onBeforeUnmount(() => {
   document.removeEventListener('mousedown', onDocPointerDown)
   document.removeEventListener('keydown', onDocKeyDown, true)
+  if (typeof navigator !== 'undefined' && 'mediaSession' in navigator) {
+    for (const act of ['play', 'pause', 'previoustrack', 'nexttrack'] as const) {
+      try { navigator.mediaSession.setActionHandler(act, null) } catch { /* best-effort */ }
+    }
+  }
   audio.close()
   audio.attach(null)
 })
@@ -113,6 +159,16 @@ onBeforeUnmount(() => {
     <span class="audio-mini-time">
       {{ formatPosition(audio.position) || '0:00' }} / {{ formatPosition(audio.duration) || '0:00' }}
     </span>
+
+    <button
+      type="button"
+      class="audio-mini-rate"
+      :title="$t('切换倍速（当前 {p0}x）', { p0: playbackRate })"
+      :aria-label="$t('播放倍速')"
+      @click="cyclePlaybackRate"
+    >
+      {{ playbackRate }}x
+    </button>
 
     <button
       v-if="!audio.online"
@@ -246,7 +302,7 @@ onBeforeUnmount(() => {
 }
 .audio-mini-icon {
   flex-shrink: 0;
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .audio-mini > button,
 .audio-mini-vol > button {
@@ -294,7 +350,7 @@ onBeforeUnmount(() => {
 .audio-mini-seek {
   min-width: 60px;
   flex: 1;
-  accent-color: var(--accent);
+  accent-color: var(--accent-ink);
   cursor: pointer;
 }
 .audio-mini-mode {
@@ -308,7 +364,7 @@ onBeforeUnmount(() => {
 }
 .audio-mini-vol-slider {
   width: 68px;
-  accent-color: var(--accent);
+  accent-color: var(--accent-ink);
   cursor: pointer;
 }
 .audio-mini-queue-btn {
@@ -320,7 +376,7 @@ onBeforeUnmount(() => {
 }
 .audio-mini-queue-btn.active {
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .audio-queue-panel {
   position: absolute;
@@ -383,7 +439,7 @@ onBeforeUnmount(() => {
 }
 .audio-queue-item.current {
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .audio-queue-play {
   flex: 1;
@@ -401,7 +457,7 @@ onBeforeUnmount(() => {
   font-variant-numeric: tabular-nums;
 }
 .audio-queue-item.current .audio-queue-idx {
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .audio-queue-meta {
   flex: 1;
@@ -453,6 +509,19 @@ onBeforeUnmount(() => {
 .audio-mini :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+.audio-mini-rate {
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  padding: 2px 6px;
+  border-radius: 5px;
+  border: 1px solid var(--divider-strong);
+  color: var(--text-sub);
+  min-width: 38px;
+}
+.audio-mini-rate:hover {
+  color: var(--text-main);
+  background: var(--hover-surface);
 }
 @media (max-width: 900px) {
   .audio-mini-vol-slider {

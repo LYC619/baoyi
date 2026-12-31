@@ -182,7 +182,7 @@ const troubles = computed(() =>
   color: var(--success);
 }
 .tally--warn b {
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
 }
 .tally--bad b {
   color: var(--danger);
@@ -237,7 +237,7 @@ const troubles = computed(() =>
 }
 
 .reasons--warn svg {
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
 }
 .reasons--bad svg {
   color: var(--danger);
@@ -271,7 +271,7 @@ const troubles = computed(() =>
   border-left-color: var(--success);
 }
 .rows--warn {
-  border-left-color: var(--warning);
+  border-left-color: var(--warning-ink, var(--warning));
 }
 .rows--bad {
   border-left-color: var(--danger);
@@ -285,7 +285,7 @@ const troubles = computed(() =>
   color: var(--success);
 }
 .rows--warn .rows__icon {
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
 }
 .rows--bad .rows__icon {
   color: var(--danger);
@@ -307,6 +307,6 @@ const troubles = computed(() =>
 }
 
 .rows__cost--on {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 </style>

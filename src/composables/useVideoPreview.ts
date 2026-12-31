@@ -16,7 +16,7 @@ async function release(){const current=session.value;session.value=null;if(curre
 async function choose(key:string){
   if(!selection.value)return
   const own=++generation,id=selection.value.resourceId;busy.value=true;error.value='';await release()
-  try{const next=await window.baoyi.video.preview.open(id,key);if(own!==generation){await window.baoyi.video.preview.release(next.token);return}session.value=next;recent.set(id+'|',key);recent.set(id+'|'+next.asset.episodeId,key)}
+  try{const next=await window.baoyi.video.preview.open(id,key,true);if(own!==generation){await window.baoyi.video.preview.release(next.token);return}session.value=next;recent.set(id+'|',key);recent.set(id+'|'+next.asset.episodeId,key)}
   catch(e){if(own===generation)error.value=errorMessage(e)}finally{if(own===generation)busy.value=false}
 }
 async function open(id:string,episodeId='',seconds=0,assetKey=''){

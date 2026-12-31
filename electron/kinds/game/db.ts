@@ -22,6 +22,7 @@ import type {
   SaveStatus
 } from '../../../src/types'
 import type { SqlDb } from '../../services/storage/schema.ts'
+import { getPrivacyPolicy, gamePrivacySql } from '../../services/privacy/policy.ts'
 
 export interface GamePayload {
   /** 主程序绝对路径，同时是 resource.path 这个全局唯一键 */
@@ -173,6 +174,9 @@ function rowToGame(row: Row): GameItem {
     play_status: PLAY_STATUSES.includes(row.play_status) ? row.play_status : 'unplayed',
     total_playtime_sec: Number(row.total_playtime_sec) || 0,
     last_played_at: Number(row.last_played_at) || 0,
+    favorite: Number(row.favorite) === 1,
+    rating: Number(row.rating) || 0,
+    review: String(row.review ?? ''),
     save_paths: parseJsonArray<SavePath>(row.save_paths),
     linked_files: parseJsonArray<LinkedFile>(row.linked_files)
   }
@@ -202,12 +206,18 @@ const GAME_ORDER: Record<NonNullable<GameQuery['sort']>, string> = {
   played: 'last_played_at DESC, created_at DESC',
   name: `COALESCE(NULLIF(name_zh, ''), NULLIF(name_en, ''), file_name) ASC`,
   playtime: 'total_playtime_sec DESC, last_played_at DESC',
-  added: 'created_at DESC'
+  added: 'created_at DESC',
+  rating: 'rating DESC, last_played_at DESC, created_at DESC'
 }
 
 export function listGames(d: SqlDb, query: GameQuery = {}): GameItem[] {
+  const vis = gamePrivacySql(getPrivacyPolicy(d), 'game')
   const where: string[] = [query.group === 'archived' ? 'is_archived = 1' : 'is_archived = 0']
   const params: unknown[] = []
+  if (vis.sql !== '1 = 1') {
+    where.push(`(${vis.sql})`)
+    params.push(...vis.params)
+  }
 
   if (query.uncategorized) where.push("TRIM(COALESCE(category, '')) IN ('', '其他', '未分类')")
   else if (query.category) {
@@ -218,8 +228,10 @@ export function listGames(d: SqlDb, query: GameQuery = {}): GameItem[] {
     where.push('play_status = ?')
     params.push(query.status)
   }
+  if (query.favorite) where.push('favorite = 1')
+  if (query.recent) where.push('last_played_at > 0')
   // 白名单取值，不是把 query.save 拼进 SQL
-  if (query.save && SAVE_WHERE[query.save]) where.push(`(${SAVE_WHERE[query.save]})`)
+  if (query.save && Object.hasOwn(SAVE_WHERE, query.save)) where.push(`(${SAVE_WHERE[query.save]})`)
   if (query.tag) {
     // tags 是 JSON 数组字符串，带引号匹配，免得「独立」命中「独立游戏」
     where.push('tags LIKE ?')
@@ -231,7 +243,8 @@ export function listGames(d: SqlDb, query: GameQuery = {}): GameItem[] {
     for (let i = 0; i < 5; i++) params.push(`%${keyword}%`)
   }
 
-  const order = GAME_ORDER[query.sort ?? 'played'] ?? GAME_ORDER.played
+  const sortKey = query.sort && Object.hasOwn(GAME_ORDER, query.sort) ? query.sort : 'played'
+  const order = GAME_ORDER[sortKey]
   const rows = d
     .prepare(`SELECT * FROM game WHERE ${where.join(' AND ')} ORDER BY ${order}`)
     .all(...params) as Row[]
@@ -244,15 +257,17 @@ export function getGame(d: SqlDb, id: string): GameItem | null {
 }
 
 export function gameCounts(d: SqlDb): GameCounts {
+  const vis = gamePrivacySql(getPrivacyPolicy(d), 'game')
+  const visClause = vis.sql === '1 = 1' ? '' : ` AND (${vis.sql})`
   const one = (sql: string, ...args: unknown[]) =>
     Number((d.prepare(sql).get(...args) as { n: number }).n) || 0
 
   const status = Object.fromEntries(PLAY_STATUSES.map((s) => [s, 0])) as Record<PlayStatus, number>
   const statusRows = d
     .prepare(
-      `SELECT play_status AS s, COUNT(*) AS n FROM game WHERE is_archived = 0 GROUP BY play_status`
+      `SELECT play_status AS s, COUNT(*) AS n FROM game WHERE is_archived = 0${visClause} GROUP BY play_status`
     )
-    .all() as Array<{ s: string; n: number }>
+    .all(...vis.params) as Array<{ s: string; n: number }>
   for (const r of statusRows) {
     if (PLAY_STATUSES.includes(r.s as PlayStatus)) status[r.s as PlayStatus] = Number(r.n) || 0
   }
@@ -260,7 +275,7 @@ export function gameCounts(d: SqlDb): GameCounts {
   const save = Object.fromEntries(
     SAVE_STATUSES.map((s) => [
       s,
-      one(`SELECT COUNT(*) AS n FROM game WHERE is_archived = 0 AND (${SAVE_WHERE[s]})`)
+      one(`SELECT COUNT(*) AS n FROM game WHERE is_archived = 0${visClause} AND (${SAVE_WHERE[s]})`, ...vis.params)
     ])
   ) as Record<SaveStatus, number>
 
@@ -268,22 +283,23 @@ export function gameCounts(d: SqlDb): GameCounts {
     d
       .prepare(
         `SELECT category AS name, COUNT(*) AS count FROM game
-         WHERE is_archived = 0 GROUP BY category
+         WHERE is_archived = 0${visClause} GROUP BY category
          ORDER BY COALESCE((SELECT c.sort_order FROM categories c WHERE c.kind = 'game' AND c.name = game.category), 2147483647), name`
       )
-      .all() as Array<{ name: string; count: number }>
+      .all(...vis.params) as Array<{ name: string; count: number }>
   ).map((r) => ({ name: String(r.name ?? ''), count: Number(r.count) || 0 }))
 
-  // 标签在 JSON 数组里，直接在 JS 里聚合。游戏数量比软件还少，够用
   const tagMap = new Map<string, number>()
-  for (const r of d.prepare('SELECT tags FROM game WHERE is_archived = 0').all() as Row[]) {
+  for (const r of d.prepare(`SELECT tags FROM game WHERE is_archived = 0${visClause}`).all(...vis.params) as Row[]) {
     for (const t of parseJsonArray<string>(r.tags)) tagMap.set(t, (tagMap.get(t) ?? 0) + 1)
   }
 
   return {
-    all: one('SELECT COUNT(*) AS n FROM game WHERE is_archived = 0'),
-    uncategorized: one("SELECT COUNT(*) AS n FROM game WHERE is_archived = 0 AND TRIM(COALESCE(category,'')) IN ('', '其他', '未分类')"),
-    archived: one('SELECT COUNT(*) AS n FROM game WHERE is_archived = 1'),
+    all: one(`SELECT COUNT(*) AS n FROM game WHERE is_archived = 0${visClause}`, ...vis.params),
+    uncategorized: one(`SELECT COUNT(*) AS n FROM game WHERE is_archived = 0${visClause} AND TRIM(COALESCE(category,'')) IN ('', '其他', '未分类')`, ...vis.params),
+    archived: one(`SELECT COUNT(*) AS n FROM game WHERE is_archived = 1${visClause}`, ...vis.params),
+    favorite: one(`SELECT COUNT(*) AS n FROM game WHERE is_archived = 0${visClause} AND favorite = 1`, ...vis.params),
+    recent: one(`SELECT COUNT(*) AS n FROM game WHERE is_archived = 0${visClause} AND last_played_at > 0`, ...vis.params),
     status,
     save,
     categories,
@@ -307,13 +323,18 @@ const GAME_RESOURCE_COLUMNS = new Set([
 ])
 const GAME_META_COLUMNS = new Set([
   'cover_focus', 'cover_path', 'background_path', 'play_status', 'total_playtime_sec',
-  'last_played_at', 'save_paths', 'linked_files', 'cover_source', 'cover_source_url',
+  'last_played_at', 'favorite', 'rating', 'review', 'save_paths', 'linked_files', 'cover_source', 'cover_source_url',
   'cover_status', 'cover_detail', 'identity_name', 'identity_query', 'identity_confirmed'
 ])
 
 function toColumn(key: string, value: unknown): string | number {
-  if (key === 'is_archived') return value ? 1 : 0
-  if (key === 'identity_confirmed') return value ? 1 : 0
+  if (key === 'is_archived' || key === 'identity_confirmed' || key === 'favorite') return value ? 1 : 0
+  if (key === 'rating') {
+    const n = Number(value)
+    if (!Number.isFinite(n) || n <= 0) return 0
+    return Math.min(5, Math.round(n * 2) / 2)
+  }
+  if (key === 'review') return String(value ?? '').slice(0, 2000)
   if (Array.isArray(value)) return JSON.stringify(value)
   if (typeof value === 'number') return value
   return String(value ?? '')
@@ -340,14 +361,15 @@ export function updateGame(d: SqlDb, id: string, patch: Partial<GameItem>): Game
       d.prepare('INSERT OR IGNORE INTO game_meta (resource_id) VALUES (?)').run(id)
     }
     const sets = mine.map(([k]) => `${k} = ?`).join(', ')
-    d.prepare(`UPDATE ${table} SET ${sets} WHERE ${key} = ?`).run(
+    const scope = table === 'resource' ? " AND kind = 'game'" : ''
+    d.prepare(`UPDATE ${table} SET ${sets} WHERE ${key} = ?${scope}`).run(
       ...mine.map(([k, v]) => toColumn(k, v)),
       id
     )
   }
 
   // updated_at 只在总表上，改哪张表都要动它
-  d.prepare('UPDATE resource SET updated_at = ? WHERE id = ?').run(Date.now(), id)
+  d.prepare("UPDATE resource SET updated_at = ? WHERE id = ? AND kind = 'game'").run(Date.now(), id)
   return getGame(d, id)
 }
 

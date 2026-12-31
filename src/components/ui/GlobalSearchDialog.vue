@@ -1,17 +1,21 @@
 <script setup lang="ts">
 import { tr } from "../../i18n/index.ts"
 
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowUpRight, CornerDownLeft, Search as SearchIcon, X } from 'lucide-vue-next'
 import { latestOnly, STALE } from '@/composables/latestOnly'
 import { useGlobalSearch } from '@/composables/useGlobalSearch'
+import { useToast } from '@/composables/useToast'
+import { useSettingsStore } from '@/stores/settings'
 import { errorMessage } from '@/utils'
 import type { ArchiveSource } from '@/types/archive'
 
 const { open, seed, closeGlobalSearch } = useGlobalSearch()
 const route = useRoute()
 const router = useRouter()
+const toast = useToast()
+const settingsStore = useSettingsStore()
 
 const dialogEl = ref<HTMLDialogElement | null>(null)
 const inputEl = ref<HTMLInputElement | null>(null)
@@ -53,11 +57,23 @@ const PERSONAL_SUBTYPE_LABELS: Record<string, string> = {
   get todo() { return tr('待办') }
 }
 
+const visibleKindOptions = computed(() => {
+  if (!settingsStore.settings.hide_hentai) return KIND_OPTIONS
+  const hidden = new Set<string>(settingsStore.settings.privacy_rules?.hidden_modules ?? [])
+  return KIND_OPTIONS.filter((opt) => !opt.key || !hidden.has(opt.key))
+})
+
 const runSearch = latestOnly((q: string, kind: string) =>
   window.baoyi.app.globalSearch(q, kind ? [kind] : undefined, 24)
 )
 
+let debounceTimer: ReturnType<typeof setTimeout> | null = null
+function clearDebounce(): void {
+  if (debounceTimer) { clearTimeout(debounceTimer); debounceTimer = null }
+}
+
 async function refreshResults(): Promise<void> {
+  clearDebounce()
   loading.value = true
   results.value = []
   activeIndex.value = 0
@@ -74,7 +90,16 @@ async function refreshResults(): Promise<void> {
   loading.value = false
 }
 
-watch([query, kindFilter], () => {
+watch(query, () => {
+  if (!open.value) return
+  clearDebounce()
+  loading.value = true
+  results.value = []
+  activeIndex.value = 0
+  debounceTimer = setTimeout(() => { debounceTimer = null; if (open.value) void refreshResults() }, 80)
+}, { flush: 'sync' })
+
+watch(kindFilter, () => {
   if (!open.value) return
   void refreshResults()
 }, { flush: 'sync' })
@@ -83,6 +108,7 @@ watch(open, async (isOpen) => {
   const el = dialogEl.value
   if (!el) return
   if (isOpen) {
+    if (kindFilter.value && !visibleKindOptions.value.some((o) => o.key === kindFilter.value)) kindFilter.value = ''
     query.value = seed.value
     seed.value = ''
     if (!el.open) el.showModal()
@@ -90,10 +116,13 @@ watch(open, async (isOpen) => {
     await nextTick()
     inputEl.value?.focus()
     inputEl.value?.select()
-  } else if (el.open) {
-    el.close()
+  } else {
+    clearDebounce()
+    if (el.open) el.close()
   }
 })
+
+onBeforeUnmount(() => clearDebounce())
 
 function onClose(): void {
   if (dialogEl.value) dialogEl.value.returnValue = ''
@@ -139,6 +168,21 @@ async function selectItem(item: ArchiveSource | undefined): Promise<void> {
   await router.push(targetRoute(item))
 }
 
+async function quickLaunchItem(item: ArchiveSource | undefined): Promise<void> {
+  if (!item || loading.value) return
+  if (item.kind === 'software') {
+    closeGlobalSearch()
+    try { await window.baoyi.software.launch(item.id); toast.success(tr('已启动：{p0}', { p0: item.name })) } catch (cause) { toast.error(errorMessage(cause)) }
+    return
+  }
+  if (item.kind === 'game') {
+    closeGlobalSearch()
+    try { await window.baoyi.game.launch(item.id); toast.success(tr('已启动：{p0}', { p0: item.name })) } catch (cause) { toast.error(errorMessage(cause)) }
+    return
+  }
+  await selectItem(item)
+}
+
 function onInputKeydown(e: KeyboardEvent): void {
   if (e.isComposing) return
   if (e.key === 'ArrowDown') {
@@ -155,7 +199,8 @@ function onInputKeydown(e: KeyboardEvent): void {
     }
   } else if (e.key === 'Enter') {
     e.preventDefault()
-    void selectItem(results.value[activeIndex.value])
+    if (e.ctrlKey || e.metaKey) void quickLaunchItem(results.value[activeIndex.value])
+    else void selectItem(results.value[activeIndex.value])
   }
 }
 
@@ -198,7 +243,7 @@ onMounted(() => {
   >
     <div class="gs-head">
       <h2 id="global-search-title">{{ $t("全局搜索跳转") }}</h2>
-      <span class="gs-hint">{{ $t("上下键切换 · 回车直达 · Esc 关闭") }}</span>
+      <span class="gs-hint">{{ $t("上下键切换 · 回车直达 · Ctrl+回车启动 · Esc 关闭") }}</span>
       <button type="button" class="gs-close" :aria-label="$t('关闭全局搜索')" @click="closeGlobalSearch">
         <X :size="16" />
       </button>
@@ -227,7 +272,7 @@ onMounted(() => {
         </div>
         <div class="gs-filters" role="group" :aria-label="$t('按模块筛选')">
           <button
-            v-for="opt in KIND_OPTIONS"
+            v-for="opt in visibleKindOptions"
             :key="opt.key"
             type="button"
             class="gs-pill"
@@ -410,7 +455,7 @@ onMounted(() => {
 
 .gs-pill.on {
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   font-weight: 500;
 }
 
@@ -465,7 +510,7 @@ onMounted(() => {
 }
 
 .gs-row.on .gs-badge {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .gs-main {
@@ -509,7 +554,7 @@ onMounted(() => {
 
 .gs-enter {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .gs-enter--dim {

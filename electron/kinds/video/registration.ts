@@ -7,6 +7,7 @@ import { insertVideo, getVideo, listEpisodes, videoOwnerForFiles, type VideoPayl
 import { ensureBundleId, resolveVideoOwnership } from './identity.ts'
 import { registerVideoAsset, upsertVideoDirectory } from './library.ts'
 import { resolveBundlePath } from './bundle.ts'
+import { readDirectoryNfo } from './nfo.ts'
 import type { VideoFacts } from './facts.ts'
 import { isVideoOrganizeSurvivor, resolveVideoOrganizeOwner, resolveVideoOrganizePathOwner, videoOrganizeAssetPath, videoOrganizeEpisodeForFile } from './organize-owner.ts'
 import { fillEpisodeDetails, reconcileEpisodeSlots, linkLegacyEpisode, sourceEpisodeFacts, type SourceEpisodeDetails } from './episode-details.ts'
@@ -17,6 +18,7 @@ import { absorbDuplicateVideoCards, localBundleItems, readLocalVideoBundle, reba
 import { ignoredVideoFile, clearVideoScanIgnores } from './scan-ignores.ts'
 import { isAudioFile } from '../../../src/utils/audio.ts'
 import { releasePlaceholderClaims } from './placeholders.ts'
+import { isRemoteVideoPath, syncVideoStorageState } from './remote-path.ts'
 
 export function managedVideoOwner(d: SqlDb, files: string[]): string {
   const detached = files.length ? d.prepare('SELECT a.resource_id FROM video_assets a JOIN video_detached_owners o ON o.resource_id=a.resource_id WHERE a.path=? COLLATE NOCASE').get(path.resolve(files[0])) as { resource_id: string } | undefined : undefined
@@ -145,7 +147,7 @@ export function registerLocalVideoFacts(d: SqlDb, facts: VideoFacts, splitFromId
 
 function validateSource(source: VideoSourceRef): void {
   if (!source || !['work', 'episode'].includes(source.scope) || !String(source.provider || '').trim() || !String(source.externalId || '').trim()) throw new Error('作品来源信息无效')
-  if (String(source.externalId).length > 300 || String(source.provider).length > 60) throw new Error('作品来源编号过长')
+  if (String(source.externalId).length > 300 || String(source.provider).length > 120) throw new Error('作品来源编号过长')
 }
 
 /** NULL membership rows need an explicit lookup: SQLite UNIQUE does not deduplicate them. */
@@ -165,9 +167,14 @@ export function bindVideoSource(d: SqlDb, resourceId: string, source: VideoSourc
   const row = d.prepare(`SELECT id FROM video_sources WHERE resource_id = ? AND provider = ? COLLATE NOCASE
     AND external_id = ? COLLATE NOCASE AND scope = ? AND episode_id IS ?`).get(resourceId, provider, externalId, source.scope, episodeId || null) as { id: string } | undefined
   const now = Date.now()
-  if (row) d.prepare('UPDATE video_sources SET page_url = ?, evidence = CASE WHEN confirmed = 1 THEN evidence ELSE ? END, confirmed = MAX(confirmed, ?), updated_at = ? WHERE id = ?').run(source.pageUrl || '', source.evidence || 'legacy', source.evidence === 'confirmed' ? 1 : 0, now, row.id)
+  if (row) d.prepare(`UPDATE video_sources SET page_url = COALESCE(NULLIF(page_url,''), ?), evidence = CASE WHEN confirmed = 1 THEN evidence ELSE ? END, confirmed = MAX(confirmed, ?), updated_at = ? WHERE id = ?`).run(source.pageUrl || '', source.evidence || 'legacy', source.evidence === 'confirmed' ? 1 : 0, now, row.id)
   else d.prepare(`INSERT INTO video_sources (id, resource_id, episode_id, provider, external_id, scope, page_url, evidence, confirmed, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(randomUUID(), resourceId, episodeId || null, provider, externalId, source.scope, source.pageUrl || '', source.evidence || 'legacy', source.evidence === 'confirmed' ? 1 : 0, now, now)
+  if (source.scope === 'work' && source.evidence === 'confirmed') {
+    d.prepare(`UPDATE video_meta SET remote_source_id=?, remote_id=? WHERE resource_id=? AND (remote_source_id='' OR remote_id='')`).run(provider, externalId, resourceId)
+    if (source.pageUrl) d.prepare("UPDATE resource SET official_url=? WHERE id=? AND official_url=''").run(source.pageUrl, resourceId)
+  }
+  if (episodeId && source.pageUrl) fillEpisodeDetails(d, episodeId, { sourceUrl: source.pageUrl })
   if (episodeId && source.scope === 'episode') d.prepare(`DELETE FROM video_sources WHERE resource_id = ? AND provider = ? COLLATE NOCASE
     AND external_id = ? COLLATE NOCASE AND scope = 'episode' AND episode_id IS NULL`).run(resourceId, provider, externalId)
 }
@@ -196,7 +203,8 @@ export function registerVideoContent(d: SqlDb, input: VideoRegistration): VideoR
   if (input.videoType && !['movie', 'series'].includes(input.videoType)) throw new Error('视频类型无效')
   if (input.mediaKind && !['video','audio','other'].includes(input.mediaKind)) throw new Error('媒体类型无效')
   const mediaKind=input.mediaKind || (files.length && files.every(isAudioFile) ? 'audio' : undefined)
-  const resourcePath = (input.videoType === 'movie' ? files[0] : '') || existing?.path || directory || files[0]
+  const existingLocalPath = existing?.path && !isRemoteVideoPath(existing.path) ? existing.path : ''
+  const resourcePath = (input.videoType === 'movie' ? files[0] : '') || existingLocalPath || directory || files[0] || existing?.path || ''
   if (!resourcePath) throw new Error('缺少作品目录或视频文件')
   if (directory) {
     const occupied = d.prepare('SELECT id FROM resource WHERE path = ? COLLATE NOCASE').get(directory) as { id: string } | undefined
@@ -210,7 +218,7 @@ export function registerVideoContent(d: SqlDb, input: VideoRegistration): VideoR
       const payload: VideoPayload = {
         path: resourcePath, video_type: input.videoType || (directory || input.items.length > 1 ? 'series' : 'movie'), media_kind:mediaKind, collection_name: '',
         name_zh: input.title.trim(), name_en: input.nameEn || '', summary: input.description || '', description: input.originalDescription || input.description || '',
-        category: input.category || '其他', tags: input.tags || [], official_url: sources[0]?.pageUrl || '', source_dir: directory || path.dirname(resourcePath), file_size: 0,
+        category: input.category || (mediaKind === 'audio' ? '音频' : '其他'), tags: input.tags || [], official_url: sources[0]?.pageUrl || '', source_dir: directory || path.dirname(resourcePath), file_size: 0,
         year: 0, end_year: 0, rating: 0, duration_sec: 0, resolution: '', video_codec: '', source: '', release_group: '', audio_tracks: [], subtitle_tracks: [], parts: [], linked_files: [],
         tmdb_id: '', imdb_id: '', douban_id: '', douban_rating: 0, hanime_id: sources.find(source => source.provider === 'hanime' && source.scope === 'episode')?.externalId || '',
         original_description: input.originalDescription || '', hanime_tags: [], poster_path: input.posterPath || '', fanart_path: '', episodes: []
@@ -235,6 +243,17 @@ export function registerVideoContent(d: SqlDb, input: VideoRegistration): VideoR
       const storedPath = input.videoType === 'movie' ? resourcePath : directory
       d.prepare('UPDATE resource SET path = ?, source_dir = ?, file_name = ?, updated_at = ? WHERE id = ?').run(storedPath, directory, path.basename(storedPath), Date.now(), resourceId)
       d.prepare('UPDATE video_meta SET video_type = ? WHERE resource_id = ?').run(input.videoType || 'series', resourceId)
+    } else if (existing && isRemoteVideoPath(existing.path) && resourcePath && !isRemoteVideoPath(resourcePath)) {
+      // 纯在线记录首次保存到本地（未绑定目录但有真实文件）原地回填真实本地路径，保持 resource.id 不变
+      const fileSize = input.items.flatMap((it) => it.files).reduce((sum, f) => sum + (Number(f.size) || 0), 0)
+      d.prepare('UPDATE resource SET path = ?, source_dir = ?, file_name = ?, file_size = ?, updated_at = ? WHERE id = ?').run(
+        resourcePath,
+        path.dirname(resourcePath),
+        path.basename(resourcePath),
+        fileSize,
+        Date.now(),
+        resourceId
+      )
     }
     let itemsAdded = 0; let filesAdded = 0
     const numbering = new Map<string, { number: number; season: number }>()
@@ -315,6 +334,7 @@ export function registerVideoContent(d: SqlDb, input: VideoRegistration): VideoR
     }
     const warnings = reconcileEpisodeSlots(d, resourceId, numbering)
     if(mediaKind)d.prepare("UPDATE video_meta SET media_kind=? WHERE resource_id=? AND NOT EXISTS(SELECT 1 FROM json_each(video_meta.user_edited) WHERE value='media_kind')").run(mediaKind,resourceId)
+    syncVideoStorageState(d, resourceId)
     d.prepare('UPDATE resource SET updated_at = ? WHERE id = ?').run(Date.now(), resourceId)
     d.exec('RELEASE SAVEPOINT video_registration')
     return { resourceId, bundleId, created, itemsAdded, filesAdded, warnings }
@@ -329,6 +349,13 @@ export function registerVideoBundle(d: SqlDb, directory: string, restoreRemoved 
   const root = path.resolve(directory)
   const bundle = readLocalVideoBundle(root)
   if (!bundle) throw new Error('目录中没有 baoyi.json 资源清单')
+  const nfo = readDirectoryNfo(root)
+  if (nfo) {
+    if (!bundle.work.description && nfo.plot) bundle.work.description = nfo.plot
+    if (!bundle.work.name_en && nfo.original_title) bundle.work.name_en = nfo.original_title
+    const nfoTags = [...new Set([...nfo.genres, ...nfo.tags])]
+    if (!bundle.work.tags?.length && nfoTags.length) bundle.work.tags = nfoTags
+  }
   return registerVideoBundleData(d, root, bundle, undefined, restoreRemoved)
 }
 

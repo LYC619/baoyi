@@ -34,8 +34,30 @@ export function protectSetting(db: SqlDb, key: string, value: unknown) {
     return encrypt(db, plain)
   })
 }
+let undecryptableSecretCount = 0
+
+export function consumeUndecryptableSecretWarning(): number {
+  const n = undecryptableSecretCount
+  undecryptableSecretCount = 0
+  return n
+}
+
 export function revealSetting(db: SqlDb, key: string, value: unknown) {
-  return mapKeys(key, value, secret => typeof secret === 'string' ? secret : vault(db).decryptString(Buffer.from(secret.safeStorageV1, 'base64')))
+  return mapKeys(key, value, secret => {
+    if (typeof secret === 'string') return secret
+    const keyVault = vaults.get(db)
+    if (!keyVault?.isEncryptionAvailable() || (process.platform === 'linux' && keyVault.getSelectedStorageBackend?.() === 'basic_text')) {
+      throw new Error('系统加密服务不可用，请解锁系统密钥库后重试')
+    }
+    try {
+      return keyVault.decryptString(Buffer.from(secret.safeStorageV1, 'base64'))
+    } catch {
+      // 跨设备迁移/绑定资料库时，旧设备 DPAPI 加密的 API Key 在本机无法解密；降级为空串，避免阻断启动。
+      undecryptableSecretCount++
+      console.warn(`[抱一] 设置项 ${key} 中的加密凭据无法在本机解密（可能来自其他设备），已临时置空，请在设置中重新填写`)
+      return ''
+    }
+  })
 }
 /** Schema 32: all existing keys move together or the old settings stay intact. */
 export function migrateSettingKeys(db: SqlDb) {

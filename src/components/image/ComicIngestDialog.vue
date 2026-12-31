@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { tr } from "../../i18n/index.ts"
 
+import { latestOnly, STALE } from '@/composables/latestOnly'
 import { useToast } from '@/composables/useToast'
 import { errorMessage } from '@/utils'
 import {computed,nextTick,onMounted,onUnmounted,ref,watch} from 'vue'
@@ -11,16 +12,17 @@ import {useImageStore} from '@/stores/image'
 import type {ComicIngestPreview,ComicProxy} from '@/types/comic-ingest'
 const props=withDefaults(defineProps<{embedded?:boolean;active?:boolean;request?:string;initialProxy?:ComicProxy}>(),{embedded:false,active:true,request:''}),emit=defineEmits<{close:[];tasks:[]}>()
 const ingest=useComicIngest(),store=useImageStore(),router=useRouter()
-const input=ref(props.request||ingest.request.value),mode=ref<ComicProxy['mode']>('system'),custom=ref('127.0.0.1:7890'),busy=ref(false),saving=ref(false),error=ref(''),preview=ref<ComicIngestPreview|null>(null),selected=ref<string[]>([]),directory=ref(''),group=ref(''),root=ref(''),targetLocked=ref(false),message=ref(''),dialog=ref<HTMLElement>(),field=ref<HTMLInputElement>()
+const input=ref(props.request||ingest.request.value),mode=ref<ComicProxy['mode']>('system'),custom=ref('127.0.0.1:7890'),busy=ref(false),saving=ref(false),error=ref(''),preview=ref<ComicIngestPreview|null>(null),selected=ref<string[]>([]),directory=ref(''),group=ref(''),root=ref(''),targetLocked=ref(false),rootManuallyChosen=ref(false),message=ref(''),dialog=ref<HTMLElement>(),field=ref<HTMLInputElement>()
 const recovery=ingest.recovery.value
 const available=computed(()=>preview.value?.catalog.chapters.filter(c=>recovery?recovery.selectedChapters.includes(c.id):!preview.value!.existingChapters.includes(c.id))||[])
 const pages=computed(()=>available.value.filter(c=>selected.value.includes(c.id)).reduce((n,c)=>n+c.pageIds.length,0))
 let generation=0,resolvedProxy='';const previous=document.activeElement as HTMLElement|null
-async function chooseRoot(){try{const value=await window.baoyi.image.chooseDownloadRoot('jm',root.value);if(value)root.value=value}catch(cause){error.value=errorMessage(cause)}}
+const readDownloadTarget=latestOnly((workId:string|null,groupId:string|null)=>workId===null?Promise.resolve(null):window.baoyi.image.downloadTarget('jm',workId,groupId))
+async function chooseRoot(){try{const value=await window.baoyi.image.chooseDownloadRoot('jm',root.value);if(value){void readDownloadTarget(null,null);root.value=value;rootManuallyChosen.value=true}}catch(cause){error.value=errorMessage(cause)}}
 const proxy=():ComicProxy=>mode.value==='custom'?{mode:'custom',url:custom.value}:{mode:mode.value}
 async function resolve(){
-  if(busy.value||saving.value)return;const stamp=++generation,connection=proxy();busy.value=true;error.value='';preview.value=null
-  try{const value=await window.baoyi.comic.preview(input.value,connection);if(stamp!==generation)return;preview.value=value;resolvedProxy=JSON.stringify(connection);directory.value=recovery?.directory||value.directory;selected.value=available.value.map(c=>c.id);const target=await window.baoyi.image.downloadTarget('jm',value.catalog.workId,group.value||null);if(stamp!==generation)return;root.value=recovery?.root||target.root;targetLocked.value=target.locked&&!recovery;if(target.locked)group.value=target.groupId||''}catch(e){if(stamp===generation)error.value=errorMessage(e)}finally{if(stamp===generation)busy.value=false}
+  if(busy.value||saving.value)return;const stamp=++generation,connection=proxy();busy.value=true;error.value='';preview.value=null;rootManuallyChosen.value=false
+  try{const value=await window.baoyi.comic.preview(input.value,connection);if(stamp!==generation)return;preview.value=value;resolvedProxy=JSON.stringify(connection);directory.value=recovery?.directory||value.directory;selected.value=available.value.map(c=>c.id);const target=await readDownloadTarget(value.catalog.workId,group.value||null);if(stamp!==generation||target===STALE||!target)return;root.value=recovery?.root||target.root;targetLocked.value=target.locked&&!recovery;if(target.locked)group.value=target.groupId||''}catch(e){if(stamp===generation)error.value=errorMessage(e)}finally{if(stamp===generation)busy.value=false}
 }
 async function close(){if(saving.value)return;generation++;if(props.embedded)emit('close');else ingest.open.value=false;await window.baoyi.comic.cancelPreview().catch(() => { /* best-effort */ })}
 async function start(){
@@ -44,12 +46,20 @@ async function start(){
 }
 function keys(event:KeyboardEvent){
   if(event.key==='Escape'){event.stopPropagation();void close()}
-  if(event.key==='Tab'){
+  if(!props.embedded&&event.key==='Tab'){
     const nodes=[...dialog.value!.querySelectorAll<HTMLElement>('button:not(:disabled),input:not(:disabled),select:not(:disabled),[tabindex="0"]')].filter(el=>el.getClientRects().length)
     const first=nodes[0],last=nodes.at(-1);if(event.shiftKey&&document.activeElement===first){event.preventDefault();last?.focus()}else if(!event.shiftKey&&document.activeElement===last){event.preventDefault();first?.focus()}
   }
 }
-watch(input,()=>{generation++;preview.value=null;selected.value=[];error.value='';busy.value=false})
+watch(input,()=>{generation++;preview.value=null;selected.value=[];error.value='';busy.value=false;rootManuallyChosen.value=false})
+watch(group,async ()=>{
+  if(!preview.value||targetLocked.value||recovery||rootManuallyChosen.value)return
+  const stamp=generation
+  try{
+    const target=await readDownloadTarget(preview.value.catalog.workId,group.value||null)
+    if(stamp===generation&&target!==STALE&&target&&target.root&&!rootManuallyChosen.value)root.value=target.root
+  }catch{/* best-effort */}
+})
 watch(()=>props.active,active=>{if(!active&&busy.value){generation++;busy.value=false;preview.value=null;void window.baoyi.comic.cancelPreview().catch(() => { /* best-effort */ })}})
 onMounted(async()=>{field.value?.focus();const stamp=generation;try{const defaults=props.initialProxy?{proxy:props.initialProxy}:await window.baoyi.comic.defaults();if(stamp===generation&&!busy.value&&!preview.value){mode.value=defaults.proxy.mode;if(defaults.proxy.mode==='custom')custom.value=defaults.proxy.url}}catch (cause) { useToast().error(errorMessage(cause)) }if(props.embedded&&input.value&&stamp===generation)await resolve()})
 onUnmounted(()=>{generation++;void window.baoyi.comic.cancelPreview().catch(() => { /* best-effort */ });previous?.focus()})
@@ -75,5 +85,5 @@ onUnmounted(()=>{generation++;void window.baoyi.comic.cancelPreview().catch(() =
 
 .comic-dialog .im-field input,.comic-dialog .im-field select{display:block;width:100%;box-sizing:border-box;min-height:38px;padding:8px 10px;border:1px solid var(--divider);border-radius:6px;background:var(--bg-card);color:var(--text-main);font:inherit}.comic-dialog input:focus,.comic-dialog select:focus{outline:2px solid var(--accent);outline-offset:2px}.comic-dialog .im-field{margin:0 0 16px}.comic-dialog input:disabled,.comic-dialog select:disabled{opacity:.65}
 .comic-cover{float:left;width:90px;max-height:120px;object-fit:contain;margin:0 16px 16px 0;border-radius:5px}.comic-selection{clear:both}
-.comic-shade{position:fixed;inset:0;background:#0008;z-index:1100;display:flex;justify-content:flex-end}.comic-dialog{width:min(620px,100vw);height:100%;background:var(--bg-main);color:var(--text-main);display:flex;flex-direction:column;box-shadow:-12px 0 48px #0003}.comic-dialog header,.comic-dialog footer{padding:22px 26px;display:flex;justify-content:space-between;align-items:center;gap:18px;border-bottom:1px solid var(--divider)}.comic-dialog header p{color:var(--text-sub);font-size:12px;margin:0 0 6px}.comic-dialog h2{margin:0;font-size:21px}.comic-body{padding:24px 26px;overflow:auto;flex:1}.comic-proxy{display:flex;gap:14px}.comic-proxy>label{flex:1;min-width:0}.comic-hint{font-size:12px;color:var(--text-sub);line-height:1.7}.comic-preview{border-top:1px solid var(--divider);margin-top:24px;padding-top:18px}.comic-preview h3{font-size:18px;line-height:1.6;margin:0;overflow-wrap:anywhere}.comic-description{font-size:13px;line-height:1.8;white-space:pre-wrap;max-height:130px;overflow:auto}.comic-selection{display:flex;justify-content:space-between;align-items:center;margin-top:18px;font-size:13px}.comic-chapters{max-height:260px;overflow:auto;margin:12px 0 20px;border:1px solid var(--divider);border-radius:8px}.comic-chapters label{padding:12px;display:flex;align-items:center;gap:10px;font-size:13px}.comic-chapters label+label{border-top:1px solid var(--divider)}.comic-chapters span{flex:1}.comic-chapters small{color:var(--text-sub)}.comic-dialog footer{border-top:1px solid var(--divider);border-bottom:0}.comic-dialog footer p{margin:0;font-size:13px}.comic-dialog footer span{display:block;margin-top:5px;color:var(--text-sub);font-size:11px}.spin{animation:comic-spin 1s linear infinite}@keyframes comic-spin{to{transform:rotate(360deg)}}
+.comic-shade{position:fixed;inset:0;background:var(--overlay);z-index:1100;display:flex;justify-content:flex-end}.comic-dialog{width:min(620px,100vw);height:100%;background:var(--bg-main);color:var(--text-main);display:flex;flex-direction:column;box-shadow:-12px 0 48px #0003}.comic-dialog header,.comic-dialog footer{padding:22px 26px;display:flex;justify-content:space-between;align-items:center;gap:18px;border-bottom:1px solid var(--divider)}.comic-dialog header p{color:var(--text-sub);font-size:12px;margin:0 0 6px}.comic-dialog h2{margin:0;font-size:21px}.comic-body{padding:24px 26px;overflow:auto;flex:1}.comic-proxy{display:flex;gap:14px}.comic-proxy>label{flex:1;min-width:0}.comic-hint{font-size:12px;color:var(--text-sub);line-height:1.7}.comic-preview{border-top:1px solid var(--divider);margin-top:24px;padding-top:18px}.comic-preview h3{font-size:18px;line-height:1.6;margin:0;overflow-wrap:anywhere}.comic-description{font-size:13px;line-height:1.8;white-space:pre-wrap;max-height:130px;overflow:auto}.comic-selection{display:flex;justify-content:space-between;align-items:center;margin-top:18px;font-size:13px}.comic-chapters{max-height:260px;overflow:auto;margin:12px 0 20px;border:1px solid var(--divider);border-radius:8px}.comic-chapters label{padding:12px;display:flex;align-items:center;gap:10px;font-size:13px}.comic-chapters label+label{border-top:1px solid var(--divider)}.comic-chapters span{flex:1}.comic-chapters small{color:var(--text-sub)}.comic-dialog footer{border-top:1px solid var(--divider);border-bottom:0}.comic-dialog footer p{margin:0;font-size:13px}.comic-dialog footer span{display:block;margin-top:5px;color:var(--text-sub);font-size:11px}.spin{animation:comic-spin 1s linear infinite}@keyframes comic-spin{to{transform:rotate(360deg)}}
 </style>

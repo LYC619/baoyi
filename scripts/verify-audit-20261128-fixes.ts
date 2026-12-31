@@ -19,6 +19,22 @@ import { clearSearchCache, search, searchCached, testSearch } from '../electron/
 import { clearTmdbCache, testTmdb, tmdbDetail } from '../electron/kinds/video/tmdb.ts'
 import { readContainerInfo } from '../electron/kinds/video/mediainfo.ts'
 import { createRendererLoader } from './helpers/renderer-harness.ts'
+import {
+  DEFAULT_PRIVACY_RULES,
+  getPrivacyPolicy,
+  isAdultVideoSourcesHidden,
+  isOnlineComicsHidden,
+  isResourceVisible,
+  policyFingerprint,
+  sanitizePrivacyRules
+} from '../electron/services/privacy/policy.ts'
+import { isPrivateOrLoopbackHost } from '../electron/services/network/url-policy.ts'
+import { assertSafeUserDirectory, isSafeLocalExecutablePath } from '../electron/services/system/safe-dir.ts'
+import { videoPatch } from '../electron/ipc/validate.ts'
+import { initSchema } from '../electron/services/storage/schema.ts'
+import { KINDS } from '../electron/kinds/index.ts'
+import { patchSettings } from '../electron/services/storage/settings-store.ts'
+import { ModulePreferences } from '../electron/workspace/preferences.ts'
 
 async function verifyGameNotesFixes(): Promise<void> {
   const source = fs.readFileSync(new URL('../src/components/game/GameNotes.vue', import.meta.url), 'utf8')
@@ -236,6 +252,16 @@ async function verifySearchAndTmdbCacheFixes(): Promise<void> {
         getSettings: () => settings,
         patchSettings: (_db: unknown, patch: Record<string, unknown>) => { settings = { ...settings, ...patch }; return settings }
       },
+      '../services/privacy/policy.ts': {
+        buildPrivacyPolicy: (enabled: boolean) => ({ enabled, rules: DEFAULT_PRIVACY_RULES, fingerprint: enabled ? 'p_mock' : 'all', hasPluginTable: false }),
+        getPrivacyPolicy: () => ({ enabled: Boolean(settings.hide_hentai), rules: DEFAULT_PRIVACY_RULES, fingerprint: settings.hide_hentai ? 'p_mock' : 'all', hasPluginTable: false }),
+        isAdultVideoSourcesHidden: (p: { enabled: boolean }) => p.enabled,
+        isOnlineComicsHidden: (p: { enabled: boolean }) => p.enabled
+      },
+      '../kinds/image/protocol.ts': { clearImageThumbnailCache() {} },
+      '../kinds/image/download-target.ts': { validateDownloadRoot: async () => '' },
+      '../kinds/game/organize.ts': { validateGameOrganizeRoot: async () => '' },
+      '../services/network/builtin-pool-updater.ts': { mergeCloudflarePool: (a: any) => a, mergeJmApiHosts: (a: any) => a, parseCustomIps: () => [], refreshBuiltinNetworkPool: async () => ({}) },
       '../services/hanime/hanime-browser.ts': { createHanimeBrowser: () => ({ close() {} }) },
       './archive.ts': { closeArchiveAssistant: async () => {} },
       './video-preview.ts': { closeVideoPreview() {} },
@@ -310,6 +336,117 @@ async function verifyMediaInfoConcurrencyFix(): Promise<void> {
   }
 }
 
+async function verify02035AuditFixes(): Promise<void> {
+  // 1. Custom privacy policy rules, capping hidden_modules <= 4, SQL filtering & visibility
+  const capped = sanitizePrivacyRules({
+    hidden_modules: ['software', 'game', 'video', 'image', 'document'],
+    video_categories: ['里番', '电影'],
+    video_collections: ['私人分组'],
+    show_titlebar_toggle: true
+  })
+  assert.equal(capped.hidden_modules.length, 4, 'at least one resource module must stay visible')
+  assert.equal(capped.show_titlebar_toggle, true)
+  assert.notEqual(policyFingerprint(true, capped), policyFingerprint(true, DEFAULT_PRIVACY_RULES))
+
+  const db = new DatabaseSync(':memory:')
+  try {
+    initSchema(db as any, KINDS)
+    const now = Date.now()
+    db.prepare(`INSERT INTO resource(id,kind,path,created_at,updated_at,file_name,name_zh,category,tags) VALUES('v1','video','E:\\v1.mp4',?,?,'v1.mp4','片1','电影','[]')`).run(now, now)
+    db.prepare(`INSERT INTO video_meta(resource_id,collection_name) VALUES('v1','常规')`).run()
+    db.prepare(`INSERT INTO resource(id,kind,path,created_at,updated_at,file_name,name_zh,category,tags) VALUES('v2','video','E:\\v2.mp4',?,?,'v2.mp4','片2','电影','[]')`).run(now, now)
+    db.prepare(`INSERT INTO video_meta(resource_id,collection_name) VALUES('v2','私人分组')`).run()
+    db.prepare(`INSERT INTO resource(id,kind,path,created_at,updated_at,file_name,name_zh,category,tags) VALUES('g1','game','E:\\g1.exe',?,?,'g1.exe','游戏1','视觉小说','[]')`).run(now, now)
+    db.prepare(`INSERT INTO game_meta(resource_id) VALUES('g1')`).run()
+
+    patchSettings(db as any, {
+      hide_hentai: true,
+      privacy_rules: {
+        ...DEFAULT_PRIVACY_RULES,
+        video_categories: ['里番'],
+        video_collections: ['私人分组'],
+        game_categories: ['视觉小说'],
+        hide_online_comics: false
+      }
+    })
+    const policy = getPrivacyPolicy(db as any)
+    assert.equal(policy.enabled, true)
+    assert.equal(isResourceVisible(db as any, policy, 'v1'), true)
+    assert.equal(isResourceVisible(db as any, policy, 'v2'), false, 'hidden video collection must be invisible')
+    assert.equal(isResourceVisible(db as any, policy, 'g1'), false, 'hidden game category must be invisible')
+    assert.equal(isAdultVideoSourcesHidden(policy), true)
+    assert.equal(isOnlineComicsHidden(policy), false)
+
+    // 2. Vault-persisted Document reader prefs (lineHeight, readerTheme: 'auto', pdfFit)
+    const prefs = new ModulePreferences(db as any, () => ({ ai: { enabled: false, api_url: '', api_key: '', model: '' }, ai_profiles: [] }) as any)
+    const saved = prefs.save('document', { fontSize: 19, lineHeight: 2.1, readerTheme: 'auto', pdfFit: 'page' })
+    assert.equal(saved.fontSize, 19)
+    assert.equal(saved.lineHeight, 2.1)
+    assert.equal(saved.readerTheme, 'auto')
+    assert.equal(saved.pdfFit, 'page')
+    const reloaded = prefs.get('document')
+    assert.equal(reloaded.readerTheme, 'auto')
+    assert.equal(reloaded.pdfFit, 'page')
+  } finally {
+    db.close()
+  }
+
+  // 3. URL SSRF IPv4/IPv6/mapped/ULA/link-local/decimal blocking
+  for (const blocked of [
+    'localhost',
+    'api.localhost',
+    '127.0.0.1',
+    '169.254.169.254',
+    '10.0.0.1',
+    '172.16.0.1',
+    '192.168.1.1',
+    '::',
+    '::1',
+    '::ffff:127.0.0.1',
+    '::ffff:169.254.169.254',
+    '::ffff:7f00:1',
+    'fd12:3456:789a::1',
+    'fc00::1',
+    'fe80::1',
+    'fe90::1',
+    '2130706433',
+    '0x7f000001'
+  ]) {
+    assert.equal(isPrivateOrLoopbackHost(blocked), true, `expected private/loopback blocked: ${blocked}`)
+  }
+  for (const allowed of ['example.com', '1.1.1.1', '8.8.8.8', '2606:4700:4700::1111']) {
+    assert.equal(isPrivateOrLoopbackHost(allowed), false, `expected public host allowed: ${allowed}`)
+  }
+
+  // 4. Safe directory & executable anchoring
+  assert.throws(() => assertSafeUserDirectory('C:\\', { label: '目标目录' }), /磁盘根目录/)
+  assert.throws(() => assertSafeUserDirectory('C:\\Windows\\System32', { label: '目标目录' }), /系统目录/)
+  assert.throws(() => assertSafeUserDirectory('\\\\evil-host\\share\\dir', { label: '目标目录' }), /网络共享/)
+  assert.equal(isSafeLocalExecutablePath('\\\\evil\\share\\ffmpeg.exe', /^ffmpeg\.exe$/i), false)
+  assert.equal(isSafeLocalExecutablePath('C:\\tools\\evil-ffmpeg.exe', /^ffmpeg\.exe$/i), false)
+
+  // 5. videoPatch strips internal path/file columns
+  const cleaned = videoPatch({
+    name_zh: '安全片名',
+    poster_path: 'C:\\Windows\\win.ini',
+    thumbnail_path: 'C:\\evil.png',
+    fanart_path: 'C:\\evil.jpg',
+    parts: [{ path: 'C:\\evil.mp4' }],
+    linked_files: [{ path: 'C:\\evil.txt' }],
+    rating: 8.5,
+    watch_status: 'watching'
+  })
+  assert.equal(cleaned.name_zh, '安全片名')
+  assert.equal(cleaned.rating, 8.5)
+  assert.equal('poster_path' in cleaned, false)
+  assert.equal('thumbnail_path' in cleaned, false)
+  assert.equal('fanart_path' in cleaned, false)
+  assert.equal('parts' in cleaned, false)
+  assert.equal('linked_files' in cleaned, false)
+  console.log('PASS 0.20.35 custom privacy engine, Vault reader prefs, SSRF IPv6/mapped policy, safe-dir & videoPatch')
+}
+
 await verifyGameNotesFixes()
 await verifySearchAndTmdbCacheFixes()
 await verifyMediaInfoConcurrencyFix()
+await verify02035AuditFixes()

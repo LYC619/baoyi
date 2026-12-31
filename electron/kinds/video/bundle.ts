@@ -1,5 +1,6 @@
 import fs from 'node:fs'
 import path from 'node:path'
+import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { ensureBundleId } from './identity.ts'
 import { numberedEpisode } from './episode-identity.ts'
@@ -7,6 +8,19 @@ import type { VideoBundle, VideoSourceRef } from '../../../src/types/video-libra
 
 const INVALID = /[<>:"/\\|?*\x00-\x1f\x7f]/g
 const hash = (data: string | Buffer) => createHash('sha256').update(data).digest('hex')
+
+export function ensureHiddenInternalDir(directory: string): string {
+  const internal = path.join(directory, '.baoyi')
+  const existed = fs.existsSync(internal)
+  fs.mkdirSync(internal, { recursive: true })
+  if (!existed && process.platform === 'win32') {
+    try {
+      const child = execFile('attrib', ['+H', internal], { windowsHide: true }, () => {})
+      child.unref()
+    } catch { /* best-effort */ }
+  }
+  return internal
+}
 
 export function safeWorkFolderName(title: string): string {
   let name = String(title || '未命名作品').normalize('NFC').replace(INVALID, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/g, '')
@@ -31,23 +45,28 @@ export function resolveBundlePath(directory: string, relative: string): string {
   return target
 }
 
+export function validateVideoBundle(directory: string, bundle: VideoBundle): VideoBundle {
+  if (bundle.schema_version !== 1 || !/^[0-9a-f-]{16,64}$/i.test(bundle.bundle_id || '') || !bundle.work?.title?.trim() || !Array.isArray(bundle.work.sources) || !Array.isArray(bundle.items) || bundle.items.length > 10000) throw new Error('版本不受支持或缺少作品资料')
+  if (bundle.work.poster) resolveBundlePath(directory, bundle.work.poster)
+  if (bundle.work.thumbnail) resolveBundlePath(directory, bundle.work.thumbnail)
+  for (const item of bundle.items) {
+    if (!item || !Array.isArray(item.files) || !Array.isArray(item.sources) || item.number != null && !Number.isInteger(item.number) || item.season != null && !Number.isInteger(item.season)) throw new Error('内容列表格式无效')
+    if (item.poster) resolveBundlePath(directory, item.poster)
+    if (item.thumbnail) resolveBundlePath(directory, item.thumbnail)
+    for (const a of item.attachments || []) resolveBundlePath(directory, a.path)
+    for (const asset of item.files) resolveBundlePath(directory, asset.path)
+  }
+  return bundle
+}
+
 export function readVideoBundle(directory: string): VideoBundle | null {
   const file = path.join(directory, 'baoyi.json')
   if (!fs.existsSync(file)) return null
   try {
+    if (fs.lstatSync(file).isSymbolicLink()) throw new Error('清单不能是符号链接')
     if (fs.statSync(file).size > 8 * 1024 * 1024) throw new Error('清单超过大小上限')
     const bundle = JSON.parse(fs.readFileSync(file, 'utf8')) as VideoBundle
-    if (bundle.schema_version !== 1 || !/^[0-9a-f-]{16,64}$/i.test(bundle.bundle_id || '') || !bundle.work?.title?.trim() || !Array.isArray(bundle.work.sources) || !Array.isArray(bundle.items) || bundle.items.length > 10000) throw new Error('版本不受支持或缺少作品资料')
-    if (bundle.work.poster) resolveBundlePath(directory, bundle.work.poster)
-    if (bundle.work.thumbnail) resolveBundlePath(directory, bundle.work.thumbnail)
-    for (const item of bundle.items) {
-      if (!item || !Array.isArray(item.files) || !Array.isArray(item.sources) || item.number != null && !Number.isInteger(item.number) || item.season != null && !Number.isInteger(item.season)) throw new Error('内容列表格式无效')
-      if (item.poster) resolveBundlePath(directory, item.poster)
-      if (item.thumbnail) resolveBundlePath(directory, item.thumbnail)
-      for (const a of item.attachments || []) resolveBundlePath(directory, a.path)
-      for (const asset of item.files) resolveBundlePath(directory, asset.path)
-    }
-    return bundle
+    return validateVideoBundle(directory, bundle)
   } catch (error) { throw new Error('资源清单无法读取，已保留原文件：' + (error instanceof Error ? error.message : String(error))) }
 }
 
@@ -148,13 +167,16 @@ export function reserveWorkDirectory(root: string, title: string, identity: stri
     if (attempt) directory = base + ' [' + hash(identity).slice(0, 8) + (attempt > 1 ? '-' + attempt : '') + ']'
     if (!fs.existsSync(directory)) fs.mkdirSync(directory)
     if (!fs.statSync(directory).isDirectory() || fs.lstatSync(directory).isSymbolicLink()) continue
-    const marker = path.join(directory, '.baoyi-owner.json')
-    if (fs.existsSync(marker)) {
-      try { const owner = JSON.parse(fs.readFileSync(marker, 'utf8')); if (owner.identity === identity) return { directory, bundleId: ensureBundleId(owner.bundleId), warning: attempt ? '同名目录已被占用，使用独立作品目录' : '' } } catch { /* Preserve unknown directories. */ }
+    const newMarker = path.join(directory, '.baoyi', 'owner.json')
+    const legacyMarker = path.join(directory, '.baoyi-owner.json')
+    const existingMarker = fs.existsSync(newMarker) ? newMarker : fs.existsSync(legacyMarker) ? legacyMarker : ''
+    if (existingMarker) {
+      try { const owner = JSON.parse(fs.readFileSync(existingMarker, 'utf8')); if (owner.identity === identity) return { directory, bundleId: ensureBundleId(owner.bundleId), warning: attempt ? '同名目录已被占用，使用独立作品目录' : '' } } catch { /* Preserve unknown directories. */ }
       continue
     }
     if (fs.readdirSync(directory).length) continue
-    fs.writeFileSync(marker, JSON.stringify({ identity, bundleId }), { flag: 'wx' })
+    ensureHiddenInternalDir(directory)
+    fs.writeFileSync(newMarker, JSON.stringify({ identity, bundleId }), { flag: 'wx' })
     return { directory, bundleId, warning: attempt ? '同名目录已被占用，使用独立作品目录' : '' }
   }
   throw new Error('无法分配作品目录，请更换影视库根目录')
@@ -189,14 +211,18 @@ export function writeBundleFiles(input: {
     managedFiles[relative] = digest
     return relative
   }
-  const portableImage = (file?: string): string => {
+  const portableImage = (file?: string, rootPoster = false): string => {
     if (!file || !fs.existsSync(file) || !fs.statSync(file).isFile() || !/\.(jpg|jpeg|png|webp|avif|gif)$/i.test(file)) return ''
     const relative = path.relative(directory, path.resolve(file)).split(path.sep).join('/')
     if (relative && !relative.startsWith('../') && !path.isAbsolute(relative)) { resolveBundlePath(directory, relative); return relative }
     const bytes = fs.readFileSync(file)
-    return saveManaged('.baoyi/artwork/' + hash(bytes).slice(0, 24) + path.extname(file).toLowerCase(), bytes)
+    const ext = path.extname(file).toLowerCase()
+    // 方案 A：作品主封面直接落盘在作品根目录 poster.<ext>（对齐 Emby/Jellyfin/Kodi）；单集横图与附属图归入隐藏 .baoyi/artwork/
+    if (rootPoster) return saveManaged('poster' + ext, bytes)
+    ensureHiddenInternalDir(directory)
+    return saveManaged('.baoyi/artwork/' + hash(bytes).slice(0, 24) + ext, bytes)
   }
-  const posterRelative = portableImage(input.poster?.path) || previous?.work.poster || ''
+  const posterRelative = portableImage(input.poster?.path, true) || previous?.work.poster || ''
   const thumbnailRelative = portableImage(input.thumbnail?.path) || previous?.work.thumbnail || ''
   const items = new Map((input.replaceContents ? [] : previous?.items || []).map(item => [item.id || item.files[0]?.path, item]))
   for (const entry of input.contents || []) {
@@ -249,14 +275,12 @@ export function writeBundleFiles(input: {
     items: [...items.values()].sort((a, b) => (a.season || 0) - (b.season || 0) || a.order - b.order),
     managed_files: managedFiles, missing
   }
-  warnings.push(...writeVideoEpisodeSidecars(directory, bundle))
-  const intro = ['# ' + bundle.work.title, '', description || '单集资料见下方各集。', '', '## 已保存内容', ...bundle.items.flatMap(item => [`### ${item.label || '第 ' + item.order + ' 集'} · ${item.original_title || item.title}`, '', item.description || '单集简介暂未取得。', ''])].join('\n') + '\n'
-  const introPath = path.join(directory, '简介.md')
-  if (!fs.existsSync(introPath) || (previous?.managed_files['简介.md'] && previous.managed_files['简介.md'] === hash(fs.readFileSync(introPath)))) {
-    try { atomicWrite(introPath, intro); bundle.managed_files['简介.md'] = hash(intro) } catch (error) { warnings.push('简介保存失败：' + String(error)) }
-  } else warnings.push('简介.md 已有用户内容，保留原文件；最新资料已写入清单')
+  // 方案 A：根目录保持极简（视频 + poster.<ext> + baoyi.json），不再平铺 *.baoyi.json 与 简介.md；
+  // 隐藏 .baoyi/baoyi.json.bak 保存最新一份完整副本，防止 baoyi.json 被意外删除时丢失分集与进度。
   const manifest = path.join(directory, 'baoyi.json')
-  if (previous) atomicWrite(path.join(directory, 'baoyi.json.bak'), fs.readFileSync(manifest))
-  atomicWrite(manifest, JSON.stringify(bundle, null, 2) + '\n')
+  const serialized = JSON.stringify(bundle, null, 2) + '\n'
+  atomicWrite(manifest, serialized)
+  const internal = ensureHiddenInternalDir(directory)
+  atomicWrite(path.join(internal, 'baoyi.json.bak'), serialized)
   return { bundle, warnings }
 }

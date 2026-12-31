@@ -42,7 +42,7 @@ const sourceRef = (code: string): VideoSourceRef => ({ provider: 'hanime', exter
 function filePresent(file: string): boolean { try { return !!file && fs.statSync(file).isFile() && fs.statSync(file).size > 0 } catch { return false } }
 
 export function createVideoWorkflow(deps: Dependencies) {
-  const store = createVideoJobStore(deps.db, job => !job.discovery)
+  const store = createVideoJobStore(deps.db, job => !job.discovery && !job.id.startsWith('unified-'))
   store.interrupt()
   const jobs = new Map(store.list().map(job => [job.id, job]))
   const refreshIdleJobs = () => {
@@ -100,7 +100,7 @@ export function createVideoWorkflow(deps: Dependencies) {
     if (otherWorks.size) {
       info.episodes = valid.filter(ep => !otherWorks.has(ep.videoCode))
       info.title = getVideo(deps.db, resourceId)?.name_zh || info.currentEpisode?.title || info.title
-      info.warnings.push(`播放列表中 ${otherWorks.size} 集已有其他条目，保留原归属；可先组建合集后统一补齐。`)
+      info.warnings.push(`播放列表中 ${otherWorks.size} 集已有其他条目，保留原归属；可先创建合集后统一补齐。`)
     }
     if (resourceId && !existing && deps.db.prepare('SELECT resource_id FROM video_directories WHERE resource_id = ?').get(resourceId)) {
       syncVideoWorkFiles(deps.db, resourceId, { roots: deps.libraryRoots?.() || [], persist: false })
@@ -152,7 +152,7 @@ export function createVideoWorkflow(deps: Dependencies) {
     const cached = drafts.get(request?.draftId)
     if (!cached) throw new Error('下载草稿已失效，请重新解析')
     if (!Array.isArray(request.videoCodes) || !request.videoCodes.length || request.videoCodes.length > 500 || new Set(request.videoCodes).size !== request.videoCodes.length || request.videoCodes.some(code => !cached.draft.episodes.some(ep => ep.videoCode === code))) throw new Error('请选择来源列表中的内容')
-    if (request.videoCodes.some(code => cached.draft.episodes.some(ep => ep.videoCode === code && ep.state === 'other-work'))) throw new Error('所选内容已归属其他作品，请先组建合集或打开对应作品补齐')
+    if (request.videoCodes.some(code => cached.draft.episodes.some(ep => ep.videoCode === code && ep.state === 'other-work'))) throw new Error('所选内容已归属其他作品，请先创建合集或打开对应作品补齐')
     if (typeof request.sourceLabel !== 'string' || request.sourceLabel.length > 40) throw new Error('画质选择无效')
     const draft = cached.draft
     const title = request.title?.trim().slice(0, 240) || draft.title
@@ -396,7 +396,7 @@ export function createVideoWorkflow(deps: Dependencies) {
       const saved = job.items.filter(i => i.transfer === 'complete').length
       const pending = job.items.some(i => i.transfer === 'failed' || i.metadata === 'failed' || i.registration === 'failed')
       job.status = pending ? (saved ? 'partial' : 'failed') : 'success'
-      job.message = `${saved}/${job.items.length} 个视频已保存` + (job.register ? `，${job.items.filter(i => i.registration === 'complete').length} 个已入库` : '，仅保存文件') + (pending ? '；部分项目待处理' : '')
+      job.message = `${saved}/${job.items.length} 个视频已保存` + (job.register ? `，${job.items.filter(i => i.registration === 'complete').length} 个已在库中` : '，仅保存文件') + (pending ? '；部分项目待处理' : '')
     } catch (error) {
       job.status = signal.aborted ? 'cancelled' : 'failed'; job.message = safeDownloadError(error)
     } finally { active.delete(job.id); delete job.retryStage; changed(job) }

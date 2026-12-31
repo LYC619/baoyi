@@ -1,6 +1,6 @@
 import { tr } from '../services/system/language.ts'
-import { app, dialog, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
-import { getDb } from '../services/storage/database.ts'
+import { dialog, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { getDb, vaultDir } from '../services/storage/database.ts'
 import { getSettings } from '../services/storage/settings-store.ts'
 import {
   applyVideoOrganize, listVideoOrganizeJournal, previewVideoOrganize,
@@ -74,7 +74,7 @@ export function registerVideoOrganizeIpc(getWindow: () => BrowserWindow | null, 
   })
   const layoutRoot = () => {
     const root = getSettings(getDb()).video_organize_root || ''
-    if (!path.isAbsolute(root)) throw new Error('请先在设置 → 视频导入与文件整理里保存影视整理根目录')
+    if (!path.isAbsolute(root)) throw new Error('请先在「设置 › 影视 › 目录整理」里保存影视整理根目录')
     return root
   }
   ipcMain.handle('video-organize:layout-preview', (event, ids: string[]) => {
@@ -84,7 +84,7 @@ export function registerVideoOrganizeIpc(getWindow: () => BrowserWindow | null, 
   ipcMain.handle('video-organize:layout-apply', async (event, ids: string[]) => {
     assertMain(event); assertVisible(ids)
     activeOperations++
-    try { return await applyVideoLayout(getDb(), ids, layoutRoot(), path.join(app.getPath('userData'), 'library-layout')) }
+    try { return await applyVideoLayout(getDb(), ids, layoutRoot(), path.join(vaultDir(), 'library-layout')) }
     finally {
       activeOperations--
       const win = getWindow()

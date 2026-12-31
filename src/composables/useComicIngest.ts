@@ -25,7 +25,13 @@ function reconcile(value:ComicJobView[]){
 }
 export function useComicIngest(){
   let settings:ReturnType<typeof useSettingsStore>|null=null;try{settings=useSettingsStore()}catch{settings=null}
-  const visible=computed(()=>settings?settings.loaded&&!settings.settings.hide_hentai:true)
+  const visible=computed(()=>{
+    if(!settings)return true
+    if(!settings.loaded)return false
+    if(!settings.settings.hide_hentai)return true
+    const r=settings.settings.privacy_rules
+    return !(r?.hidden_modules?.includes('image')||r?.image_types?.includes('comic')||r?.hide_online_comics!==false)
+  })
   async function refresh(){
     pending=true;if(refreshing)return refreshing
     refreshing=(async()=>{

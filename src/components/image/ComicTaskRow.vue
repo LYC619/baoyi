@@ -8,7 +8,7 @@ import { useToast } from '@/composables/useToast'
 import { comicPhaseLabels, comicStatusLabels, type ComicTaskAction, type ComicTaskRow } from '@/composables/useComicDownloads'
 import { useComicIngest } from '@/composables/useComicIngest'
 import { errorMessage, formatBytes } from '@/utils'
-import ProjectDialog from '@/components/project/ProjectDialog.vue'
+import BaseDialog from '@/components/ui/BaseDialog.vue'
 import type { ComicProxy, JobLogEntry } from '@/types/comic-ingest'
 
 const props = defineProps<{
@@ -65,7 +65,7 @@ async function action(kind: ComicTaskAction, saveProxy = false) {
     <p v-if="row.requiresRevalidation">{{ $t("此任务来自备份，请重新解析作品并核对存放位置。") }}</p>
     <footer><button v-for="kind in row.actions" :key="kind" class="im-button" :aria-label="label(kind)" :disabled="disabled(kind)" @click="action(kind)">{{ label(kind) }}</button></footer>
     <form v-if="proxyOpen" class="comic-retry" @submit.prevent="action('proxy', true)"><label>{{ $t("连接方式") }}<select v-model="mode" :aria-label="$t('重试连接方式')"><option value="system">{{ $t("跟随系统代理") }}</option><option value="custom">{{ $t("指定代理") }}</option><option value="builtin">{{ $t("使用当前内置代理") }}</option></select></label><label v-if="mode === 'custom'">{{ $t("代理地址") }}<input v-model="custom" :aria-label="$t('重试代理地址')" placeholder="127.0.0.1:7890" /></label><button class="im-button" :disabled="busy || (row.retryNotBefore || 0) > Date.now()">{{ $t("保存并重试") }}</button><button type="button" class="im-button" @click="proxyOpen = false">{{ $t("取消") }}</button></form>
-    <ProjectDialog v-if="logOpen" :title="row.title + $t(' · 下载过程')" @close="logOpen = false"><div class="comic-log"><p v-if="!entries.length">{{ $t("此任务没有本机过程记录。") }}</p><p v-for="(entry, index) in entries" :key="index">{{ $t("{p0} · {p1} · {p2} · {p3} / {p4} 页", {p0: (new Date(entry.at).toLocaleString($locale)), p1: (comicStatusLabels[entry.status]), p2: (comicPhaseLabels[entry.phase]), p3: (entry.processed), p4: (entry.total)}) }}<span v-if="entry.errorCode"> · {{ entry.errorCode === 'DOWNLOAD_FAILED' ? $t('下载失败') : entry.errorCode }}</span></p></div></ProjectDialog>
+    <BaseDialog v-if="logOpen" :title="row.title + $t(' · 下载过程')" @close="logOpen = false"><div class="comic-log"><p v-if="!entries.length">{{ $t("此任务没有本机过程记录。") }}</p><p v-for="(entry, index) in entries" :key="index">{{ $t("{p0} · {p1} · {p2} · {p3} / {p4} 页", {p0: (new Date(entry.at).toLocaleString($locale)), p1: (comicStatusLabels[entry.status]), p2: (comicPhaseLabels[entry.phase]), p3: (entry.processed), p4: (entry.total)}) }}<span v-if="entry.errorCode"> · {{ entry.errorCode === 'DOWNLOAD_FAILED' ? $t('下载失败') : entry.errorCode }}</span></p></div></BaseDialog>
   </article>
 </template>
 

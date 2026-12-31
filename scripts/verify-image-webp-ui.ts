@@ -31,6 +31,7 @@ try{
  }
  const pngThumb=await fetchPage(pages[2].id,true);assert.equal(pngThumb.status,200);assert.equal(pngThumb.mime,'image/jpeg')
  await page.evaluate(()=>{location.hash='/image'})
+ await page.getByRole('button',{name:'漫画',exact:true}).click()
  await page.waitForFunction(()=>{const img=document.querySelector('.image-card img') as HTMLImageElement;return img?.naturalWidth===1})
  await page.locator('.image-card__open').click()
  await page.waitForFunction(()=>{const imgs=[...document.querySelectorAll('.image-detail .image-cover img')] as HTMLImageElement[];return imgs.length===4&&imgs.every(img=>img.complete&&img.naturalWidth>0)})

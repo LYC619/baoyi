@@ -11,7 +11,9 @@
  * 不一样，位置参数是两边都稳的那个写法。
  */
 
+import { randomUUID } from 'node:crypto'
 import { migrateSettingKeys } from './setting-keys.ts'
+import { VIDEO_CATEGORIES } from '../../kinds/video/taxonomy.ts'
 import { readExternalActiveAt } from './activity.ts'
 import { mapCategory } from '../taxonomy/taxonomy.ts'
 import type { Category, TagSource } from '../../../src/types'
@@ -30,7 +32,7 @@ import { DOCUMENT_TABLES_SQL, migrateDocumentSchema } from '../../kinds/document
  * 0.4 要再换一次分类体系，没有列可以拿来当标记了。于是显式记一个数字，
  * 存在 settings 表里（下划线开头的键不会出现在 AppSettings 里，见 getSettings）。
  */
-export const SCHEMA_VERSION = 33
+export const SCHEMA_VERSION = 37
 export const SCHEMA_KEY = '_schema'
 
 /* --------------------------- 最小 SQL 接口 --------------------------- */
@@ -113,7 +115,8 @@ export const TABLES_SQL = `
     name TEXT NOT NULL,
     description TEXT DEFAULT '',
     icon TEXT DEFAULT '',
-    sort_order INTEGER DEFAULT 0
+    sort_order INTEGER DEFAULT 0,
+    show_in_all INTEGER NOT NULL DEFAULT 1
   );
 
   -- 标签池。只有 source 为 user / confirmed 的会注入 prompt，
@@ -203,6 +206,16 @@ export const TABLES_SQL = `
     events TEXT NOT NULL DEFAULT '[]'
   );
   CREATE INDEX IF NOT EXISTS idx_task_records_started ON task_records(started_at DESC);
+
+  -- 按来源与站点隔离的持久会话 Cookie（视频/漫画登录态共用，永不随库备份导出）
+  CREATE TABLE IF NOT EXISTS source_cookies (
+    source_id TEXT NOT NULL,
+    origin TEXT NOT NULL,
+    cookie_json TEXT NOT NULL DEFAULT '[]',
+    user_agent TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (source_id, origin)
+  );
 `
 
 export const INDEXES_SQL = `
@@ -259,11 +272,11 @@ export function columnsOf(d: SqlDb, table: string): Set<string> {
 
 export function insertCategories(d: SqlDb, rows: Category[], kind: string): void {
   const stmt = d.prepare(
-    `INSERT OR REPLACE INTO categories (id, kind, name, description, icon, sort_order)
-     VALUES (?, ?, ?, ?, ?, ?)`
+    `INSERT OR REPLACE INTO categories (id, kind, name, description, icon, sort_order, show_in_all)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`
   )
   tx(d, () => {
-    for (const r of rows) stmt.run(r.id, kind, r.name, r.description ?? '', r.icon ?? '', r.sort_order)
+    for (const r of rows) stmt.run(r.id, kind, r.name, r.description ?? '', r.icon ?? '', r.sort_order, r.show_in_all === false ? 0 : 1)
   })
 }
 
@@ -364,6 +377,11 @@ export function initSchema(d: SqlDb, kinds: KindLike[] = []): void {
   // 是 DELETE FROM categories，用户从 0.4 到现在自建的分类会被清光。
   // 一次性动作就该绑死在触发它的那个版本上。
   if (from < 4) rebuildCategories(d, kinds)
+  if (from < 35 && kinds.some(kind => kind.kind === 'video')) migrateVideoTypes(d)
+  if (from < 37) {
+    // 0.20.31：软件与游戏统一移除归档视图，升级时将旧归档条目光滑恢复至主库，避免隐藏失踪
+    d.prepare("UPDATE resource SET is_archived = 0 WHERE kind IN ('software', 'game') AND is_archived = 1").run()
+  }
 
   // 内置标签只在升级那一次装，正常启动不装 —— 否则用户删掉的内置标签会长回来
   if (from < SCHEMA_VERSION) {
@@ -376,6 +394,31 @@ export function initSchema(d: SqlDb, kinds: KindLike[] = []): void {
 }
 
 /** 公共层对品类模块的最小认知：几段 SQL，一份默认分类，一份默认标签 */
+export function migrateVideoTypes(d: SqlDb): void {
+  d.exec('SAVEPOINT video_types_v35')
+  try {
+    const legacy = ['华语', '欧美', '日韩', '动画', '纪录片', '综艺']
+    const rows = d.prepare(`SELECT r.id,r.category,r.tags,v.media_kind,v.video_type FROM resource r
+      JOIN video_meta v ON v.resource_id=r.id WHERE r.kind='video'`).all() as Row[]
+    for (const row of rows) {
+      if (legacy.includes(row.category) || !row.category) {
+        const tags = JSON.parse(row.tags || '[]') as string[]
+        if (row.category && !tags.includes(row.category)) tags.push(row.category)
+        const category = row.media_kind === 'audio' ? '音频' : row.media_kind === 'other' ? '其他' : row.video_type === 'series' ? '剧集' : '电影'
+        d.prepare('UPDATE resource SET category=?,tags=? WHERE id=?').run(category, JSON.stringify(tags), row.id)
+        if (row.category) insertTag(d, row.category, 'user', 'video')
+      }
+    }
+    for (const name of legacy) d.prepare("DELETE FROM categories WHERE kind='video' AND name=?").run(name)
+    for (const category of VIDEO_CATEGORIES) {
+      const existing = d.prepare("SELECT id FROM categories WHERE kind='video' AND name=?").get(category.name) as {id:string} | undefined
+      if(existing) d.prepare('UPDATE categories SET sort_order=? WHERE id=?').run(category.sort_order,existing.id)
+      else d.prepare("INSERT INTO categories(id,kind,name,description,icon,sort_order,show_in_all) VALUES (?,'video',?,?,?,?,?)").run(d.prepare('SELECT 1 FROM categories WHERE id=?').get(category.id) ? randomUUID() : category.id,category.name,category.description,category.icon,category.sort_order,category.show_in_all === false ? 0 : 1)
+    }
+    d.exec('RELEASE SAVEPOINT video_types_v35')
+  } catch(cause) {d.exec('ROLLBACK TO SAVEPOINT video_types_v35');d.exec('RELEASE SAVEPOINT video_types_v35');throw cause}
+}
+
 export interface KindLike {
   kind: string
   defaultCategories: Category[]
@@ -404,6 +447,10 @@ export function migrate(d: SqlDb, from = schemaVersion(d)): void {
   // 0.6 给分类和标签加 kind：在此之前库里的每一条都是软件的
   if (!columnsOf(d, 'categories').has('kind')) {
     d.exec(`ALTER TABLE categories ADD COLUMN kind TEXT NOT NULL DEFAULT 'software'`)
+  }
+  if (!columnsOf(d, 'categories').has('show_in_all')) {
+    d.exec(`ALTER TABLE categories ADD COLUMN show_in_all INTEGER NOT NULL DEFAULT 1`)
+    d.prepare(`UPDATE categories SET show_in_all = 0 WHERE kind = 'video' AND name IN ('里番', '音频')`).run()
   }
   splitTagsByKind(d)
 
@@ -503,12 +550,12 @@ export function rebuildCategories(d: SqlDb, kinds: KindLike[]): void {
     d.prepare('DELETE FROM categories').run()
     // insertCategories 自己会开事务，这里直接走语句，别嵌套 BEGIN
     const stmt = d.prepare(
-      `INSERT OR REPLACE INTO categories (id, kind, name, description, icon, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?)`
+      `INSERT OR REPLACE INTO categories (id, kind, name, description, icon, sort_order, show_in_all)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`
     )
     for (const k of kinds) {
       for (const r of k.defaultCategories) {
-        stmt.run(r.id, k.kind, r.name, r.description ?? '', r.icon ?? '', r.sort_order)
+        stmt.run(r.id, k.kind, r.name, r.description ?? '', r.icon ?? '', r.sort_order, r.show_in_all === false ? 0 : 1)
       }
     }
 

@@ -13,7 +13,15 @@ import { pickBestPngFrame } from '../../electron/kinds/software/peIcon.ts'
 import { ICON_EXTS, iconFileName, iconSiblings, isIconExt, isManualIcon } from '../../electron/kinds/software/icons.ts'
 import { defaultAction, defaultFolder, nestedInside, rebase, sameVolume, sanitizeFolder, targetDir } from '../../electron/kinds/software/organize/plan.ts'
 import { isLink, LINK_MARK, makeJunction, moveDir, removeJunction, writeLinkMark } from '../../electron/kinds/software/organize/fsops.ts'
-import { compareVersions, iconUrl as iconUrlOf, parseVersion, versionOf } from '../../src/utils/index.ts'
+import { activityOf, compareVersions, iconUrl as iconUrlOf, parseVersion, versionOf } from '../../src/utils/index.ts'
+import { extractTagPrefixes, groupItemsByTag, normalizeTag, normalizeTagList, splitTag } from '../../src/utils/tags.ts'
+import {
+  computeExternalActivityUpdates,
+  decodeRot13,
+  expandKnownFolderGuid,
+  parseUserAssistBinary,
+  resolveComparablePaths
+} from '../../electron/kinds/software/external-activity.ts'
 import { COVER_EXTS } from '../../electron/kinds/game/links.ts'
 import { POSTER_EXTS } from '../../electron/kinds/video/posters.ts'
 import { check } from './shared.ts'
@@ -646,6 +654,81 @@ export async function taxonomySection(): Promise<void> {
     const pool = new Set(['便携'])
     assert.deepEqual(limitTags([], pool), [])
     assert.deepEqual(limitTags(['便携', '便携', '  ', ''], pool), ['便携'])
+  })
+
+  await check('二级标签规范化、前缀提取与按标签分组', () => {
+    assert.equal(normalizeTag(' 用途 ／ C盘清理 '), '用途/C盘清理')
+    assert.equal(normalizeTag('/用途//硬盘检测/'), '用途/硬盘检测')
+    assert.deepEqual(normalizeTagList(['用途/C盘清理', '用途 / C盘清理', '便携', '']), ['用途/C盘清理', '便携'])
+    assert.deepEqual(splitTag('用途/C盘清理'), { raw: '用途/C盘清理', parent: '用途', child: 'C盘清理', isNested: true })
+    assert.deepEqual(splitTag('便携'), { raw: '便携', parent: '便携', child: '', isNested: false })
+    assert.deepEqual(extractTagPrefixes(['用途/C盘清理', '用途/硬盘检测', '场景/运维', '便携']), ['用途', '场景'])
+
+    const items = [
+      { id: '1', tags: ['便携', '用途/C盘清理'] },
+      { id: '2', tags: ['便携', '用途/C盘清理'] },
+      { id: '3', tags: ['便携', '用途/硬盘检测'] },
+      { id: '4', tags: ['便携'] }
+    ]
+    const byPurpose = groupItemsByTag(items, '用途')
+    assert.equal(byPurpose.length, 3)
+    assert.equal(byPurpose[0].label, 'C盘清理')
+    assert.deepEqual(byPurpose[0].items.map((x) => x.id), ['1', '2'])
+    assert.equal(byPurpose[1].label, '硬盘检测')
+    assert.deepEqual(byPurpose[1].items.map((x) => x.id), ['3'])
+    assert.equal(byPurpose[2].ungrouped, true)
+    assert.deepEqual(byPurpose[2].items.map((x) => x.id), ['4'])
+
+    const byAll = groupItemsByTag(items)
+    assert.equal(byAll[0].key, '用途/C盘清理', '二级标签应优先排在普通标签之前')
+    assert.equal(byAll[1].key, '用途/硬盘检测')
+    assert.equal(byAll[2].key, '便携')
+  })
+
+  await check('外部启动时间识别：ROT13、KnownFolder、FILETIME 与 junction 路径匹配', () => {
+    assert.equal(decodeRot13('Q:\\9.软件\\GerrFvmr\\GerrFvmr.rkr'), 'D:\\9.软件\\TreeSize\\TreeSize.exe')
+    const expanded = expandKnownFolderGuid('{6D809377-6AF0-444B-8957-A3773F02200E}\\App\\app.exe', {
+      ProgramFiles: 'C:\\Program Files'
+    })
+    assert.equal(expanded, 'C:\\Program Files\\App\\app.exe')
+
+    // 构造 2026-12-10T00:00:00Z 的 Windows FILETIME 放进 72 字节 UserAssist 二进制
+    const targetMs = Date.UTC(2026, 11, 10, 0, 0, 0)
+    const ft = BigInt(targetMs) * 10000n + 116444736000000000n
+    const bin = new Uint8Array(72)
+    const dv = new DataView(bin.buffer)
+    dv.setUint32(60, Number(ft & 0xffffffffn), true)
+    dv.setUint32(64, Number((ft >> 32n) & 0xffffffffn), true)
+    assert.equal(parseUserAssistBinary(bin, targetMs + 60_000), targetMs)
+
+    const linkedItem = {
+      id: 'sw-1',
+      exe_path: 'E:\\Organized\\系统管理\\WizTree\\WizTree64.exe',
+      source_dir: 'E:\\Organized\\系统管理\\WizTree',
+      link_target: 'D:\\Software\\WizTree',
+      launchers: [{ path: 'E:\\Organized\\系统管理\\WizTree\\WizTree64.exe' }],
+      external_active_at: targetMs - 86400_000
+    }
+    const paths = resolveComparablePaths(linkedItem)
+    assert.ok(paths.includes('d:\\software\\wiztree\\wiztree64.exe'), '应同时还原 junction 指向的真实路径')
+
+    const updates = computeExternalActivityUpdates(
+      [linkedItem],
+      {
+        userAssist: new Map([['d:\\software\\wiztree\\wiztree64.exe', targetMs]]),
+        runningPaths: new Set()
+      },
+      targetMs + 60_000
+    )
+    assert.deepEqual(updates, [{ id: 'sw-1', external_active_at: targetMs }])
+
+    // activityOf 应取 last_used_at 与 external_active_at 中更新的那个
+    const act = activityOf({
+      last_used_at: targetMs - 86400_000,
+      external_active_at: targetMs
+    } as any)
+    assert.equal(act.source, 'external')
+    assert.equal(act.at, targetMs)
   })
 
   /* --------------------------- 搜索开关与提示词 --------------------------- */

@@ -48,7 +48,7 @@ defineProps<{
 }
 
 .drop-zone-overlay__icon {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .drop-zone-overlay__title {

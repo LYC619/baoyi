@@ -411,7 +411,7 @@ const empty = computed(() => !loading.value && logs.value.length === 0)
 }
 .chips button.on {
   background: var(--active-surface);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .finder {
@@ -470,7 +470,7 @@ const empty = computed(() => !loading.value && logs.value.length === 0)
   border-left-color: var(--success);
 }
 .log--warn {
-  border-left-color: var(--warning);
+  border-left-color: var(--warning-ink, var(--warning));
 }
 .log--bad {
   border-left-color: var(--danger);
@@ -501,7 +501,7 @@ const empty = computed(() => !loading.value && logs.value.length === 0)
   color: var(--success);
 }
 .log--warn .log__icon {
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
 }
 .log--bad .log__icon {
   color: var(--danger);
@@ -648,12 +648,12 @@ const empty = computed(() => !loading.value && logs.value.length === 0)
 }
 
 .step__arrow {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .step__tool {
   flex: none;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .step__arg {
@@ -688,7 +688,7 @@ const empty = computed(() => !loading.value && logs.value.length === 0)
 .step__more {
   margin-top: 4px;
   font-size: 11px;
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .step--say {
@@ -703,7 +703,7 @@ const empty = computed(() => !loading.value && logs.value.length === 0)
 .trace__stop {
   font-size: var(--fs-tag);
   line-height: 1.7;
-  color: var(--warning);
+  color: var(--warning-ink, var(--warning));
   padding: 7px 10px;
   border-radius: var(--radius-tag);
   background: var(--warning-bg);

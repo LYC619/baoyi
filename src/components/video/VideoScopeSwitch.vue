@@ -26,6 +26,6 @@ const groups = computed(() => {
 .scope-switch__season:not(:first-of-type) { margin-left:6px; }
 button { flex:none; padding:7px 10px; border:1px solid var(--card-border); border-radius:6px; background:transparent; color:var(--text-sub); font-size:12px; cursor:pointer; }
 button:hover { color:var(--text-main); background:var(--bg-side); }
-button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent); background:color-mix(in srgb,var(--accent) 8%,transparent); }
+button[aria-pressed="true"] { color: var(--accent-ink); border-color: var(--accent-ink); background:color-mix(in srgb,var(--accent) 8%,transparent); }
 button:focus-visible { outline:2px solid var(--accent); outline-offset:1px; }
 </style>

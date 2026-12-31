@@ -1,5 +1,5 @@
 /**
- * 统一移动（实测第三轮，第四轮补洞）：把已入库的作品挪成「整理根目录 / 收藏分组 / 作品文件夹」，没分组的直接放根目录下。
+ * 统一移动（实测第三轮，第四轮补洞）：把已在库中的作品挪成「整理根目录 / 分组 / 作品文件夹」，没分组的直接放根目录下。
  *
  * 两条路，按作品有没有绑定目录分：
  * - 绑定了目录的：整个目录 rename 过去（同一块盘上是瞬时的），再用 rebaseMovedVideoDirectory 把库里所有路径改过来。
@@ -20,11 +20,13 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import type { SqlDb } from '../../services/storage/schema.ts'
+import { getSettings } from '../../services/storage/settings-store.ts'
 import type { VideoLayoutEntry, VideoLayoutPreview, VideoLayoutResult, VideoOrganizeJournal, VideoOrganizePreview } from '../../../src/types/video-organize.ts'
 import type { VideoWorkLibrary } from '../../../src/types/video-workflow.ts'
 import { getVideo } from './db.ts'
+import { VIDEO_FALLBACK_CATEGORY } from './taxonomy.ts'
 import { getVideoWorkLibrary } from './library.ts'
-import { safeWorkFolderName } from './bundle.ts'
+import { readVideoBundle, safeWorkFolderName } from './bundle.ts'
 import { rebaseMovedVideoDirectory, videoPathKey } from './local-files.ts'
 import { applyVideoOrganize, pendingVideoOrganizeMap, previewVideoOrganize, retryVideoOrganize } from './organize.ts'
 import { resolveVideoOrganizeOwner } from './organize-owner.ts'
@@ -33,6 +35,7 @@ import { persistVideoWorkBundle } from './local-sync.ts'
 const same = (a: string, b: string) => videoPathKey(a) === videoPathKey(b)
 const inside = (root: string, target: string) => { const rel = path.relative(root, target); return !!rel && rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel) }
 const groupFolder = (group: string) => group.trim() ? safeWorkFolderName(group) : ''
+const typeFolder = (category: string) => safeWorkFolderName(category.trim() || VIDEO_FALLBACK_CATEGORY)
 const PENDING_HINT = '有未完成的整理记录，请先在「日志 / 整理记录」里重试或回退'
 
 /** 视频文件在作品目录外面（上一轮只搬了配置、视频留在原地的那种状态）。 */
@@ -62,11 +65,11 @@ export function previewVideoLayout(d: SqlDb, ids: string[], root: string): Video
   for (const id of [...new Set(ids)]) {
     const item = getVideo(d, id)
     if (!item || item.is_archived || resolveVideoOrganizeOwner(d, id) !== id) continue
-    const title = item.name_zh || item.name_en || item.file_name, group = item.collection_name || ''
-    const to = path.join(root, groupFolder(group), safeWorkFolderName(title))
+    const title = item.name_zh || item.name_en || item.file_name, group = item.collection_name || '', category = item.category?.trim() || VIDEO_FALLBACK_CATEGORY
+    const to = path.join(root, typeFolder(category), groupFolder(group), safeWorkFolderName(title))
     const library = getVideoWorkLibrary(d, id)
     const videos = library.assets.filter(asset => asset.role === 'video')
-    const push = (from: string, action: VideoLayoutEntry['action'], reason = '', journal = '') => entries.push({ resourceId: id, title, group, from, to, action, reason, files: videos.length, ...(journal ? { journal } : {}) })
+    const push = (from: string, action: VideoLayoutEntry['action'], reason = '', journal = '') => entries.push({ resourceId: id, title, category, group, from, to, action, reason, files: videos.length, ...(journal ? { journal } : {}) })
     const pending = pendingByWork.get(id)
     if (library.directory) {
       const from = library.directory.path, placed = same(from, to)
@@ -129,13 +132,87 @@ export async function applyVideoLayout(d: SqlDb, ids: string[], root: string, re
     outcomes.push({ resourceId: entry.resourceId, title: entry.title, ok, message })
     if (entry.action === 'move-directory' || entry.action === 'move-files') { log.moves.push({ resourceId: entry.resourceId, title: entry.title, from: entry.from, to: entry.to, kind: entry.action, ok, message }); save() }
   }
-  // ponytail: 只删「搬空了」的原目录；里面还剩别的东西就留着。根目录和盘符根一律不碰
-  const tidy = (dir: string) => { try { if (dir && !same(dir, preview.root) && !same(dir, path.parse(dir).root) && fs.existsSync(dir) && !fs.readdirSync(dir).length) fs.rmdirSync(dir) } catch { // best-effort
- /* 留着也无妨 */ } }
-  const finish = (journal: VideoOrganizeJournal): { ok: boolean; message: string } => {
+  // 清理搬空后的原目录与已清空的旧分组目录：绝不触碰扫描/下载/整理根目录、盘符根或被其他/已归档作品引用的目录
+  const INTERNAL_LEFTOVERS = new Set(['.baoyi', '.baoyi-owner.json', 'baoyi.json', 'baoyi.json.bak'])
+  const s = getSettings(d)
+  const protectedRootKeys = new Set(
+    [preview.root, ...(s.video_scan_dirs || []), s.video_organize_root || '', s.video_download_root || '', s.music_download_root || '']
+      .filter(Boolean)
+      .map(r => videoPathKey(path.resolve(r)))
+  )
+  const isProtectedRoot = (dir: string) => same(dir, path.parse(dir).root) || protectedRootKeys.has(videoPathKey(path.resolve(dir)))
+  const directoryStillReferenced = (dir: string, movedResourceId: string): boolean => {
+    const key = videoPathKey(dir)
+    const dirRows = d.prepare('SELECT resource_id, directory_path FROM video_directories').all() as Array<{ resource_id: string; directory_path: string }>
+    if (dirRows.some(r => r.resource_id !== movedResourceId && (videoPathKey(r.directory_path) === key || inside(dir, r.directory_path)))) return true
+    const resRows = d.prepare('SELECT id, path FROM resource').all() as Array<{ id: string; path: string }>
+    if (resRows.some(r => r.id !== movedResourceId && r.path && !r.path.startsWith('remote://') && (videoPathKey(r.path) === key || inside(dir, r.path)))) return true
+    const epRows = d.prepare('SELECT resource_id, path FROM episode').all() as Array<{ resource_id: string; path: string }>
+    if (epRows.some(r => r.resource_id !== movedResourceId && r.path && !r.path.startsWith('remote://') && (videoPathKey(r.path) === key || inside(dir, r.path)))) return true
+    const assetRows = d.prepare('SELECT resource_id, path FROM video_assets').all() as Array<{ resource_id: string; path: string }>
+    if (assetRows.some(r => r.resource_id !== movedResourceId && r.path && !r.path.startsWith('remote://') && (videoPathKey(r.path) === key || inside(dir, r.path)))) return true
+    return false
+  }
+  const bundleBelongsToOtherWork = (dir: string, movedResourceId: string): boolean => {
+    try {
+      const bundle = readVideoBundle(dir)
+      if (!bundle?.bundle_id) return false
+      const ownBinding = movedResourceId
+        ? (d.prepare('SELECT bundle_id FROM video_directories WHERE resource_id = ?').get(movedResourceId) as { bundle_id?: string } | undefined)
+        : undefined
+      if (ownBinding?.bundle_id && ownBinding.bundle_id.toLowerCase() === bundle.bundle_id.toLowerCase()) return false
+      const otherBinding = d.prepare('SELECT resource_id FROM video_directories WHERE lower(bundle_id) = lower(?) AND resource_id != ?').get(bundle.bundle_id, movedResourceId || '')
+      return Boolean(otherBinding)
+    } catch {
+      return false
+    }
+  }
+  const tidyEmptyAncestors = (startDir: string) => {
+    let cur = startDir
+    for (let depth = 0; depth < 3; depth++) {
+      if (!cur || isProtectedRoot(cur) || !inside(preview.root, cur)) break
+      try {
+        if (!fs.existsSync(cur) || fs.readdirSync(cur).length) break
+        fs.rmdirSync(cur)
+        const next = path.dirname(cur)
+        if (!next || next === cur) break
+        cur = next
+      } catch {
+        break
+      }
+    }
+  }
+  const tidy = (dir: string, movedResourceId = '') => {
+    try {
+      if (!dir || isProtectedRoot(dir) || !fs.existsSync(dir)) return
+      const entries = fs.readdirSync(dir)
+      if (entries.length) {
+        const onlyInternal = entries.every(name => INTERNAL_LEFTOVERS.has(name.toLowerCase()))
+        if (onlyInternal && !directoryStillReferenced(dir, movedResourceId) && !bundleBelongsToOtherWork(dir, movedResourceId)) {
+          for (const name of entries) fs.rmSync(path.join(dir, name), { recursive: true, force: true })
+        } else {
+          const internalName = entries.find(name => name.toLowerCase() === '.baoyi')
+          if (internalName && !directoryStillReferenced(dir, movedResourceId)) {
+            const internalDir = path.join(dir, internalName)
+            try {
+              if (!fs.readdirSync(internalDir).length) fs.rmdirSync(internalDir)
+            } catch { /* best-effort */ }
+          }
+        }
+      }
+      if (!fs.readdirSync(dir).length) {
+        fs.rmdirSync(dir)
+        // 若上一级原分组/类型目录也已完全清空，顺手一并清理（绝不越过整理根目录或保护目录）
+        tidyEmptyAncestors(path.dirname(dir))
+      }
+    } catch { // best-effort
+      /* 留着也无妨 */
+    }
+  }
+  const finish = (journal: VideoOrganizeJournal, movedResourceId: string): { ok: boolean; message: string } => {
     const moved = journal.files.filter(file => file.status === 'switched').length
     if (journal.status === 'applied') {
-      for (const dir of new Set(journal.files.filter(file => file.sourceRemoved).map(file => path.dirname(file.source)))) tidy(dir)
+      for (const dir of new Set(journal.files.filter(file => file.sourceRemoved).map(file => path.dirname(file.source)))) tidy(dir, movedResourceId)
       return { ok: true, message: `已把 ${moved} 个文件搬进新目录` }
     }
     return { ok: false, message: `部分文件未处理（已搬 ${moved} 个）：` + [...journal.conflicts, ...journal.files.filter(f => f.status === 'failed').map(f => f.error)].filter(Boolean).slice(0, 3).join('；') + '；可在「日志 / 整理记录」里重试或回退' }
@@ -143,7 +220,7 @@ export async function applyVideoLayout(d: SqlDb, ids: string[], root: string, re
   const gather = async (entry: VideoLayoutEntry, target: string) => {
     const plan = previewVideoOrganize(d, { resourceIds: [entry.resourceId], survivorId: entry.resourceId, targetDirectory: target, root: preview.root, transfer: 'move' })
     if (!plan.canOrganize) throw new Error(plan.collisions.find(c => c.scope !== 'file')?.message || '整理预览未通过')
-    return finish(await applyVideoOrganize(d, { preview: plan, mode: 'physical' }))
+    return finish(await applyVideoOrganize(d, { preview: plan, mode: 'physical' }), entry.resourceId)
   }
   save()
   for (const entry of preview.entries) {
@@ -165,6 +242,8 @@ export async function applyVideoLayout(d: SqlDb, ids: string[], root: string, re
         }
         let note = ''
         try { note = persistVideoWorkBundle(d, entry.resourceId, entry.to).warnings[0] || '' } catch (error) { note = '清单待保存：' + (error instanceof Error ? error.message : String(error)) }
+        // 整目录挪到新分组后，若原分组目录已彻底搬空，自动回收该空父目录（不越过整理根目录）
+        tidyEmptyAncestors(path.dirname(entry.from))
         const moved = '已移动整个作品目录' + (note ? '；' + note : '')
         // 目录外还有视频的，改完名接着收进来；收不进来目录改名也已经成立，下次统一移动会当「已就位 + 收文件」再试
         if (strayVideos(getVideoWorkLibrary(d, entry.resourceId), entry.to).length) {
@@ -173,7 +252,7 @@ export async function applyVideoLayout(d: SqlDb, ids: string[], root: string, re
         }
         done(entry, true, moved)
       } else if (entry.journal) {
-        const result = finish(await retryVideoOrganize(d, entry.journal))
+        const result = finish(await retryVideoOrganize(d, entry.journal), entry.resourceId)
         done(entry, result.ok, result.message)
       } else {
         const result = await gather(entry, entry.to)

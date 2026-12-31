@@ -1,9 +1,23 @@
 <script setup lang="ts">
-import { Archive, Unlink, Box, Gamepad2, Smartphone, Monitor } from 'lucide-vue-next'
+import { onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
+import { Box, Clock, Gamepad2, Heart, Monitor, Smartphone, Unlink } from 'lucide-vue-next'
 import LibrarySidebar from '@/components/library/LibrarySidebar.vue'
-import { PLAY_STATUS_LABEL, useGameStore, type GameSelection } from '@/stores/game'
-import type { PlayStatus } from '@/types'
-import { PROJECT_FILTERS } from '@/utils/game-project'
+import SidebarMotto from '@/components/library/SidebarMotto.vue'
+import { useGameStore, type GameSelection } from '@/stores/game'
+import { categoryIcon } from '@/stores/categories'
+import { useToast } from '@/composables/useToast'
+import { errorMessage } from '@/utils'
+
+const router = useRouter()
+const icons = ref<Record<string, string>>({})
+onMounted(async () => {
+  try {
+    icons.value = Object.fromEntries((await window.baoyi.categories.list('game')).map((c) => [c.name, c.icon]))
+  } catch (cause) {
+    useToast().error(errorMessage(cause))
+  }
+})
 
 const store = useGameStore()
 const emit = defineEmits<{ selected: [] }>()
@@ -11,8 +25,7 @@ function select(value: GameSelection) {
   store.select(value)
   emit('selected')
 }
-const STATUSES: PlayStatus[] = ['playing', 'unplayed', 'completed', 'shelved']
-const isActive = (kind: string, value: string) => store.activeKey === kind + ':' + value
+const isActive = (kind: string, value: string) => store.activeKey === `${kind}:${value}`
 </script>
 
 <template>
@@ -20,6 +33,7 @@ const isActive = (kind: string, value: string) => store.activeKey === kind + ':'
     class="game-sidebar"
     :all-label="$t('全部游戏')"
     :all-icon="Gamepad2"
+    :category-icon="(name) => categoryIcon(icons[name])"
     :all-count="store.counts.all"
     :active-key="store.activeKey"
     :categories="store.counts.categories.filter((c) => c.name && c.name !== '其他' && c.name !== '未分类')"
@@ -30,97 +44,87 @@ const isActive = (kind: string, value: string) => store.activeKey === kind + ':'
   >
     <template #after-all>
       <button
-        v-if="store.unavailableCount"
+        type="button"
         class="row"
+        :class="{ 'row--active': isActive('group', 'favorite') }"
+        @click="select({ kind: 'group', value: 'favorite' })"
+      >
+        <Heart :size="15" />
+        <span class="row__label">{{ $t('已收藏') }}</span>
+        <span class="row__count">{{ store.counts.favorite }}</span>
+      </button>
+      <button
+        type="button"
+        class="row"
+        :class="{ 'row--active': isActive('group', 'recent') }"
+        @click="select({ kind: 'group', value: 'recent' })"
+      >
+        <Clock :size="15" />
+        <span class="row__label">{{ $t('最近游玩') }}</span>
+        <span class="row__count">{{ store.counts.recent }}</span>
+      </button>
+      <button
+        v-if="store.unavailableCount || isActive('path', 'unavailable')"
+        type="button"
+        class="row row--warn"
         :class="{ 'row--active': isActive('path', 'unavailable') }"
         @click="select({ kind: 'path', value: 'unavailable' })"
       >
-        <Unlink :size="15" /><span class="row__label">{{ $t("路径不可用") }}</span>
+        <Unlink :size="15" />
+        <span class="row__label">{{ $t('路径不可用') }}</span>
         <span class="row__count">{{ store.unavailableCount }}</span>
       </button>
-      <template v-if="store.androidCount > 0">
-        <button
-          class="row"
-          :class="{ 'row--active': isActive('platform', 'windows') }"
-          @click="select({ kind: 'platform', value: 'windows' })"
-        >
-          <Monitor :size="15" /><span class="row__label">{{ $t("电脑游戏") }}</span>
-          <span class="row__count">{{ store.windowsCount }}</span>
-        </button>
-        <button
-          class="row"
-          :class="{ 'row--active': isActive('platform', 'android') }"
-          @click="select({ kind: 'platform', value: 'android' })"
-        >
-          <Smartphone :size="15" /><span class="row__label">{{ $t("安卓游戏") }}</span>
-          <span class="row__count">{{ store.androidCount }}</span>
-        </button>
+      <template v-if="store.androidCount > 0 || isActive('platform', 'android') || isActive('platform', 'windows')">
+        <p class="sidebar__title">{{ $t('平台') }}</p>
+        <div class="platform-tiles">
+          <button
+            type="button"
+            class="platform-tile"
+            :class="{ 'platform-tile--active': isActive('platform', 'windows') }"
+            @click="select({ kind: 'platform', value: 'windows' })"
+          >
+            <Monitor :size="14" class="platform-tile__icon" />
+            <span class="platform-tile__label">{{ $t('电脑') }}</span>
+            <span class="platform-tile__count">{{ store.windowsCount }}</span>
+          </button>
+          <button
+            type="button"
+            class="platform-tile"
+            :class="{ 'platform-tile--active': isActive('platform', 'android') }"
+            @click="select({ kind: 'platform', value: 'android' })"
+          >
+            <Smartphone :size="14" class="platform-tile__icon" />
+            <span class="platform-tile__label">{{ $t('安卓') }}</span>
+            <span class="platform-tile__count">{{ store.androidCount }}</span>
+          </button>
+        </div>
       </template>
-      <template v-if="store.projectCounts.all">
-        <p class="sidebar__title">{{ $t("精修档案") }}</p>
-        <button
-          v-for="(label, key) in PROJECT_FILTERS"
-          :key="key"
-          class="row"
-          :class="{ 'row--active': isActive('project', key) }"
-          @click="select({ kind: 'project', value: key })"
-        >
-          <span class="row__label">{{ label }}</span>
-          <span class="row__count">{{ store.projectCounts[key] }}</span>
-        </button>
-        <button class="row" :disabled="store.checkingProjects" @click="store.checkProjects()">
-          {{ store.checkingProjects ? $t('检查中…') : $t('检查资料更新') }}
-        </button>
-      </template>
-      <p class="sidebar__title">{{ $t("状态") }}</p>
+    </template>
+    <template #categories-action>
       <button
-        v-for="s in STATUSES"
-        :key="s"
-        class="row"
-        :class="{ 'row--active': isActive('status', s), 'row--empty': !store.counts.status[s] }"
-        @click="select({ kind: 'status', value: s })"
+        type="button"
+        class="sidebar__manage"
+        :aria-label="$t('管理游戏分类')"
+        @click="router.push({ name: 'settings', query: { module: 'game', tab: 'categories' } })"
       >
-        <span class="dot" :class="'dot--' + s" />
-        <span class="row__label">{{ PLAY_STATUS_LABEL[s] }}</span>
-        <span class="row__count">{{ store.counts.status[s] }}</span>
+        {{ $t('管理') }}
       </button>
     </template>
     <template #before-categories>
       <button
         v-if="store.counts.uncategorized || isActive('uncategorized', 'uncategorized')"
+        type="button"
         class="row"
         :class="{ 'row--active': isActive('uncategorized', 'uncategorized') }"
         @click="select({ kind: 'uncategorized', value: 'uncategorized' })"
       >
-        <Box :size="15" /><span class="row__label">{{ $t("未分类") }}</span>
+        <Box :size="15" />
+        <span class="row__label">{{ $t('未分类') }}</span>
         <span class="row__count">{{ store.counts.uncategorized || 0 }}</span>
       </button>
     </template>
-    <template #after-tags>
-      <p class="sidebar__title">{{ $t("存档") }}</p>
-      <button
-        v-for="(label, key) in { unbacked: $t('未备份'), backed: $t('已备份'), none: $t('未发现存档') }"
-        :key="key"
-        class="row"
-        :title="label + $t('的游戏数量')"
-        :class="{ 'row--active': isActive('save', key) }"
-        @click="select({ kind: 'save', value: key })"
-      >
-        <span class="dot" :class="'dot--save-' + key" />
-        <span class="row__label">{{ label }}</span>
-        <span class="row__count">{{ store.counts.save[key] }}</span>
-      </button>
-      <template v-if="store.counts.archived > 0">
-        <div class="sidebar__divider" />
-        <button
-          class="row"
-          :class="{ 'row--active': isActive('group', 'archived') }"
-          @click="select({ kind: 'group', value: 'archived' })"
-        >
-          <Archive :size="15" /><span class="row__label">{{ $t("已归档") }}</span>
-          <span class="row__count">{{ store.counts.archived }}</span>
-        </button>
-      </template>
+    <template #footer>
+      <SidebarMotto module="game" />
     </template>
   </LibrarySidebar>
 </template>
@@ -148,34 +152,65 @@ const isActive = (kind: string, value: string) => store.activeKey === kind + ':'
 .game-sidebar :deep(.row--active > svg) {
   color: var(--accent-ink);
 }
-.row--empty:not(.row--active) {
-  opacity: 0.55;
+.sidebar__manage {
+  font-size: 11px;
+  font-weight: 400;
+  letter-spacing: 0;
+  color: var(--text-sub);
 }
-.dot {
-  width: 8px;
-  height: 8px;
-  margin: 0 3px;
-  border-radius: 50%;
+.sidebar__manage:hover {
+  color: var(--text-main);
+}
+.platform-tiles {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 5px;
+  padding: 2px 2px 4px;
+}
+.platform-tile {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 7px;
+  border-radius: var(--radius-btn);
+  border: 1px solid var(--divider);
+  background: var(--bg-card);
+  color: var(--text-sub);
+  font-size: var(--fs-tag);
+  transition: background var(--t-fast) ease, border-color var(--t-fast) ease, color var(--t-fast) ease;
+}
+.platform-tile:hover {
+  background: var(--hover-surface);
+  border-color: var(--divider-strong);
+  color: var(--text-main);
+}
+.platform-tile--active {
+  background: var(--active-surface);
+  border-color: color-mix(in srgb, var(--accent) 48%, transparent);
+  color: var(--accent-ink);
+  font-weight: 500;
+}
+.platform-tile__icon {
   flex: none;
+  opacity: 0.85;
 }
-.dot--playing {
-  background: var(--accent);
+.platform-tile__label {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.dot--unplayed {
-  background: var(--text-faint);
+.platform-tile__count {
+  flex: none;
+  font-size: 10px;
+  color: var(--text-faint);
+  font-variant-numeric: tabular-nums;
 }
-.dot--completed,
-.dot--save-backed {
-  background: #6aa84f;
-}
-.dot--shelved {
-  background: var(--warning);
-}
-.dot--save-unbacked {
-  background: #e8913a;
-}
-.dot--save-none {
-  background: transparent;
-  box-shadow: inset 0 0 0 1.5px var(--text-faint);
+.platform-tile--active .platform-tile__count {
+  color: var(--accent-ink, var(--accent));
 }
 </style>

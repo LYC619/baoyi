@@ -30,7 +30,7 @@ withDefaults(defineProps<{ size?: number; color?: string }>(), {
       stroke-width="5"
       stroke-linecap="round"
     />
-    <circle cx="32" cy="27.5" r="8.5" :fill="color" />
+    <circle cx="32" cy="27.5" r="8.5" :fill="color === 'var(--accent)' ? 'var(--logo-core, var(--accent))' : color" />
   </svg>
 </template>
 

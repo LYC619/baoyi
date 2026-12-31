@@ -43,7 +43,7 @@ async function confirmImport() { await run(async () => {
     <template v-if="preview">
       <p>{{ $t("找到 {p0} 份，已选 {p1} 份", {p0: (preview.items.length), p1: (selected.length)}) }}</p><p v-for="warning in preview.warnings" :key="warning" class="ws-muted">{{ $systemMessage(warning) }}</p>
       <div class="scan-list"><article v-for="item in preview.items" :key="item.path">
-        <label><input v-model="selected" type="checkbox" :value="item.path" :disabled="busy || item.existing" /><span>{{ item.path }}{{ item.existing ? $t('（已入库）') : '' }}</span></label>
+        <label><input v-model="selected" type="checkbox" :value="item.path" :disabled="busy || item.existing" /><span>{{ item.path }}{{ item.existing ? $t('（已在库中）') : '' }}</span></label>
         <select v-model="choices[item.path]" :disabled="busy || item.existing" :aria-label="$t('导入分类')"><option v-for="row in store.categories" :key="row.id" :value="row.id">{{ row.name }}</option></select>
         <div v-if="suggestions[item.path]" class="suggestion"><label>{{ $t("名称") }}<input v-model="suggestions[item.path].name" :disabled="busy" /></label><label>{{ $t("作者") }}<input v-model="suggestions[item.path].author" :disabled="busy" /></label><label>{{ $t("标签") }}<input :value="suggestions[item.path].tags.join('、')" :disabled="busy" @change="suggestions[item.path].tags = ($event.target as HTMLInputElement).value.split(/[、,，]/).map(tag => tag.trim()).filter(Boolean)" /></label></div>
       </article></div>

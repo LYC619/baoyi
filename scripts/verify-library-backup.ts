@@ -27,7 +27,7 @@ const expectedTables = [
   'project_meta', 'project_sessions', 'document_meta', 'document_annotations', 'project_context', 'project_event_generation', 'project_automation', 'project_events', 'personal_records', 'resource_links', 'image_groups', 'image_meta', 'image_chapters', 'image_pages', 'image_progress', 'image_reader_state', 'image_bookmarks', 'image_download_jobs',
   'resource', 'software_meta', 'game_meta', 'game_notes', 'video_meta', 'episode', 'video_sources',
   'video_directories', 'video_assets', 'video_episode_assets', 'video_download_jobs',
-  'video_discovery_sources', 'video_discovery_marks',
+  'video_discovery_sources', 'video_discovery_marks', 'video_source_plugins', 'video_watch_history',
   'task_records', 'video_organize_journal', 'video_scan_state', 'video_scan_ignores', 'video_detached_owners', 'categories', 'tags', 'organize_plans',
   'save_backups', 'scan_units', 'pending_software', 'skip_list', 'identify_logs', 'identification_reports'
 ] as const
@@ -201,6 +201,14 @@ function seed(db: SqlDb): void {
     status: journal.status, created_at: journal.createdAt, updated_at: journal.updatedAt, data: JSON.stringify(journal) })
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('api_key', 'source-secret-NEVER-EXPORT')
   db.prepare('INSERT INTO settings (key, value) VALUES (?, ?)').run('software_scan_dirs', '["source-private-setting"]')
+  db.prepare('INSERT INTO source_cookies (source_id, origin, cookie_json, user_agent, updated_at) VALUES (?, ?, ?, ?, ?)').run(
+    'hanime', 'https://hanime1.me', '[{"name":"cf_clearance","value":"cookie-secret-NEVER-EXPORT"}]', 'UA', stamp
+  )
+  insert(db, 'video_source_plugins', {
+    id: 'plugin-demo', kind: 'js-plugin', name: '演示插件源', version: '1.0.0', enabled: 1,
+    content_rating: 'general', manifest_json: '{"id":"plugin-demo"}', code_or_config: 'export default {}',
+    storage_json: '{"k":"v"}', updated_at: stamp, created_at: stamp
+  })
 }
 
 await test('export covers exactly the real metadata tables without settings or credentials', source => {
@@ -212,11 +220,12 @@ await test('export covers exactly the real metadata tables without settings or c
   assert.equal(backup.schema_version, SCHEMA_VERSION)
   assert.ok(Number.isSafeInteger(backup.exported_at))
   assert.deepEqual(Object.keys(backup.tables).sort(), [...expectedTables].sort())
-  // Extraction runs and local discovery cover paths are disposable machine-local state.
-  assert.deepEqual(source.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT IN ('settings', 'sqlite_sequence', 'document_insight_runs', 'video_discovery_artwork') ORDER BY name").all()
+  // Extraction runs, local discovery cover paths and source cookies are machine-local/secret state.
+  assert.deepEqual(source.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT IN ('settings', 'sqlite_sequence', 'document_insight_runs', 'video_discovery_artwork', 'source_cookies') ORDER BY name").all()
     .map(r => (r as { name: string }).name), [...expectedTables].sort(), 'the current schema must have no uncovered metadata table')
   for (const table of expectedTables) assert.deepEqual(backup.tables[table], rows(source, table), table)
   assert.ok(!JSON.stringify(backup).includes('source-secret-NEVER-EXPORT'))
+  assert.ok(!JSON.stringify(backup).includes('cookie-secret-NEVER-EXPORT'))
   assert.ok(!JSON.stringify(backup).includes('source-private-setting'))
   assert.equal(databaseState(source), before)
 })
@@ -715,6 +724,58 @@ await test('classification protection survives backups and pre-16 backups still 
   for(const row of legacy.tables.software_meta)delete row.category_locked
   restoreLibraryBackup(target,legacy)
   assert.equal((target.prepare('SELECT category_locked FROM software_meta').get() as any).category_locked,0)
+})
+await test('v34 backup restore migrates region types and keeps files and tags',(source,target)=>{
+  seed(source)
+  const row=source.prepare("SELECT id,path FROM resource WHERE kind='video' LIMIT 1").get() as {id:string;path:string}
+  source.prepare("UPDATE resource SET category='华语',tags='[\"已有标签\"]' WHERE id=?").run(row.id)
+  const backup=buildLibraryBackup(source);backup.schema_version=34
+  restoreLibraryBackup(target,backup)
+  const restored=target.prepare('SELECT path,category,tags FROM resource WHERE id=?').get(row.id) as any
+  assert.equal(restored.path,row.path);assert.ok(JSON.parse(restored.tags).includes('华语'));assert.ok(JSON.parse(restored.tags).includes('已有标签'))
+  assert.ok(['电影','剧集','音频','其他'].includes(restored.category))
+  assert.equal((target.prepare("SELECT COUNT(*) n FROM categories WHERE kind='video' AND name IN ('电影','剧集','其他','音频','里番')").get() as {n:number}).n,5)
+})
+await test('v36 backup restore unarchives legacy software/game rows and validates favorite/rating/review bounds', async (source, target) => {
+  seed(source)
+  source.prepare("UPDATE resource SET is_archived = 1 WHERE kind IN ('software', 'game')").run()
+  const v36 = buildLibraryBackup(source)
+  v36.schema_version = 36
+  restoreLibraryBackup(target, v36)
+  assert.equal((target.prepare("SELECT COUNT(*) n FROM resource WHERE kind IN ('software', 'game') AND is_archived = 1").get() as { n: number }).n, 0)
+
+  const badFav = structuredClone(buildLibraryBackup(source))
+  badFav.tables.software_meta[0].favorite = 2 as unknown as number
+  rejectUnchanged(target, badFav)
+
+  const badRating = structuredClone(buildLibraryBackup(source))
+  badRating.tables.game_meta[0].rating = 9.5
+  rejectUnchanged(target, badRating)
+
+  const badReview = structuredClone(buildLibraryBackup(source))
+  badReview.tables.game_meta[0].review = 'x'.repeat(2001)
+  rejectUnchanged(target, badReview)
+
+  const { updateSoftware } = await import('../electron/kinds/software/db.ts')
+  const { listGames } = await import('../electron/kinds/game/db.ts')
+  const { gamePatch, gameQuery, softwarePatch, softwareQuery } = await import('../electron/ipc/validate.ts')
+  const gameId = (target.prepare("SELECT id FROM resource WHERE kind='game' LIMIT 1").get() as { id: string }).id
+  assert.equal(updateSoftware(target, gameId, { favorite: true, notes: 'cross-kind' }), null)
+  assert.equal((target.prepare('SELECT COUNT(*) n FROM software_meta WHERE resource_id = ?').get(gameId) as { n: number }).n, 0)
+
+  // Missing software_meta row + category patch still locks category
+  const swId = (target.prepare("SELECT id FROM resource WHERE kind='software' LIMIT 1").get() as { id: string }).id
+  target.prepare('DELETE FROM software_meta WHERE resource_id = ?').run(swId)
+  const updatedSw = updateSoftware(target, swId, { category: '工具' })
+  assert.ok(updatedSw)
+  assert.equal((target.prepare('SELECT category_locked FROM software_meta WHERE resource_id = ?').get(swId) as { category_locked: number }).category_locked, 1)
+
+  // Prototype-lookup guard in listGames + IPC boundary validators
+  assert.ok(Array.isArray(listGames(target, { sort: 'toString' as any, save: 'valueOf' as any })))
+  assert.throws(() => gameQuery({ sort: 'toString' }), /参数/)
+  assert.throws(() => gamePatch({ rating: 6 }), /参数/)
+  assert.throws(() => softwareQuery({ unused_days: -1 }), /参数/)
+  assert.throws(() => softwarePatch({ favorite: 'false' }), /参数/)
 })
 console.log(`Library backup regression (${useBetterSqlite ? 'better-sqlite3' : 'node:sqlite'}): ${passed} passed, ${failed} failed`)
 if (failed) process.exitCode = 1

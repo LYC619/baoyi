@@ -23,6 +23,7 @@ import type {
 } from '../../../src/types'
 import { getDb, postersDir } from '../../services/storage/database.ts'
 import { getSettings } from '../../services/storage/settings-store.ts'
+import { getPrivacyPolicy, isAdultVideoSourcesHidden, isResourceVisible } from '../../services/privacy/policy.ts'
 import { listCategories, tagPool } from '../../services/taxonomy/taxonomy-store.ts'
 import { saveIdentifyLog } from '../../services/storage/identify-records.ts'
 import { runAgent } from '../../services/agent/loop.ts'
@@ -55,12 +56,16 @@ import { previewVideoRemoval, applyVideoRemoval } from './management.ts'
 import { hanimeChannel, type HanimeReason } from './hentai/channel.ts'
 import { scanVideoRoot, type VideoCandidate } from './scanner.ts'
 import { buildFacts } from './facts.ts'
-import { getVideoWorkLibrary } from './library.ts'
+import { getVideoWorkLibrary, reconcileVideoDirectoryMissing } from './library.ts'
 import { readVideoListState } from './list-state.ts'
+import { clearVideoWatchHistory, listVideoWatchHistory, recordVideoWatchHistory, removeVideoWatchHistory } from './watch-history.ts'
+import { decodePosterToPngBuffer, verifyDecodableImageBuffer, verifyDecodableImageFile } from '../../services/media/artwork-files.ts'
 import { bindVideoSource, registerVideoContent, managedVideoOwner, registerLocalVideoFacts, registerVideoBundle } from './registration.ts'
-import { toVideoCode } from './hentai/selectors.ts'
+import { episodeOrigin, refreshSourceDetail } from './sources/library-detail.ts'
+import type { VideoSourceRegistry } from './sources/registry.ts'
 import { HENTAI_CATEGORY } from './taxonomy.ts'
-import { persistVideoWorkBundle, syncVideoWorkFiles } from './local-sync.ts'
+import { isRemoteVideoPath } from './remote-path.ts'
+import { buildManagedReidentifyCandidate, persistVideoWorkBundle, syncVideoWorkFiles } from './local-sync.ts'
 import { applyVideoCatalogue } from './catalogue.ts'
 import { loadVideoWork, supplementPoster } from './download/sources.ts'
 import { fillEpisodeDetails, reconcileEpisodeSlots } from './episode-details.ts'
@@ -85,6 +90,17 @@ import {
   posterSiblings,
   POSTER_EXTS
 } from './posters.ts'
+
+export interface VideoSourcePosterHook {
+  fetchImage: (sourceId: string, url: string, referer?: string) => Promise<Buffer | null>
+  fetchFreshCoverUrl?: (sourceId: string, remoteId: string) => Promise<string>
+}
+
+let sourcePosterHook: VideoSourcePosterHook | null = null
+
+export function setVideoSourcePosterHook(hook: VideoSourcePosterHook | null): void {
+  sourcePosterHook = hook
+}
 
 /** 一个条目最多几轮。事实已经很全，8 轮够用；prompt 里也写了这个数 */
 const MAX_TURNS = 10
@@ -111,21 +127,25 @@ export async function listVideoItems(query: VideoQuery = {}): Promise<VideoItem[
   const result: VideoItem[] = []
   for (let offset = 0; offset < items.length; offset += 8) {
     result.push(...await Promise.all(items.slice(offset, offset + 8).map(async item => {
-      const { metadataPending, metadataMissing, ...summary } = summaries.get(item.id)!
-      const posterPresent = await localImagePresent(item.poster_path)
-      // "资料待补齐"要说清缺的是哪一样（B3）：metadata 留作筛选大类，具体原因另列
+      const { metadataPending, metadataMissing, hasEpisodeDescription, ...summary } = summaries.get(item.id)!
+      const posterPresent = await localImagePresent(item.poster_path) || Boolean(item.storage_state === 'remote' && (item.remote_cover_url || item.poster_source))
+      const hasDescription = Boolean((item.description || item.summary || '').trim()) || hasEpisodeDescription
+      // "资料待补齐"要说清缺的是哪一样（B3）：metadata 留作筛选大类，具体原因另列，并实时核对实际简介/海报是否存在
+      const missingDescription = metadataMissing.includes('description') && !hasDescription
+      const missingPoster = metadataMissing.includes('poster') && !posterPresent
+      const otherMissing = metadataMissing.filter((key) => key !== 'description' && key !== 'poster')
       const metadata = [
         ...(item.needs_review ? ['metadata:review'] : []),
-        ...(metadataMissing.includes('description') ? ['metadata:description'] : []),
-        ...(metadataMissing.includes('poster') && !posterPresent ? ['metadata:poster'] : [])
+        ...(missingDescription ? ['metadata:description'] : []),
+        ...(missingPoster ? ['metadata:poster'] : [])
       ]
+      const hasMetadataIssue = item.needs_review || (metadataPending && (missingDescription || missingPoster || otherMissing.length > 0))
       return { ...item, ...summary,
-        pending_reasons: [...(!posterPresent ? ['poster'] : []), ...(summary.missing_files ? ['files'] : []), ...(item.needs_review || metadataPending ? ['metadata', ...metadata] : [])] }
+        pending_reasons: [...(!posterPresent ? ['poster'] : []), ...(summary.missing_files ? ['files'] : []), ...(hasMetadataIssue ? ['metadata', ...metadata] : [])] }
     })))
   }
-  const hidden = hideHentai()
-  return result.filter(item => (!hidden || item.category !== HENTAI_CATEGORY)
-    && (!query.issue || (query.issue === 'any' ? !!item.pending_reasons?.length : item.pending_reasons?.includes(query.issue)))
+  return result.filter(item =>
+    (!query.issue || (query.issue === 'any' ? !!item.pending_reasons?.length : item.pending_reasons?.includes(query.issue)))
     && (!query.local || (query.local === 'available' ? item.available_files! > 0 : query.local === 'missing' ? item.missing_files! > 0 : item.available_files === 0)))
 }
 
@@ -141,7 +161,7 @@ export const getVideoItem = (id: string): VideoItem | null => {
   return { ...item, episode_total: contents.length, episode_watched: contents.filter(episode => episode.watch_status === 'watched').length }
 }
 
-export const videoCountsOf = (): VideoCounts => videoCounts(getDb(), hideHentai())
+export const videoCountsOf = (query: VideoQuery = {}): VideoCounts => videoCounts(getDb(), hideHentai(), query)
 export const getVideoLibrary = (id: string) => {
   const library = getVideoWorkLibrary(getDb(), id)
   return { ...library, contents: library.contents.filter(registeredVideoContent) }
@@ -152,12 +172,16 @@ export const nextVideoEpisode = (id: string, season: number, episode: number): E
   nextEpisode(getDb(), id, season, episode)
 
 export function updateVideoItem(id: string, patch: Partial<VideoItem>): VideoItem | null {
-  updateVideo(getDb(), id, patch)
+  const d = getDb()
+  updateVideo(d, id, patch)
+  if (patch.description !== undefined || patch.summary !== undefined || patch.poster_path !== undefined) {
+    reconcileVideoDirectoryMissing(d, id)
+  }
   return getVideoItem(id)
 }
 
 /**
- * 撤掉几个字段的「用户改过」标记，让它们下次重扫时重新跟着刮削走。
+ * 撤掉几个字段的「用户改过」标记，让它们下次重扫时重新跟着补全资料走。
  * 传空数组 = 全撤。不改现在的值，见 `db.ts` 的 `restoreScrapedFields`。
  */
 export function restoreVideoScraped(id: string, fields: string[] = []): VideoItem | null {
@@ -175,7 +199,12 @@ export function restoreVideoScraped(id: string, fields: string[] = []): VideoIte
 export function updateVideoEpisode(episodeId: string, patch: Partial<Episode>): Episode | null {
   const d = getDb()
   const updated = updateEpisode(d, episodeId, patch)
-  if (updated) syncSeriesStatus(d, updated.resource_id)
+  if (updated) {
+    syncSeriesStatus(d, updated.resource_id)
+    if (patch.description !== undefined || patch.poster_path !== undefined) {
+      reconcileVideoDirectoryMissing(d, updated.resource_id)
+    }
+  }
   if (updated && d.prepare('SELECT resource_id FROM video_directories WHERE resource_id = ?').get(updated.resource_id)) persistVideoWorkBundle(d, updated.resource_id)
   return updated
 }
@@ -212,16 +241,30 @@ export function renumberVideoEpisodes(resourceId: string, changes: Array<{ episo
 }
 
 export async function searchVideoSource(query: string) {
+  if (isAdultVideoSourcesHidden(getPrivacyPolicy(getDb()))) throw new Error('该来源在当前隐私保护范围内不可用')
   if (typeof query !== 'string' || !query.trim() || query.length > 240) throw new Error('请输入作品名（最多 240 字）')
   return hanimeSearch(query.trim(), newBudget())
 }
 
-/** An explicit source choice affects exactly the selected episode. */
-export async function scrapeVideoEpisode(resourceId: string, episodeId = '', source = '') {
-  const d = getDb(), item = getVideo(d, resourceId)
+export async function scrapeVideoEpisode(resourceId: string, episodeId: string, registry: Pick<VideoSourceRegistry,'detail'> | null) {
+  const d = getDb(), item = getVideo(d, resourceId), policy = getPrivacyPolicy(d)
+  if (!item || !isResourceVisible(d, policy, resourceId)) throw new Error('该作品在当前范围不可用')
+  if (episodeId && getEpisode(d, episodeId)?.resource_id !== resourceId) throw new Error('单集不属于当前作品')
+  const origin = episodeOrigin(d, resourceId, episodeId)
+  if (origin.sourceId !== 'hanime' || !episodeId) {
+    if (!registry) throw new Error('来源尚未就绪，请稍后重试')
+    return refreshSourceDetail(d,registry,resourceId,episodeId)
+  }
+  return scrapeHanimeEpisode(resourceId,episodeId,origin.episodeCode || (listEpisodes(d,resourceId).length===1?origin.remoteId:''))
+}
+
+export async function scrapeHanimeEpisode(resourceId:string,episodeId:string,code:string) {
+  const d = getDb(), policy = getPrivacyPolicy(d)
+  if (isAdultVideoSourcesHidden(policy) || !isResourceVisible(d, policy, resourceId)) throw new Error('该作品在当前范围不可用')
+  const item = getVideo(d, resourceId)
   if (!item) throw new Error('作品不存在')
-  let episode = episodeId ? getEpisode(d, episodeId) : null
-  if (episodeId && episode?.resource_id !== resourceId) throw new Error('单集不属于当前作品')
+  let episode=episodeId?getEpisode(d,episodeId):null
+  if (episodeId && episode?.resource_id!==resourceId)throw new Error('单集不属于当前作品')
   const originalLibrary = getVideoWorkLibrary(d, resourceId)
   if (!episode) {
     if (originalLibrary.contents.length > 1) throw new Error('请在作品内容中选择要绑定的那一集')
@@ -231,10 +274,7 @@ export async function scrapeVideoEpisode(resourceId: string, episodeId = '', sou
   const artworkRevision = posterRevisions.get(episode?.id || resourceId) ?? 0
   const metadataStamp = (ep: Episode | null) => ep ? JSON.stringify([ep.resource_id,ep.title,ep.original_title,ep.description,ep.tags,ep.source_url,ep.published_at,ep.air_date,ep.duration_sec,ep.studio]) : ''
   const initialStamp = metadataStamp(episode)
-  const linked = episode ? d.prepare("SELECT external_id FROM video_sources WHERE episode_id = ? AND provider = 'hanime'").get(episode.id) as { external_id: string } | undefined : undefined
-  const rawSource = String(source || linked?.external_id || episode?.source_url || (!episode ? item.hanime_id : '')).trim()
-  const code = /^\d{1,20}$/.test(rawSource) ? rawSource : toVideoCode(rawSource)
-  if (!code) throw new Error('请先按片名搜索并选择来源，或填写 Hanime 视频链接')
+  if (!/^\d{1,20}$/.test(code)) throw new Error('这一集没有可用的来源，请先核对分集')
   const checkSource = () => {
     const conflict = d.prepare("SELECT resource_id,episode_id FROM video_sources WHERE provider = 'hanime' AND external_id = ? AND episode_id IS NOT NULL").all(code) as Array<{ resource_id: string; episode_id: string }>
     if (conflict.some(row => row.resource_id !== resourceId || episode && row.episode_id !== episode.id)) throw new Error('该来源已属于其他单集，请先核对或合并作品')
@@ -247,26 +287,27 @@ export async function scrapeVideoEpisode(resourceId: string, episodeId = '', sou
   checkSource()
   d.exec('SAVEPOINT episode_source')
   try {
-  if (!episode) {
     if (!episode) {
       registerVideoContent(d, { resourceId, title: item.name_zh || item.file_name, items: [{ title: details.title, order: 1,
         sources: [{ provider: 'hanime', externalId: code, scope: 'episode', pageUrl: 'https://hanime1.me/watch?v=' + code, evidence: 'confirmed' }],
         files: originalLibrary.assets.filter(a => a.role === 'video').map(a => ({ path: a.path, size: a.file_size, quality: a.quality })) }] })
       episode = listEpisodes(d, resourceId)[0]
     }
-  }
-  if (!episode) throw new Error('未找到可绑定的内容项')
-    if (source) d.prepare("DELETE FROM video_sources WHERE episode_id = ? AND provider = 'hanime'").run(episode.id)
-    bindVideoSource(d, resourceId, { provider: 'hanime', externalId: code, scope: 'episode', pageUrl: 'https://hanime1.me/watch?v=' + code, evidence: source ? 'confirmed' : 'legacy' }, episode.id)
+    if (!episode) throw new Error('未找到可绑定的内容项')
+    bindVideoSource(d, resourceId, { provider: 'hanime', externalId: code, scope: 'episode', pageUrl: 'https://hanime1.me/watch?v=' + code, evidence: 'confirmed' }, episode.id)
     updateEpisode(d, episode.id, { title: details.title, original_title: details.originalTitle, description: details.description,
       published_at: details.publishedAt || undefined, air_date: details.releaseDate || undefined, studio: details.artist || undefined,
       duration_sec: episode.duration_sec || details.durationSec || undefined,
       original_description: details.description, tags: details.tags || info.tags, poster_source: details.posterUrl,
       thumbnail_source: details.thumbnailUrl, source_url: 'https://hanime1.me/watch?v=' + code })
     d.prepare("UPDATE video_meta SET hanime_id = ? WHERE resource_id = ? AND (hanime_id = '' OR video_type = 'movie')").run(code, resourceId)
-    if (listEpisodes(d, resourceId).length === 1) updateVideo(d, resourceId, { category: HENTAI_CATEGORY, name_zh: details.title,
-      name_en: details.originalTitle, description: details.description, hanime_tags: details.tags || info.tags,
-      poster_source: details.posterUrl, thumbnail_source: details.thumbnailUrl })
+    if (listEpisodes(d, resourceId).length === 1) {
+      const locked = new Set(getVideo(d,resourceId)!.user_edited)
+      updateVideo(d, resourceId, { category: HENTAI_CATEGORY, name_zh: locked.has('name_zh') ? undefined : details.title,
+        name_en: locked.has('name_en') ? undefined : details.originalTitle, description: locked.has('description') ? undefined : details.description,
+        hanime_tags: details.tags || info.tags, poster_source: locked.has('poster_path') ? undefined : details.posterUrl,
+        thumbnail_source: details.thumbnailUrl },false)
+    }
     clearVideoScanIgnores(d, resourceId, [episode.path, ...originalLibrary.assets.filter(a => a.role === 'video' && originalLibrary.contents.length <= 1).map(a => a.path)].filter(Boolean),
       [{ provider: 'hanime', externalId: code, scope: 'episode', pageUrl: 'https://hanime1.me/watch?v='+code, evidence: 'confirmed' }])
     d.exec('RELEASE SAVEPOINT episode_source')
@@ -326,7 +367,15 @@ export async function removeVideo(id: string): Promise<void> {
 }
 
 /** Resource shape and display type are independent: never execute a media file while revealing it. */
-export async function revealVideo(id: string): Promise<boolean> { const item = getVideo(getDb(), id); if (!item?.path || !existsSync(item.path)) return false; if (fs.statSync(item.path).isDirectory()) return !(await shell.openPath(item.path)); shell.showItemInFolder(item.path); return true }
+export async function revealVideo(id: string): Promise<boolean> {
+  const item = getVideo(getDb(), id)
+  if (!item?.path) return false
+  if (isRemoteVideoPath(item.path)) throw new Error('该作品尚未下载到本地，没有本地文件可打开')
+  if (!existsSync(item.path)) return false
+  if (fs.statSync(item.path).isDirectory()) return !(await shell.openPath(item.path))
+  shell.showItemInFolder(item.path)
+  return true
+}
 
 /* ------------------------------ 播放 ------------------------------ */
 
@@ -401,6 +450,16 @@ export async function playVideoEpisode(episodeId: string): Promise<PlayOutcome> 
   const patch: Partial<Episode> = { watched_at: Date.now() }
   if (ep.watch_status === 'unwatched') patch.watch_status = 'watching'
   const updated = updateVideoEpisode(episodeId, patch)
+  try {
+    recordVideoWatchHistory(d, {
+      entryKind: 'library',
+      resourceId: ep.resource_id,
+      episodeId,
+      positionSec: updated?.position_sec ?? ep.position_sec,
+      durationSec: updated?.duration_sec ?? ep.duration_sec,
+      watchedAt: patch.watched_at
+    })
+  } catch { /* best-effort */ }
 
   return {
     ok: true,
@@ -421,6 +480,9 @@ export async function playVideo(id: string): Promise<PlayOutcome> {
   const d = getDb()
   const item = getVideo(d, id)
   if (!item) return { ok: false, message: '找不到这个条目', item: null, episode: null }
+  if (item.storage_state === 'remote' && isRemoteVideoPath(item.path)) {
+    return { ok: false, message: '该作品尚未下载到本地，请使用在线播放或先下载到本地', item, episode: null }
+  }
 
   if (item.video_type === 'series') {
     const ep = resumeEpisode(d, id)
@@ -443,7 +505,27 @@ export async function playVideo(id: string): Promise<PlayOutcome> {
   // 电影的进度记在 video_meta 上，见 schema.ts。同样只从 unwatched 抬到 watching
   const patch: Partial<VideoItem> = { last_watched_at: Date.now() }
   if (item.watch_status === 'unwatched') patch.watch_status = 'watching'
-  return { ok: true, message: '', item: updateVideo(d, id, patch) ?? item, episode: null }
+  const updated = updateVideo(d, id, patch) ?? item
+  try {
+    recordVideoWatchHistory(d, {
+      entryKind: 'library',
+      resourceId: id,
+      positionSec: updated.position_sec,
+      durationSec: updated.duration_sec,
+      watchedAt: patch.last_watched_at
+    })
+  } catch { /* best-effort */ }
+  return { ok: true, message: '', item: updated, episode: null }
+}
+
+export function listVideoHistory(scope: 'all' | 'library' | 'discover' = 'all', limit = 200) {
+  return listVideoWatchHistory(getDb(), { scope, hideHentai: hideHentai(), limit })
+}
+export function removeVideoHistory(id: string): boolean {
+  return removeVideoWatchHistory(getDb(), id)
+}
+export function clearVideoHistory(scope: 'all' | 'library' | 'discover' = 'all'): number {
+  return clearVideoWatchHistory(getDb(), { scope, hideHentai: hideHentai() })
 }
 
 /**
@@ -500,7 +582,7 @@ export function importVideoBundle(directory: string, restoreRemoved = false) {
   const registered = registerVideoBundle(getDb(), directory, restoreRemoved)
   if (restoreRemoved && registered.resourceId) {
     try { registered.warnings = [...registered.warnings || [], ...persistVideoWorkBundle(getDb(), registered.resourceId, directory).warnings] }
-    catch (error) { registered.warnings = [...registered.warnings || [], '已入库，本地清单待保存：' + String(error)] }
+    catch (error) { registered.warnings = [...registered.warnings || [], '已在库中，本地清单待保存：' + String(error)] }
   }
   return registered
 }
@@ -998,14 +1080,18 @@ export async function reidentifyVideo(
       ...p
     })
 
-  let narrow = item.source_dir || path.dirname(item.path)
-  try { narrow = fs.statSync(item.path).isDirectory() ? item.path : path.dirname(item.path) } catch { /* 后续报告文件缺失 */ }
-  const key = item.path.toLowerCase()
-  const belongs = (c: VideoCandidate): boolean => c.path.toLowerCase() === key ||
-    videoOwnerForFiles(getDb(), candidateFiles(c))?.id === id
-  let candidates = scanVideoRoot(narrow).filter(belongs)
+  const managedCandidate = buildManagedReidentifyCandidate(getDb(), id)
+  let candidates: VideoCandidate[] = managedCandidate ? [managedCandidate] : []
   if (!candidates.length) {
-    candidates = scanVideoRoot(path.dirname(narrow)).filter(belongs)
+    let narrow = item.source_dir || path.dirname(item.path)
+    try { narrow = fs.statSync(item.path).isDirectory() ? item.path : path.dirname(item.path) } catch { /* 后续报告文件缺失 */ }
+    const key = item.path.toLowerCase()
+    const belongs = (c: VideoCandidate): boolean => c.path.toLowerCase() === key ||
+      videoOwnerForFiles(getDb(), candidateFiles(c))?.id === id
+    candidates = scanVideoRoot(narrow).filter(belongs)
+    if (!candidates.length) {
+      candidates = scanVideoRoot(path.dirname(narrow)).filter(belongs)
+    }
   }
   if (!candidates.length) {
     report({ phase: 'done', processed: 1, log: '扫描找不到这个文件，可能已被移动或删除' })
@@ -1152,6 +1238,7 @@ export function setVideoPoster(id: string, source: string, manual = true): { ok:
   dropPosterFiles(id, name)
   posterRevisions.set(id, (posterRevisions.get(id) ?? 0) + 1)
   updateVideo(getDb(), id, { poster_path: target })
+  reconcileVideoDirectoryMissing(getDb(), id)
   if (manual) { const item = getVideo(getDb(), id)!; getDb().prepare('UPDATE video_meta SET user_edited = ? WHERE resource_id = ?').run(JSON.stringify([...new Set([...item.user_edited, 'poster_path'])]), id) }
   return { ok: true, message: '海报已更换' }
 }
@@ -1215,69 +1302,110 @@ async function downloadPoster(
 
   let tmp = ''
   try {
-    const useHanimeSession = (() => {
-      if (source !== 'external') return false
-      try {
-        const host = new URL(url).hostname
-        return isHanimeHost(host) || isHanimeMediaCdnHost(host)
-      } catch {
-        return false
+    const ownerItem = episodeId
+      ? (() => {
+          const ep = getEpisode(getDb(), episodeId)
+          return ep ? getVideo(getDb(), ep.resource_id) : null
+        })()
+      : getVideo(getDb(), id)
+    let rawBytes: Buffer | null = null
+    let ext = '.png'
+
+    if (source === 'external' && ownerItem?.remote_source_id && sourcePosterHook) {
+      rawBytes = await sourcePosterHook.fetchImage(ownerItem.remote_source_id, url, ownerItem.official_url || undefined)
+      if (rawBytes !== null) {
+        if (rawBytes.length === 0) return { ok: false, message: '下载到的是空文件' }
+        if (rawBytes.length > MAX_POSTER_BYTES) return { ok: false, message: '图太大了，已中止下载' }
       }
-    })()
-    const res = useHanimeSession
-      ? await fetchHanimeResource(url, { headers: { 'User-Agent': HANIME_BROWSER_UA, Referer: 'https://hanime1.me/' } })
-      : await netFetch(url)
-    if (!res.ok) return { ok: false, message: `下载失败：HTTP ${res.status}` }
-
-    const ext = extFromContentType(res.headers.get('content-type') ?? '')
-    if (!ext) return { ok: false, message: '这个地址返回的不是图片' }
-
-    const declared = Number(res.headers.get('content-length') ?? 0)
-    if (declared > MAX_POSTER_BYTES) {
-      return { ok: false, message: `图太大了（${(declared / 1024 / 1024).toFixed(1)} MB）` }
     }
-    if (!res.body) return { ok: false, message: '下载失败：没有响应内容' }
+    if (!rawBytes) {
+      const useHanimeSession = (() => {
+        if (source !== 'external') return false
+        try {
+          const host = new URL(url).hostname
+          return isHanimeHost(host) || isHanimeMediaCdnHost(host)
+        } catch {
+          return false
+        }
+      })()
+      const res = useHanimeSession
+        ? await fetchHanimeResource(url, { headers: { 'User-Agent': HANIME_BROWSER_UA, Referer: 'https://hanime1.me/' } })
+        : await netFetch(url)
+      if (!res.ok) return { ok: false, message: `下载失败：HTTP ${res.status}` }
 
-    // 显式 reader 而不是 for-await：net.fetch 回的是 web ReadableStream，
-    // 它的异步迭代支持跟运行时版本有关，reader 在哪儿都成立
-    const reader = res.body.getReader()
-    const chunks: Buffer[] = []
-    let total = 0
-    for (;;) {
-      const { done, value } = await reader.read()
-      if (done) break
-      if (!value) continue
-      total += value.byteLength
-      // 边下边数：content-length 可以撒谎，也可以干脆不给
-      if (total > MAX_POSTER_BYTES) {
-        await reader.cancel().catch(() => { /* best-effort */ })
-        return { ok: false, message: '图太大了，已中止下载' }
+      const detectedExt = extFromContentType(res.headers.get('content-type') ?? '')
+      if (!detectedExt) return { ok: false, message: '这个地址返回的不是图片' }
+      ext = detectedExt
+
+      const declared = Number(res.headers.get('content-length') ?? 0)
+      if (declared > MAX_POSTER_BYTES) {
+        return { ok: false, message: `图太大了（${(declared / 1024 / 1024).toFixed(1)} MB）` }
       }
-      chunks.push(Buffer.from(value))
+      if (!res.body) return { ok: false, message: '下载失败：没有响应内容' }
+
+      // 显式 reader 而不是 for-await：net.fetch 回的是 web ReadableStream，
+      // 它的异步迭代支持跟运行时版本有关，reader 在哪儿都成立
+      const reader = res.body.getReader()
+      const chunks: Buffer[] = []
+      let total = 0
+      for (;;) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value) continue
+        total += value.byteLength
+        // 边下边数：content-length 可以撒谎，也可以干脆不给
+        if (total > MAX_POSTER_BYTES) {
+          await reader.cancel().catch(() => { /* best-effort */ })
+          return { ok: false, message: '图太大了，已中止下载' }
+        }
+        chunks.push(Buffer.from(value))
+      }
+      if (total === 0) return { ok: false, message: '下载到的是空文件' }
+      rawBytes = Buffer.concat(chunks)
     }
-    if (total === 0) return { ok: false, message: '下载到的是空文件' }
 
     if ((posterRevisions.get(id) ?? 0) !== revision) return { ok: false, message: '封面已被手动更新，已保留新选择' }
+
+    // 所有外部封面落盘前统一做可解码校验（防止加密密文、1x1 占位像素或损坏文件写库）
+    const requireMinEdge = episodeId || role === 'thumbnail' || cacheOnly ? 64 : 32
+    let pngData: { png: Buffer; width: number; height: number }
+    try {
+      pngData = await decodePosterToPngBuffer(rawBytes, requireMinEdge)
+    } catch {
+      const check = await verifyDecodableImageBuffer(rawBytes, requireMinEdge)
+      if (!check.ok) return { ok: false, message: check.message || '下载到的封面无法解码，未写入资料库' }
+      const fallback = nativeImage.createFromBuffer(rawBytes)
+      if (fallback.isEmpty() || fallback.getSize().width < requireMinEdge || fallback.getSize().height < requireMinEdge) {
+        return { ok: false, message: '下载到的封面无法解码，未写入资料库' }
+      }
+      pngData = { png: fallback.toPNG(), ...fallback.getSize() }
+    }
+
     if (episodeId || role === 'thumbnail' || cacheOnly) {
       if (episodeId ? !getEpisode(getDb(), episodeId) : !getVideo(getDb(), id)) return { ok: false, message: '条目已不存在' }
-      const decoded = nativeImage.createFromBuffer(Buffer.concat(chunks))
-      if (decoded.isEmpty() || decoded.getSize().width < 64 || decoded.getSize().height < 64) return { ok: false, message: '单集封面无法解码或尺寸过小' }
       const owner = episodeId ? getEpisode(getDb(), episodeId)!.resource_id : id
       const artworkDir = artworkDirFor(getDb(), owner, postersDir)
       fs.mkdirSync(artworkDir, { recursive: true })
-      const destination = path.join(artworkDir, createHash('sha256').update(Buffer.concat(chunks)).digest('hex').slice(0, 24) + '.png')
-      if (!fs.existsSync(destination)) atomicWrite(destination, decoded.toPNG())
-      const image = { path: destination, url, ...decoded.getSize() }
+      const destination = path.join(artworkDir, createHash('sha256').update(rawBytes).digest('hex').slice(0, 24) + '.png')
+      if (!fs.existsSync(destination)) atomicWrite(destination, pngData.png)
+      const image = { path: destination, url, width: pngData.width, height: pngData.height }
       if (cacheOnly) return { ok: true, message: '图片已读取', image }
       getDb().prepare(episodeId ? `UPDATE episode SET ${role}_path = ?, ${role}_source = ? WHERE id = ?`
         : `UPDATE video_meta SET ${role}_path = ?, ${role}_source = ? WHERE resource_id = ?`).run(destination, url, episodeId || id)
       return { ok: true, message: role === 'poster' ? '单集封面已保存' : '预览图已保存', image }
     }
     if (!getVideo(getDb(), id)) return { ok: false, message: '条目已被删除' }
-    tmp = path.join(app.getPath('temp'), `baoyi-poster-${id}-${randomUUID()}${ext}`)
-    fs.writeFileSync(tmp, Buffer.concat(chunks))
+    // 对经来源解密或 WebP 等非标准图统一转存为 .png，保证渲染层与外部工具稳定读取
+    const usePng = Boolean(ownerItem?.remote_source_id) || ext === '.webp' || ext === '.avif'
+    tmp = path.join(app.getPath('temp'), `baoyi-poster-${id}-${randomUUID()}${usePng ? '.png' : ext}`)
+    fs.writeFileSync(tmp, usePng ? pngData.png : rawBytes)
     const installed = setVideoPoster(id, tmp, false)
-    if (installed.ok) getDb().prepare('UPDATE video_meta SET poster_source=? WHERE resource_id=?').run(url,id)
+    if (installed.ok) {
+      getDb().prepare('UPDATE video_meta SET poster_source=? WHERE resource_id=?').run(url, id)
+      if (getDb().prepare('SELECT resource_id FROM video_directories WHERE resource_id = ?').get(id)) {
+        try { persistVideoWorkBundle(getDb(), id) } catch { /* best-effort */ }
+      }
+    }
     return installed
   } catch (err: any) {
     const msg = err?.name === 'TimeoutError' ? '下载超时' : (err?.message ?? '未知错误')
@@ -1300,7 +1428,7 @@ async function downloadPoster(
  *   1. 已经是本地文件了就什么都不做 —— 那可能是用户自己挑的，重来一次会冲掉；
  *   2. 同目录的 `poster.jpg` / `folder.jpg` 那一类。免费、瞬间、离线可用，
  *      而且用户自己整理过的片库里这张图往往比 TMDB 那张更合他的意；
-   *   3. 刮削时记下的 TMDB 相对路径，拼上配置里的图片域名下载；Hanime
+   *   3. 补全资料时记下的 TMDB 相对路径，拼上配置里的图片域名下载；Hanime
    *      远程封面则走 Hanime 专用网络会话。
  *
  * 走不通就老实说走不通，不静默返回一个成功 —— 界面上那句「没找到海报，
@@ -1350,12 +1478,20 @@ async function fetchPosterOnce(
   const item = getVideo(getDb(), id)
   if (!item) return { ok: false, message: '找不到这个条目', changed: false }
 
-  // 已经装好了。**不是「已经非空了」** —— 刮削阶段这一列存的是 TMDB 的相对路径，
-  // 那种值在界面上是张破图，正是这个函数要来收拾的
-  const localPortrait = (() => { try { const size = nativeImage.createFromPath(item.poster_path).getSize(); return size.width >= 64 && size.height > size.width * 1.05 } catch { return false } })()
-  const havePoster = isLocalPoster(item.poster_path) && existsSync(item.poster_path)
+  // 已经装好了。**不是「已经非空了」** —— 除了过滤 TMDB 相对路径，还要验证本地文件可解码，
+  // 防止此前写入的未解密密文或破图把「重新获取海报」挡住（VF-01）。
+  const posterCheck =
+    isLocalPoster(item.poster_path) && existsSync(item.poster_path)
+      ? await verifyDecodableImageFile(item.poster_path, 32)
+      : { ok: false, width: 0, height: 0, message: '' }
+  const havePoster = posterCheck.ok
+  const localPortrait = havePoster && posterCheck.width >= 64 && posterCheck.height > posterCheck.width * 1.05
   const keepPoster = havePoster && (localPortrait || item.user_edited.includes('poster_path'))
-  const haveThumbnail = !!item.thumbnail_path && isLocalPoster(item.thumbnail_path) && existsSync(item.thumbnail_path)
+  const haveThumbnail =
+    !!item.thumbnail_path &&
+    isLocalPoster(item.thumbnail_path) &&
+    existsSync(item.thumbnail_path) &&
+    (await verifyDecodableImageFile(item.thumbnail_path)).ok
   if (havePoster && (!item.hanime_id || keepPoster && haveThumbnail)) {
     return { ok: true, message: '已经有海报了', changed: false }
   }
@@ -1371,13 +1507,13 @@ async function fetchPosterOnce(
   }
   const baseName = item.video_type === 'series'  ? path.basename(item.path) : item.file_name
   const sidecar = pickSidecarPoster(imagesBesideVideo(item), baseName)
-  if (sidecar) {
+  if (sidecar && (await verifyDecodableImageFile(sidecar)).ok) {
     const r = setVideoPoster(id, sidecar)
     if (r.ok) return { ok: true, message: '用了同目录里的海报图', changed: true }
     // 拷贝失败（权限、盘满）不该让联网那条路也不许走
   }
 
-  let rel = item.poster_source || (!isLocalPoster(item.poster_path) ? item.poster_path : '')
+  let rel = item.poster_source || item.remote_cover_url || (!isLocalPoster(item.poster_path) ? item.poster_path : '')
   const revision = posterRevisions.get(id) ?? 0
   const download = (source: string) => isRemotePoster(source)
     ? downloadPoster(id, source, 'external', revision)
@@ -1406,6 +1542,8 @@ async function fetchPosterOnce(
         fresh = hits.find(hit => hit.videoCode === item.hanime_id)?.coverUrl ?? ''
       } catch { /* 搜索失败仍可凭精确 ID 取详情 */ }
       if (!fresh) fresh = (await hanimeDetail(item.hanime_id, budget))?.coverUrl ?? ''
+    } else if (item.remote_source_id && item.remote_id && sourcePosterHook?.fetchFreshCoverUrl) {
+      fresh = await sourcePosterHook.fetchFreshCoverUrl(item.remote_source_id, item.remote_id)
     } else if (item.tmdb_id && tmdbAvailable(getSettings(getDb()).tmdb)) {
       fresh = (await tmdbDetail(getSettings(getDb()).tmdb, item.video_type === 'series' ? 'tv' : 'movie', Number(item.tmdb_id)))?.poster_path ?? ''
     }

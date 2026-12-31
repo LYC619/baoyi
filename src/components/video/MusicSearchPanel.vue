@@ -185,7 +185,7 @@ async function cancel(id: string) {
         :aria-label="$t('下载 ') + track.title"
         @click="download(track)"
       >
-        <Download :size="15" />{{ completedJob(track.key) ? $t('已入库') : $t('下载') }}
+        <Download :size="15" />{{ completedJob(track.key) ? $t('已在库中') : $t('下载') }}
       </button>
     </article>
     <div v-if="rows.length || page > 1" class="music-pages">
@@ -235,7 +235,7 @@ async function cancel(id: string) {
 .music-job { display: grid; gap: 6px; font-size: 12px; padding: 12px 0; border-bottom: 1px solid var(--divider); }
 .music-job-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .music-job span { color: var(--text-sub); overflow-wrap: anywhere; }
-.music-job progress { width: 100%; accent-color: var(--accent); }
+.music-job progress { width: 100%; accent-color: var(--accent-ink); }
 details { margin-top: 18px; }
 summary { cursor: pointer; font-size: 13px; }
 .music-search button, .music-row button, .music-job-head button { display: inline-flex; align-items: center; gap: 6px; }

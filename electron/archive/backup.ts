@@ -3,7 +3,8 @@ import path from 'node:path'
 import {execFileSync} from 'node:child_process'
 import {randomUUID} from 'node:crypto'
 import {app} from 'electron'
-export const assistantDirectory=()=>path.join(app.getPath('userData'),'archive-assistant')
+import {vaultDir} from '../services/storage/database.ts'
+export const assistantDirectory=()=>path.join(vaultDir(),'archive-assistant')
 function command(method:'export'|'stage',input?:unknown){
   const python=path.join(app.isPackaged?process.resourcesPath:app.getAppPath(),app.isPackaged?'hermes-runtime':'output/hermes-runtime','python/python.exe')
   const script=path.join(app.isPackaged?process.resourcesPath:app.getAppPath(),app.isPackaged?'hermes/state.py':'resources/hermes/state.py')
@@ -15,11 +16,11 @@ export function stageAssistantState(input:unknown):string{
   if(input)return command('stage',input).stage
   // A pre-assistant backup represents empty assistant state. Keep the current
   // history in recovery, instead of mixing it with a different restored library.
-  const stage=path.join(app.getPath('userData'),'archive-assistant-restore-'+randomUUID())
+  const stage=path.join(vaultDir(),'archive-assistant-restore-'+randomUUID())
   fs.mkdirSync(stage);return stage
 }
 export function discardAssistantStage(stage:string|undefined){
-  if(stage&&path.dirname(stage)===app.getPath('userData')&&path.basename(stage).startsWith('archive-assistant-restore-'))fs.rmSync(stage,{recursive:true,force:true})
+  if(stage&&path.dirname(stage)===vaultDir()&&path.basename(stage).startsWith('archive-assistant-restore-'))fs.rmSync(stage,{recursive:true,force:true})
 }
 /** Keep the original directory as a recoverable pre-restore snapshot. */
 export function installAssistantState(stage:string,recovery:string){

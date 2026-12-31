@@ -47,9 +47,9 @@ export function useVideoAgentOrganize() {
       analysisLog.value = plan.value.log
       groupIds.value = plan.value.groups.filter(group => plan.value!.actions.transfer === 'none' ? group.preview.canMerge : group.preview.canOrganize).map(group => group.id)
       for (const warning of plan.value.warnings) tasks.log(taskId, 'warn', warning)
-      tasks.log(taskId, 'info', tr("分组分析消耗 {p0} tokens", {p0: (plan.value.tokens.toLocaleString(appLocale.value))}))
+      tasks.log(taskId, 'info', tr("合集分析消耗 {p0} tokens", {p0: (plan.value.tokens.toLocaleString(appLocale.value))}))
       tasks.finish(taskId, plan.value.groupingStatus === 'failed' ? 'failed' : 'success', plan.value.groupingStatus === 'failed'
-        ? tr("分组分析未完成，可重新生成预览或继续补封面、补资料")
+        ? tr("合集分析未完成，可重新生成预览或继续补封面、补资料")
         : plan.value.warnings.length ? tr('已生成 {p0} 个合集建议，部分分组有提示，请查看后确认', { p0: plan.value.groups.length }) : tr('已生成 {p0} 个合集建议，等待确认', { p0: plan.value.groups.length }))
     }),
     run: () => perform('run', async () => {

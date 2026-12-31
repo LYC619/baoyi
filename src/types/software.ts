@@ -81,6 +81,7 @@ export interface SoftwareItem {
   last_used_at: number
   use_count: number
   is_archived: boolean
+  favorite: boolean
   /**
    * 外部活跃时间：软件目录里配置文件的最新 mtime（读不到配置时退回 exe 的 mtime）。
    * 用来回答「抱一之前你有没有在用它」，见 electron/services/activity.ts。
@@ -188,6 +189,8 @@ export interface Category {
   description: string
   icon: string
   sort_order: number
+  /** 是否出现在「全部」视图中（目前用于影视类型，默认 true；里番与音频默认 false） */
+  show_in_all?: boolean
 }
 
 /**
@@ -211,7 +214,7 @@ export interface Tag {
 }
 
 /** 侧边栏虚拟分组标识 */
-export type VirtualGroup = 'all' | 'archived' | 'unused' | 'pending' | 'portable'
+export type VirtualGroup = 'all' | 'favorite' | 'recent' | 'archived' | 'unused' | 'pending' | 'portable' | 'unavailable'
 
 export interface SoftwareQuery {
   keyword?: string
@@ -219,12 +222,19 @@ export interface SoftwareQuery {
   tag?: string
   mastery?: MasteryLevel
   group?: VirtualGroup
+  favorite?: boolean
+  recent?: boolean
+  portable?: boolean
+  unused?: boolean
+  pending?: boolean
   unused_days?: number
   sort?: 'recent' | 'name' | 'count' | 'added'
 }
 
 export interface SidebarCounts {
   all: number
+  favorite: number
+  recent: number
   archived: number
   unused: number
   /** 待补全的软件条目数 —— 侧边栏「待识别」分组点进去看到的就是这些 */

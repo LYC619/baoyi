@@ -108,7 +108,7 @@ try{
  })
  await check('existing manual timeline and assistant draft survive workbench navigation',async()=>{
   await route('/project/'+a.id+'?tab=timeline');await page.locator('.timeline>.ws-header').getByRole('button',{name:'记一笔',exact:true}).click();await page.getByLabel('一句话记录',{exact:true}).fill('工作台优化验收记录');await page.getByLabel('经过与结果',{exact:true}).fill('隔离资料，验证既有日志仍可保存。');await page.getByRole('button',{name:'保存记录',exact:true}).click();await page.getByRole('dialog').waitFor({state:'hidden'});await page.locator('.timeline-event h3').filter({hasText:'工作台优化验收记录'}).waitFor()
-  await page.getByRole('button',{name:'打开归档助理',exact:true}).click();await page.getByLabel('给归档助理发消息').fill('尚未发送的本地草稿');await page.getByRole('button',{name:'收起归档助理',exact:true}).click();await page.getByRole('tab',{name:'工作区概览',exact:true}).click();await page.getByRole('button',{name:'打开归档助理',exact:true}).click();assert.equal(await page.getByLabel('给归档助理发消息').inputValue(),'尚未发送的本地草稿');await page.getByRole('button',{name:'收起归档助理',exact:true}).click()
+  await page.locator('.pj-detail').getByRole('button',{name:'归档助理',exact:true}).click();await page.getByLabel('给归档助理发消息').fill('尚未发送的本地草稿');await page.getByRole('button',{name:'收起归档助理',exact:true}).click();await page.getByRole('tab',{name:'工作区概览',exact:true}).click();await page.locator('.pj-detail').getByRole('button',{name:'归档助理',exact:true}).click();assert.equal(await page.getByLabel('给归档助理发消息').inputValue(),'尚未发送的本地草稿');await page.getByRole('button',{name:'收起归档助理',exact:true}).click()
  })
  await check('quick notes merge untouched fields and preserve drafts on same-field conflicts',async()=>{
   await route('/project/'+a.id+'?tab=overview')

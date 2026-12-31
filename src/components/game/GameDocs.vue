@@ -703,7 +703,7 @@ onBeforeUnmount(() => {
 .sheet-tab.active {
   background: var(--active-surface);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 .pdf-stream {
   display: flex;

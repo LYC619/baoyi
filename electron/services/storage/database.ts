@@ -13,15 +13,49 @@ import { migratePosterStorage, resolvePosterDirectory } from '../media/poster-st
 import { migrateArtworkIntoLibrary } from '../media/artwork-migration.ts'
 import { pruneStrayPlaceholders } from '../../kinds/video/catalogue.ts'
 import { isPortable } from './portable.ts'
+import { healCrossMachineVaultAssetPaths, resolveVaultDirectory, type VaultResolution } from './vault.ts'
 import type { DataStats } from '../../../src/types/index.ts'
 import { getSettings } from './settings-store.ts'
+import { getPrivacyPolicy, resourcePrivacySql } from '../privacy/policy.ts'
 
 let db: Database.Database | null = null
+let shuttingDown = false
+let lockedVault: VaultResolution | null = null
 
 let posterDirectory = ''
 
+export function isExplicitUserData(): boolean {
+  return app.commandLine.hasSwitch('user-data-dir') || !!process.env.BAOYI_TEST_DATA_DIR || !!process.env.BAOYI_USER_DATA_DIR
+}
+
+/** 启动首次解析并锁死本次进程的活动 Vault 目录，避免迁移/绑定后在重启前发生脑裂 */
+export function resolveActiveVault(): VaultResolution {
+  if (!lockedVault) {
+    lockedVault = resolveVaultDirectory(app.getPath('userData'), {
+      explicitUserData: isExplicitUserData(),
+      portable: isPortable()
+    })
+  }
+  return lockedVault
+}
+
+/** 当前进程锁定的活动资料库目录（Vault）：迁移/绑定仅写入 bootstrap.json，待重启后生效 */
+export function vaultDir(): string {
+  return resolveActiveVault().vaultDir
+}
+
+/** 用户在离线弹窗中显式选择切回默认目录后，解除本次进程的离线锁定状态 */
+export function resetActiveVaultLock(): void {
+  lockedVault = null
+}
+
+/** 退出阶段开启关闭闸门，禁止迟到异步回调再次打开 SQLite 句柄 */
+export function markDbShuttingDown(): void {
+  shuttingDown = true
+}
+
 export function iconsDir(): string {
-  const dir = path.join(app.getPath('userData'), 'icons')
+  const dir = path.join(vaultDir(), 'icons')
   fs.mkdirSync(dir, { recursive: true })
   return dir
 }
@@ -34,7 +68,7 @@ export function iconsDir(): string {
  * 一张图，性质是**资产**。混在一起的话，「清空图标缓存」会顺手把他挑的封面全删了。
  */
 export function coversDir(): string {
-  const dir = path.join(app.getPath('userData'), 'covers')
+  const dir = path.join(vaultDir(), 'covers')
   fs.mkdirSync(dir, { recursive: true })
   return dir
 }
@@ -49,7 +83,7 @@ export function coversDir(): string {
  * 挑的海报一起删掉。单独一个目录，两种清理都有明确边界。
  */
 export function postersDir(): string {
-  const dir = path.join(app.getPath('userData'), 'posters')
+  const dir = path.join(vaultDir(), 'posters')
   fs.mkdirSync(dir, { recursive: true })
   return dir
 }
@@ -76,7 +110,7 @@ function legacyProjectPostersDir(): string {
  */
 export function resolveSaveBackupRoot(): string {
   const configured = getSettings(getDb()).save_backup_root.trim()
-  return configured || path.join(app.getPath('userData'), 'save-backups')
+  return configured || path.join(vaultDir(), 'save-backups')
 }
 
 export function saveBackupRoot(): string {
@@ -87,7 +121,9 @@ export function saveBackupRoot(): string {
 
 // Chromium needs these two non-secret options before the OS key vault is ready.
 export function readStartupNetworkSettings(): { hanime_builtin_hosts?: boolean; image_builtin_hosts?: boolean; hanime_hosts_active_ip?: string; builtin_cloudflare_ips?: string[]; builtin_custom_ips?: string } {
-  const file = path.join(app.getPath('userData'), 'baoyi.db')
+  const resolution = resolveActiveVault()
+  if (resolution.offlineVaultPath) return {}
+  const file = path.join(resolution.vaultDir, 'baoyi.db')
   if (!fs.existsSync(file)) return {}
   const probe = new Database(file, { readonly: true, fileMustExist: true })
   try {
@@ -99,7 +135,12 @@ export function readStartupNetworkSettings(): { hanime_builtin_hosts?: boolean; 
 
 export function getDb(): Database.Database {
   if (db) return db
-  const file = path.join(app.getPath('userData'), 'baoyi.db')
+  if (shuttingDown) throw new Error('应用正在退出，资料库已关闭')
+  const resolution = resolveActiveVault()
+  if (resolution.offlineVaultPath) {
+    throw new Error(`外部资料库目录当前不可用：${resolution.offlineVaultPath}`)
+  }
+  const file = path.join(resolution.vaultDir, 'baoyi.db')
   fs.mkdirSync(path.dirname(file), { recursive: true })
   db = openUpgradedDatabase({
     file, version: app.getVersion(), targetSchema: SCHEMA_VERSION,
@@ -112,6 +153,10 @@ export function getDb(): Database.Database {
       connection.exec(VIDEO_JOBS_SQL)
     }
   })
+  try {
+    const healed = healCrossMachineVaultAssetPaths(db, resolution.vaultDir)
+    if (healed) console.log(`[抱一] 已自动重绑 ${healed} 条跨设备资料库资产路径至 ${resolution.vaultDir}`)
+  } catch (cause) { console.error('[抱一] 跨设备资产路径重绑未完成：', cause) }
   try {
     const pruned = pruneStrayPlaceholders(db)
     if (pruned) console.log(`[抱一] 已清理 ${pruned} 条不属于同系列的占位集（播放列表带来的、本地没有文件的集）`)
@@ -129,7 +174,7 @@ export function getDb(): Database.Database {
     try { const parsed = JSON.parse(row?.value ?? '[]'); if (Array.isArray(parsed)) scanRoots = parsed.filter((v): v is string => typeof v === 'string') } catch { /* 坏值当没有 */ }
     const migration = migrateArtworkIntoLibrary(db, {
       cacheDirs: [postersDir(), legacyProjectPostersDir()], fallbackDir: postersDir(),
-      recoveryRoot: app.getPath('userData'), scanRoots, orphanStrategy: 'count'
+      recoveryRoot: resolution.vaultDir, scanRoots, orphanStrategy: 'count'
     })
     if (migration.moved || migration.relinked || migration.removed) console.log(`[抱一] 影视图片已归位到作品目录：搬入 ${migration.moved} 张，改指向 ${migration.relinked} 处，清理缓存 ${migration.removed} 张，留在缓存 ${migration.keptInCache} 处`)
     if (migration.orphans) console.log(`[抱一] 保留 ${migration.orphans} 张无引用海报，启动时不扫描影视库查重：${postersDir()}`)
@@ -178,19 +223,25 @@ function dirUsage(dir: string): { count: number; bytes: number } {
 
 export function dataStats(): DataStats {
   const d = getDb()
-  const one = (sql: string) => (d.prepare(sql).get() as { n: number }).n
-  const dbFile = path.join(app.getPath('userData'), 'baoyi.db')
+  const policy = getPrivacyPolicy(d)
+  const vis = resourcePrivacySql(policy, 'r')
+  const countKind = (kind: string, extra = '') =>
+    (d.prepare(`SELECT COUNT(*) AS n FROM resource r WHERE r.kind = ? AND ${vis.sql}${extra}`).get(kind, ...vis.params) as { n: number }).n
+  const one = (sql: string, ...params: unknown[]) => (d.prepare(sql).get(...params) as { n: number }).n
+  const dbFile = path.join(vaultDir(), 'baoyi.db')
 
   const icons = dirUsage(iconsDir())
   const covers = dirUsage(coversDir())
   const posters = dirUsage(postersDir())
 
   return {
-    software: one('SELECT COUNT(*) AS n FROM software'),
-    games: one('SELECT COUNT(*) AS n FROM game'),
-    videos: one('SELECT COUNT(*) AS n FROM video'),
-    episodes: one('SELECT COUNT(*) AS n FROM episode'),
-    units: one('SELECT COUNT(*) AS n FROM scan_units'),
+    software: countKind('software'),
+    games: countKind('game'),
+    videos: countKind('video'),
+    images: countKind('image'),
+    documents: countKind('document', " AND NOT EXISTS (SELECT 1 FROM document_recycle x WHERE x.resource_id = r.id AND x.state != 'restored')"),
+    episodes: one(`SELECT COUNT(*) AS n FROM episode e JOIN resource r ON r.id = e.resource_id WHERE r.kind = 'video' AND ${vis.sql}`, ...vis.params),
+    units: policy.enabled && policy.rules.hidden_modules.includes('software') ? 0 : one('SELECT COUNT(*) AS n FROM scan_units'),
     logs: one('SELECT COUNT(*) AS n FROM identify_logs'),
     dbBytes: fileSize(dbFile) + fileSize(`${dbFile}-wal`),
     icons: icons.count,
@@ -338,6 +389,7 @@ export function resetData(mode: 'library' | 'all'): ResetSummary {
     d.prepare('DELETE FROM organize_plans').run()
     d.prepare('DELETE FROM video_organize_journal').run()
     d.prepare('DELETE FROM video_download_jobs').run()
+    d.prepare('DELETE FROM video_watch_history').run()
     d.prepare('DELETE FROM image_download_jobs').run()
     d.prepare('DELETE FROM task_records').run()
     if (mode === 'all') {

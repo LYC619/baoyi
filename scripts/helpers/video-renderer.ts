@@ -97,6 +97,12 @@ window.baoyi = {
     searchSource: async query => { calls.push(['search-source',query]); return [{ videoCode: '200', title: '匹配来源示例', coverUrl: '' }] },
     scrapeEpisode: async (id, episodeId, source) => { calls.push(['bind-source',id,episodeId,source]); const target = id === 'no-source' ? noSource : work; target.hanime_id = /(?:v=)?(\d+)$/.exec(source)?.[1] || ''; return { item: clone(target), episode: null, warnings: [] } },
     syncFiles: async id => ({ library: clone(libraries[id]), itemsAdded: 0, filesAdded: 0, pathsRepaired: 0, duplicatesMerged: 0, warnings: [], message: '检查完成：新增 0 个视频' }),
+    onProgressChanged: () => () => {},
+    sources: {
+      list: async()=>[{id:'hanime',name:'示例来源',enabled:true}],
+      detail: async()=>({episodes:contents.map((e,i)=>({id:String(i+1),episode:i+1,title:e.title}))}),
+      playback:async()=>({qualities:[{label:'720p'}]})
+    },
     onLibraryChanged: cb => { libraryListeners.add(cb); return () => libraryListeners.delete(cb) },
     prepareDownload: async input => { calls.push(['prepare', input]); if (input.resourceId === 'no-source' && !noSource.hanime_id && !input.url) throw new Error('此作品没有来源编号，请补充来源链接'); return { ...clone(draft), ...(input.resourceId ? { resourceId: input.resourceId, title: work.name_zh, directory: work.path, bound: true } : {}) } },
     pickDownloadRoot: async () => ({ ...clone(draft), root: 'E:/Fixture', directory: 'E:/Fixture/新链接作品' }),
@@ -138,6 +144,7 @@ const app = createApp({ setup: () => () => h('div', { style: 'height:100vh;displ
   h('header', { style: 'height:38px;min-height:38px;display:flex;justify-content:flex-end' }, [h(TaskCenter)]),
   h(RouterView, null, { default: ({ Component, route }) => h(Transition, { name: 'page', mode: 'out-in' }, () => Component ? h(Component, { key: route.meta.remountOnId ? String(route.params.id) : undefined, class: 'app__view' }) : null) })
 ]) })
+window.baoyi.categories={list:async()=>['电影','剧集','纪录片','其他'].map(name=>({name,id:name,icon:'film'}))}
 app.use(pinia).use(router)
 await router.isReady()
 document.documentElement.dataset.theme = 'light'

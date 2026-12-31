@@ -303,7 +303,7 @@ function follow(e: MouseEvent) {
 }
 
 .user .speaker {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .user-text {
@@ -324,7 +324,7 @@ function follow(e: MouseEvent) {
 }
 
 .prose :deep(a) {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -452,7 +452,7 @@ function follow(e: MouseEvent) {
 }
 
 .tasks .in_progress {
-  color: var(--accent);
+  color: var(--accent-ink, var(--accent));
 }
 
 .task-dot {
