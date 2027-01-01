@@ -18,12 +18,11 @@ import { readExternalActiveAt } from './activity.ts'
 import { mapCategory } from '../taxonomy/taxonomy.ts'
 import type { Category, TagSource } from '../../../src/types'
 import { zhSearchKey } from '../../../src/utils/zh.ts'
-import { SKILL_TABLES_SQL } from '../../workspace/skill-profiles.ts'
 import { WORKSPACE_TABLES_SQL, migrateProjectContext } from '../../workspace/schema.ts'
 import { ensureArchiveSchema } from '../../archive/schema.ts'
-import { PROJECT_LAUNCH_SQL } from '../../kinds/project/launch-profiles.ts'
 import { DOCUMENT_INSIGHT_SQL } from '../../workspace/document-insight-schema.ts'
 import { DOCUMENT_TABLES_SQL, migrateDocumentSchema } from '../../kinds/document/index.ts'
+import { backfillLockedFieldsFromLegacy } from './field-locks.ts'
 
 /**
  * 库结构 / 内置数据的版本。
@@ -32,7 +31,7 @@ import { DOCUMENT_TABLES_SQL, migrateDocumentSchema } from '../../kinds/document
  * 0.4 要再换一次分类体系，没有列可以拿来当标记了。于是显式记一个数字，
  * 存在 settings 表里（下划线开头的键不会出现在 AppSettings 里，见 getSettings）。
  */
-export const SCHEMA_VERSION = 37
+export const SCHEMA_VERSION = 39
 export const SCHEMA_KEY = '_schema'
 
 /* --------------------------- 最小 SQL 接口 --------------------------- */
@@ -103,7 +102,9 @@ export const TABLES_SQL = `
     is_archived INTEGER DEFAULT 0,
 
     -- 资源目录里配置文件的最新 mtime，见 services/activity.ts
-    external_active_at INTEGER DEFAULT 0
+    external_active_at INTEGER DEFAULT 0,
+    -- 全品类统一的人工编辑保护字段（JSON 字符串数组），见 services/storage/field-locks.ts
+    locked_fields TEXT NOT NULL DEFAULT '[]'
   );
 
   -- 分类。kind 把每个品类的分类体系隔开 —— 「开发工具」是软件的格子，
@@ -349,10 +350,8 @@ export function initSchema(d: SqlDb, kinds: KindLike[] = []): void {
   // These tables also exist in minimal database fixtures and metadata restore.
   d.exec(DOCUMENT_TABLES_SQL)
   d.exec(WORKSPACE_TABLES_SQL)
-  d.exec(PROJECT_LAUNCH_SQL)
   d.exec(DOCUMENT_INSIGHT_SQL)
   ensureArchiveSchema(d)
-  d.exec(SKILL_TABLES_SQL)
 
   // 版本号必须在建表**之后**读：全新安装时 settings 表还不存在，
   // 先读会直接抛 no such table，首次启动当场崩在建库这一步。
@@ -381,6 +380,12 @@ export function initSchema(d: SqlDb, kinds: KindLike[] = []): void {
   if (from < 37) {
     // 0.20.31：软件与游戏统一移除归档视图，升级时将旧归档条目光滑恢复至主库，避免隐藏失踪
     d.prepare("UPDATE resource SET is_archived = 0 WHERE kind IN ('software', 'game') AND is_archived = 1").run()
+  }
+  if (from < 38) {
+    migrateRetirePersonalAndHeavyProjectV38(d)
+  }
+  if (from < 39) {
+    migrateUnifiedFieldLocksV39(d)
   }
 
   // 内置标签只在升级那一次装，正常启动不装 —— 否则用户删掉的内置标签会长回来
@@ -468,6 +473,93 @@ export function migrate(d: SqlDb, from = schemaVersion(d)): void {
   if (from < 10) {
     splitScanDirsByKind(d)
   }
+
+  // v39：确保 resource 具备统一 locked_fields 列（先补列，后续 v39 一次性迁移负责回填旧列）
+  if (objectType(d, 'resource') === 'table' && !columnsOf(d, 'resource').has('locked_fields')) {
+    d.exec(`ALTER TABLE resource ADD COLUMN locked_fields TEXT NOT NULL DEFAULT '[]'`)
+  }
+}
+
+/**
+ * v38 -> v39：在 resource 表统一人工编辑保护字段 `locked_fields`，
+ * 从 software_meta.category_locked、document_meta.type_locked/edited_fields、video_meta.user_edited 平滑回填。
+ */
+export function migrateUnifiedFieldLocksV39(d: SqlDb): void {
+  tx(d, () => {
+    if (objectType(d, 'resource') === 'table' && !columnsOf(d, 'resource').has('locked_fields')) {
+      d.exec(`ALTER TABLE resource ADD COLUMN locked_fields TEXT NOT NULL DEFAULT '[]'`)
+    }
+    backfillLockedFieldsFromLegacy(d)
+  })
+}
+
+/**
+ * v37 -> v38：正式移除「个人」模块与重型「项目」子系统（托管启动器、旧 AI 会话、自动化、摘要），
+ * 平滑清理 12 张废弃数据表并收口 resource_links / project_context 结构。
+ */
+export function migrateRetirePersonalAndHeavyProjectV38(d: SqlDb): void {
+  tx(d, () => {
+    if (objectType(d, 'resource_links') === 'table' && columnsOf(d, 'resource_links').has('owner_personal_id')) {
+      d.exec(`
+        CREATE TABLE resource_links_v38 (
+          id TEXT PRIMARY KEY, owner_type TEXT NOT NULL CHECK(owner_type IN ('project','event')),
+          owner_id TEXT NOT NULL, target_key TEXT NOT NULL,
+          owner_resource_id TEXT REFERENCES resource(id) ON DELETE CASCADE,
+          owner_event_id TEXT REFERENCES project_events(id) ON DELETE CASCADE,
+          resource_id TEXT REFERENCES resource(id) ON DELETE SET NULL,
+          annotation_id TEXT REFERENCES document_annotations(id) ON DELETE SET NULL,
+          kind TEXT NOT NULL, name TEXT NOT NULL, path TEXT NOT NULL, quote TEXT NOT NULL DEFAULT '', location TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL, UNIQUE(owner_type,owner_id,target_key)
+        );
+        INSERT INTO resource_links_v38 (id,owner_type,owner_id,target_key,owner_resource_id,owner_event_id,resource_id,annotation_id,kind,name,path,quote,location,created_at)
+          SELECT id,owner_type,owner_id,target_key,owner_resource_id,owner_event_id,resource_id,annotation_id,kind,name,path,quote,location,created_at
+          FROM resource_links
+          WHERE owner_type IN ('project','event');
+        DROP TABLE resource_links;
+        ALTER TABLE resource_links_v38 RENAME TO resource_links;
+        CREATE INDEX IF NOT EXISTS idx_resource_links_target ON resource_links(resource_id);
+      `)
+    }
+
+    for (const table of [
+      'skill_record',
+      'skill_metric',
+      'skill_proposal',
+      'skill_card',
+      'personal_records',
+      'workspace_changes',
+      'workspace_sessions',
+      'project_event_generation',
+      'project_summaries',
+      'project_automation',
+      'project_sessions',
+      'project_launch_profiles'
+    ]) {
+      d.exec(`DROP TABLE IF EXISTS "${table}"`)
+    }
+
+    if (objectType(d, 'project_context') === 'table' && (columnsOf(d, 'project_context').has('prompt_text') || columnsOf(d, 'project_context').has('rules'))) {
+      d.exec(`
+        CREATE TABLE project_context_v38 (
+          resource_id TEXT PRIMARY KEY REFERENCES resource(id) ON DELETE CASCADE,
+          current_text TEXT NOT NULL DEFAULT '', next_text TEXT NOT NULL DEFAULT '', baseline TEXT NOT NULL DEFAULT '',
+          version INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL DEFAULT 0
+        );
+        INSERT INTO project_context_v38 (resource_id,current_text,next_text,baseline,version,revision,updated_at)
+          SELECT resource_id,current_text,next_text,baseline,version,revision,updated_at
+          FROM project_context;
+        DROP TABLE project_context;
+        ALTER TABLE project_context_v38 RENAME TO project_context;
+      `)
+    }
+
+    if (objectType(d, 'archive_actions') === 'table') {
+      d.prepare("DELETE FROM archive_actions WHERE kind = 'personal'").run()
+    }
+    if (objectType(d, 'settings') === 'table') {
+      d.prepare("DELETE FROM settings WHERE key = '_module_preferences_personal'").run()
+    }
+  })
 }
 
 /**

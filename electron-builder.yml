@@ -50,10 +50,6 @@ extraResources:
       - '*.py'
       - '*.lock'
       - '*.in'
-  - from: resources/project-runner
-    to: project-runner
-    filter:
-      - '*.py'
   - from: resources/save-manifest.json
     to: save-manifest.json
 

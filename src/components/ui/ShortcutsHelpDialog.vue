@@ -11,10 +11,11 @@ const emit = defineEmits<{ close: [] }>()
       <section class="shortcuts-group">
         <h3>{{ $t('全局导航') }}</h3>
         <dl>
-          <div><dt><kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>5</kbd></dt><dd>{{ $t('快速切换前 5 个可见模块') }}</dd></div>
+          <div><dt><kbd>Ctrl</kbd>+<kbd>1</kbd>…<kbd>6</kbd></dt><dd>{{ $t('快速切换前 6 个可见模块') }}</dd></div>
           <div><dt><kbd>Ctrl</kbd>+<kbd>K</kbd></dt><dd>{{ $t('聚焦当前页搜索（再次按下打开全局搜索）') }}</dd></div>
           <div><dt><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>K</kbd></dt><dd>{{ $t('跨模块全局搜索跳转（Ctrl+回车可直启软件/游戏）') }}</dd></div>
           <div><dt><kbd>Ctrl</kbd>+<kbd>J</kbd></dt><dd>{{ $t('打开 / 收起归档助理') }}</dd></div>
+          <div><dt><kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>T</kbd></dt><dd>{{ $t('打开 / 返回本地实用工具箱') }}</dd></div>
           <div><dt><kbd>Ctrl</kbd>+<kbd>,</kbd></dt><dd>{{ $t('打开 / 返回设置') }}</dd></div>
           <div><dt><kbd>Alt</kbd>+<kbd>←</kbd> / <kbd>→</kbd></dt><dd>{{ $t('页面后退 / 前进') }}</dd></div>
         </dl>

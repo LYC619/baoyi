@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import http from 'node:http'
 
 async function waitAsync(page: any, predicate: (arg: string) => Promise<boolean>, arg: string) {
   const deadline = Date.now() + 12000
@@ -105,93 +104,44 @@ export async function videoQueryUI(app: any, page: any, capture: Capture) {
 }
 
 export async function projectImportUI(app: any, page: any, root: string, capture: Capture) {
-  const directory = path.join(root, '主动分析项目'); fs.mkdirSync(directory)
-  fs.writeFileSync(path.join(directory, 'README.md'), '# 主动分析项目\n仅用于本地登记和助手流程验证。')
-  let calls = 0, mode = 'hold'
-  const modelLog: any[] = []
-  const server = http.createServer((request, response) => {
-    let body = ''; request.on('data', chunk => { body += chunk })
-    request.on('end', () => {
-      calls++
-      modelLog.push({mode, messages:JSON.parse(body).messages?.map((m:any)=>({role:m.role,content:m.content}))})
-      if (mode === 'hold') return
-      if (mode === 'fail') { response.writeHead(401, { 'Content-Type': 'application/json' }); response.end(JSON.stringify({ error: { message: 'synthetic-model-failure' } })); return }
-      const messages = JSON.parse(body).messages || []
-      const last = messages.at(-1)
-      const message = last?.role === 'tool' ? { role: 'assistant', content: '建议已提出，请核对后应用。' } : { role: 'assistant', content: null, tool_calls: [{ id: 'local-proposal', type: 'function', function: { name: 'propose_project_update', arguments: JSON.stringify({ summary: '经过本地模拟分析的项目简介' }) } }] }
-      response.writeHead(200, { 'Content-Type': 'application/json' })
-      response.end(JSON.stringify({ choices: [{ message, finish_reason: last?.role === 'tool' ? 'stop' : 'tool_calls' }], usage: { total_tokens: 10 } }))
-    })
-  })
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-  const port = (server.address() as any).port
+  const directory = path.join(root, '本地登记项目'); fs.mkdirSync(directory)
+  fs.writeFileSync(path.join(directory, 'README.md'), '# 本地登记项目\n仅用于本地登记与工作台流程验证。')
   await app.evaluate(({ dialog }: any, directory: string) => { (globalThis as any).originalPick = dialog.showOpenDialog; dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] }) }, directory)
   try {
-    await page.evaluate(async (port: number) => { const settings = await window.baoyi.settings.getAll(); await window.baoyi.settings.patch({ ai: { ...settings.ai, enabled: true, api_key: 'synthetic', api_url: 'http://127.0.0.1:' + port + '/v1', model: 'local-test' } }) }, port)
     await go(page, '/project')
     await page.getByRole('button', { name: '添加项目', exact: true }).first().click()
     const modal = page.getByRole('dialog', { name: '添加项目', exact: true })
     await modal.getByRole('button', { name: '导入一个项目', exact: false }).click()
     await modal.getByRole('button', { name: '导入所选项目', exact: true }).click()
-    await modal.waitFor({ state: 'hidden' }); assert.equal(calls, 0, 'import never calls model')
+    await modal.waitFor({ state: 'hidden' })
     const item = await page.evaluate(async (directory: string) => (await window.baoyi.project.list()).find(item => item.path === directory), directory)
     assert.ok(item)
-    const sessions = await page.evaluate((id: string) => window.baoyi.project.sessions(id), item.id)
-    assert.equal(sessions.length, 1); assert.equal(sessions[0].title, '导入登记')
-    // Duplicate import reuses the item and local registration, retaining manual state.
+    // Duplicate import reuses the item and retains manual state.
     await page.evaluate(async (id: string) => {
       await window.baoyi.project.update(id, { state: 'maintaining', source: 'self' })
       const preview = (await window.baoyi.project.prepareImport('single'))!
       await window.baoyi.project.confirmImport(preview.token, [{ index: 0, name: '重复扫描名称', category: preview.items[0].category, source: 'unknown' }])
     }, item.id)
-    assert.equal(calls, 0)
-    assert.equal((await page.evaluate((id: string) => window.baoyi.project.sessions(id), item.id)).length, 1)
     assert.equal((await page.evaluate((id: string) => window.baoyi.project.get(id), item.id)).state, 'maintaining')
-    const associated=path.join(root,'关联资料');fs.mkdirSync(associated);fs.writeFileSync(path.join(associated,'README.md'),'# 关联资料')
-    await app.evaluate(({dialog}:any,directory:string)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[directory]})},associated)
-    await page.evaluate(async(id:string)=>{const p=(await window.baoyi.project.prepareImport('single'))!;await window.baoyi.project.confirmImport(p.token,[{index:0,name:p.items[0].name,category:p.items[0].category,source:'unknown',existingId:id}])},item.id)
-    assert.ok((await page.evaluate((id:string)=>window.baoyi.project.get(id),item.id)).entries.length>item.entries.length,'association adds entries without a duplicate project')
-    const partialRoot=path.join(root,'部分登记');fs.mkdirSync(partialRoot)
-    for(const name of ['成功登记','过期目标']) { const dir=path.join(partialRoot,name);fs.mkdirSync(dir);fs.writeFileSync(path.join(dir,'README.md'),'# '+name) }
-    await app.evaluate(({dialog}:any,directory:string)=>{dialog.showOpenDialog=async()=>({canceled:false,filePaths:[directory]})},partialRoot)
-    const partial=await page.evaluate(async()=>{const p=(await window.baoyi.project.prepareImport('discover'))!;return window.baoyi.project.confirmImport(p.token,p.items.slice(0,2).map((item,index)=>({index,name:item.name,category:item.category,source:'unknown',...(index===1?{existingId:'expired-target'}:{})})))})
-    assert.equal(partial.imported,1);assert.equal(partial.errors.length,1);assert.match(partial.errors[0],/关联目标项目不存在/);assert.equal(calls,0)
-    const added=await page.evaluate(async(root:string)=>(await window.baoyi.project.list()).filter(item=>item.path.startsWith(root)),partialRoot)
-    for(const extra of added) await page.evaluate((id:string)=>window.baoyi.project.remove(id),extra.id)
+    const associated = path.join(root, '关联资料'); fs.mkdirSync(associated); fs.writeFileSync(path.join(associated, 'README.md'), '# 关联资料')
+    await app.evaluate(({ dialog }: any, directory: string) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] }) }, associated)
+    await page.evaluate(async (id: string) => { const p = (await window.baoyi.project.prepareImport('single'))!; await window.baoyi.project.confirmImport(p.token, [{ index: 0, name: p.items[0].name, category: p.items[0].category, source: 'unknown', existingId: id }]) }, item.id)
+    assert.ok((await page.evaluate((id: string) => window.baoyi.project.get(id), item.id)).entries.length > item.entries.length, 'association adds entries without a duplicate project')
+    const partialRoot = path.join(root, '部分登记'); fs.mkdirSync(partialRoot)
+    for (const name of ['成功登记', '过期目标']) { const dir = path.join(partialRoot, name); fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'README.md'), '# ' + name) }
+    await app.evaluate(({ dialog }: any, directory: string) => { dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [directory] }) }, partialRoot)
+    const partial = await page.evaluate(async () => { const p = (await window.baoyi.project.prepareImport('discover'))!; return window.baoyi.project.confirmImport(p.token, p.items.slice(0, 2).map((item, index) => ({ index, name: item.name, category: item.category, source: 'unknown', ...(index === 1 ? { existingId: 'expired-target' } : {}) }))) })
+    assert.equal(partial.imported, 1); assert.equal(partial.errors.length, 1); assert.match(partial.errors[0], /关联目标项目不存在/)
+    const added = await page.evaluate(async (root: string) => (await window.baoyi.project.list()).filter(item => item.path.startsWith(root)), partialRoot)
+    for (const extra of added) await page.evaluate((id: string) => window.baoyi.project.remove(id), extra.id)
     await go(page, '/project/' + item.id)
-    await page.getByText('已登记，可分析', { exact: true }).waitFor(); await capture('project-local-registration-final')
-    await page.getByRole('button', { name: '让助手了解项目', exact: true }).click()
-    await page.getByRole('button', { name: '停止', exact: true }).waitFor()
-    for (let i = 0; calls === 0 && i < 50; i++) await new Promise(resolve => setTimeout(resolve, 100))
-    assert.ok(calls > 0)
-    await page.getByRole('button', { name: '停止', exact: true }).click()
-    await waitAsync(page, async (id: string) => (await window.baoyi.project.session(id))?.status === 'interrupted', sessions[0].id)
-    await capture('project-analysis-stopped-final')
-    mode = 'fail'
-    await page.getByLabel('给项目助手发消息', { exact: true }).fill('失败后可以重试')
-    await page.getByRole('button', { name: '发送', exact: true }).click()
-    await waitAsync(page, async (id: string) => (async()=>{const s=await window.baoyi.project.session(id);return s?.status==='failed' && s.messages.filter(m=>m.role==='user').at(-1)?.text==='失败后可以重试'})(), sessions[0].id)
-    await capture('project-analysis-failed-final')
-    const failed = await page.evaluate((id:string)=>window.baoyi.project.session(id),sessions[0].id)
-    assert.equal(failed.messages.at(-1).proposal,undefined,'failed response must not contain a proposal')
-    mode = 'success'
-    await page.getByLabel('给项目助手发消息', { exact: true }).fill('重试并提出资料建议')
-    await page.getByRole('button', { name: '发送', exact: true }).click()
-    await page.getByRole('button', { name: '应用资料建议', exact: true }).waitFor()
-    await waitAsync(page, async (id: string) => (async()=>{const s=await window.baoyi.project.session(id);return s?.status==='idle' && s.messages.filter(m=>m.role==='user').at(-1)?.text==='重试并提出资料建议'})(), sessions[0].id)
-    assert.equal((await page.evaluate((id: string) => window.baoyi.project.get(id), item.id)).summary, item.summary)
-    await page.getByRole('button', { name: '应用资料建议', exact: true }).click()
-    await waitAsync(page, async (id: string) => (await window.baoyi.project.get(id))?.summary === '经过本地模拟分析的项目简介', item.id)
-    assert.equal((await page.evaluate((id: string) => window.baoyi.project.sessions(id), item.id)).length, 1)
-    await capture('project-analysis-applied-final')
+    await page.getByRole('tab', { name: '工作区概览', exact: true }).waitFor()
+    await capture('project-local-registration-final')
     // Keep the original layout fixture count for the matrix below.
     await page.evaluate((id: string) => window.baoyi.project.remove(id), item.id)
-    return { importModelCalls: 0, manualModelCalls: calls, sameSession: sessions[0].id, stopped: true, retried: true, applied: true }
+    return { importModelCalls: 0, associated: true }
   } finally {
-    await page.evaluate(async () => { const settings = await window.baoyi.settings.getAll(); await window.baoyi.settings.patch({ ai: { ...settings.ai, enabled: false, api_key: '', api_url: '', model: '' } }) }).catch(() => {})
     await app.evaluate(({ dialog }: any) => { dialog.showOpenDialog = (globalThis as any).originalPick }).catch(() => {})
-    fs.writeFileSync(path.join(root,'model-log.json'),JSON.stringify(modelLog,null,2))
-    server.closeAllConnections(); await new Promise<void>(resolve => server.close(() => resolve()))
   }
 }
 

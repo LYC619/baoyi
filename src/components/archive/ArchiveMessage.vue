@@ -75,7 +75,6 @@ const names: Record<string, string> = {
   get archive_project_files() { return tr("查看项目文件") },
   get archive_project_search() { return tr("搜索项目内容") },
   get archive_update() { return tr("保存整理结果") },
-  get archive_create_personal() { return tr("新增个人记录") },
   get archive_check() { return tr("核验文件") },
   get archive_locate() { return tr("寻找原文件") },
   get archive_relocate() { return tr("修复位置") },
@@ -83,8 +82,6 @@ const names: Record<string, string> = {
   get archive_actions() { return tr("查阅修改记录") },
   get archive_undo() { return tr("撤销修改") },
   get archive_link() { return tr("处理资源关联") },
-  get archive_skill() { return tr("处理技能记录") },
-  get archive_history() { return tr("查找旧对话") },
   get memory() { return tr("维护记忆") },
   get todo_list() { return tr("更新任务进度") },
   get session_search() { return tr("找回历史") },
@@ -114,8 +111,7 @@ const KIND_LABELS: Record<string, string> = {
   get video() { return tr('影视') },
   get image() { return tr('图片') },
   get document() { return tr('文库') },
-  get project() { return tr('项目') },
-  get personal() { return tr('个人') }
+  get project() { return tr('项目') }
 }
 const tasks = computed(() => result.value?.todos || [])
 const summary = computed(

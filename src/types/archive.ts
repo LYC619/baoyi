@@ -13,10 +13,6 @@ export interface ArchiveRun {sessionId:string;status:'starting'|'running'|'compl
 export interface ArchiveMemory {memory:string[];user:string[];limits:{memory:number;user:number}}
 export interface ArchiveApi {
   insights:import('./document-insight').DocumentInsightApi
-  projectHandoffPreview(id:string,includeRules?:boolean):Promise<import('./project-handoff').ProjectHandoffPreview>
-  projectHandoffGenerate(input:{token:string;stamp:string;remember:boolean}):Promise<import('./project-handoff').ProjectHandoffResult>
-  projectHandoffCancel(id:string):Promise<void>
-  projectHandoffAdopt(id:string,revision:number,prompt:string):Promise<import('./workspace').ProjectContext>
   status():Promise<{engine:string;configured:boolean;model:string;active:ArchiveRun|null;profiles:Array<{id:string;name:string;model:string}>}>
   sessions(query?:string):Promise<ArchiveSession[]>
   session(id:string):Promise<{session:ArchiveSession;messages:ArchiveMessage[];lastRun:ArchiveRun|null} | null>

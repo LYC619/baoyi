@@ -26,6 +26,8 @@ import { registerComicIngestIpc, stopComicIngest } from './comic-ingest.ts'
 import { registerProjectIpc } from './project.ts'
 import { registerWorkspaceIpc } from './workspace.ts'
 import { registerArchiveIpc, closeArchiveAssistant } from './archive.ts'
+import { registerBaseIpc } from './base.ts'
+import { registerPluginsIpc } from './plugins.ts'
 import { registerLibraryBackupIpc } from './library-backup.ts'
 import { registerLibrarySnapshotIpc } from './library-snapshots.ts'
 import { registerStorageIpc } from './storage.ts'
@@ -62,8 +64,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null, activ
   const resetComic = registerComicIngestIpc(getWindow, ipcMain)
 
   const projectAgent = registerProjectIpc(getWindow, ipcMain)
-  const stopWorkspace = registerWorkspaceIpc(getWindow, ipcMain, projectAgent)
+  const stopWorkspace = registerWorkspaceIpc(getWindow, ipcMain)
   registerArchiveIpc(getWindow, ipcMain)
+  registerBaseIpc(ipcMain)
+  const stopPlugins = registerPluginsIpc(getWindow, ipcMain, send)
   const stopMusic = registerMusicIpc(getWindow, ipcMain)
 
   registerSoftwareIpc(getWindow, ipcMain, send)
@@ -92,6 +96,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null, activ
       imageSource.stop,
       closeVideoPreview,
       closeArchiveAssistant,
+      stopPlugins,
       stopDownloads,
       lanWatch.stop,
       cancelAi,
@@ -101,8 +106,6 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null, activ
     )
 
   return {
-    confirmQuit: projectAgent.confirmQuit,
-    projectBusy: projectAgent.busy,
     async stop() {
       const wasBusy = activity.busy
       const exclusive = activity.exclusive

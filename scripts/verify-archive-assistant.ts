@@ -7,7 +7,6 @@ import path from 'node:path'
 import {initSchema} from '../electron/services/storage/schema.ts'
 import {KINDS} from '../electron/kinds/index.ts'
 import {DocumentLibrary} from '../electron/workspace/documents.ts'
-import {PersonalLibrary} from '../electron/workspace/personal.ts'
 import {ArchiveLibrary} from '../electron/archive/library.ts'
 import {ArchiveAssistant} from '../electron/archive/service.ts'
 import {ImageLibrary} from '../electron/kinds/image/library.ts'
@@ -21,19 +20,24 @@ async function fixture(t:any){
   const root=await fs.mkdtemp(path.join(os.tmpdir(),'baoyi-archive-')),db=new DatabaseSync(':memory:')
   db.exec('PRAGMA foreign_keys=ON');initSchema(db,KINDS)
   db.exec(VIDEO_JOBS_SQL)
-  const docs=new DocumentLibrary(db),personal=new PersonalLibrary(db)
+  const docs=new DocumentLibrary(db),projects=new ProjectLibrary(db)
   const file=path.join(root,'工程说明.md');await fs.writeFile(file,'# 桥梁档案\n验收口令：青松白鹭。\n2026 年修订，长度为 42 米。')
   const doc=await docs.register(file,'paper')
-  const todo=personal.save({kind:'todo',name:'核对桥梁归档',body:'保留不同版本',data:{}})
+  const projDir=path.join(root,'桥梁核对');await fs.mkdir(projDir)
+  const proj=projects.register({path:projDir,name:'核对桥梁归档',summary:'保留不同版本',category:'其他',source:'self',version:'',entries:[],evidence:'',suggested:true,warnings:[]})
   const library=new ArchiveLibrary({db,hideHentai:()=>true,assets:path.resolve('dist/pdfjs')})
   t.after(async()=>{db.close();await fs.rm(root,{recursive:true,force:true})})
-  return {root,db,docs,personal,doc,todo,library}
+  return {root,db,docs,projects,doc,proj,library}
 }
 
-test('search crosses archives and personal records, respects recycle and privacy, and returns usable source IDs',async t=>{
-  const {library,db,doc,todo}=await fixture(t)
-  assert.equal(library.search({query:'桥梁'}).items.some(x=>x.id===todo.id),true)
+test('search crosses archives and projects, respects enabled modules, recycle and privacy, and returns usable source IDs',async t=>{
+  const {library,db,doc,proj}=await fixture(t)
+  assert.equal(library.search({query:'桥梁'}).items.some(x=>x.id===proj.id),true)
   assert.equal(library.search({query:'工程'}).items[0].id,doc.id)
+  db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('enabled_modules',?)").run(JSON.stringify(['project','software','game','video','image']))
+  assert.equal(library.search({query:'工程'}).items.some(x=>x.id===doc.id),false)
+  assert.throws(()=>library.get(doc.id),/不可用/)
+  db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('enabled_modules',?)").run(JSON.stringify(['project','software','game','video','image','document']))
   db.prepare("INSERT INTO resource(id,kind,created_at,updated_at,path,file_name,name_zh,category) VALUES('hidden-video','video',1,1,'C:/fixture/hidden','hidden','工程秘密','里番')").run()
   assert.equal(library.search({query:'工程'}).items.some(x=>x.id==='hidden-video'),false)
   assert.throws(()=>library.get('hidden-video'),/不可用/)
@@ -57,12 +61,12 @@ test('explicit metadata change is persisted and undoable, retry is idempotent, l
 })
 
 test('stale metadata and invalid batch roll back without overwriting the live resource',async t=>{
-  const {library,docs,doc,todo}=await fixture(t),old=library.get(doc.id)
+  const {library,docs,doc,proj}=await fixture(t),old=library.get(doc.id)
   docs.update(doc.id,{notes:'新内容'})
   assert.throws(()=>library.update('session',[{id:doc.id,version:old.version,patch:{notes:'旧内容'}}],'整理'),/变化/)
   assert.throws(()=>library.update('session',[
     {id:doc.id,version:library.get(doc.id).version,patch:{notes:'不应保存'}},
-    {id:todo.id,version:library.get(todo.id).version,patch:{path:'C:/wrong'}}
+    {id:proj.id,version:library.get(proj.id).version,patch:{path:'C:/wrong'}}
   ],'整理'),/字段|修改/)
   assert.equal(docs.get(doc.id)!.notes,'新内容');assert.equal(library.actions().length,0)
   assert.throws(()=>library.update('session',[{id:doc.id,version:library.get(doc.id).version,patch:{category:'book',groupId:'group'}}],'归类'),/document 不支持字段：category、groupId.*customGroupId/)
@@ -80,33 +84,27 @@ test('full text search reads real text, reports stale file changes and missing s
   assert.equal((await library.check([doc.id])).items[0].available,false)
 })
 
-test('personal edits and creation preserve types, retry once and back up undo records and interrupted runs',async t=>{
-  const {library,db,todo,personal}=await fixture(t)
-  const action=library.update('session',[{id:todo.id,version:library.get(todo.id).version,patch:{data:{done:true}}}],'完成待办').changes[0]
-  assert.equal(personal.get(todo.id)!.data.done,true)
-  assert.equal(library.undo(action.id).undone,true)
-  const input={kind:'asset',name:'隔离工具订阅',body:'合成资料',data:{cost:12,currency:'CNY',cycle:'monthly'}}
-  const created=library.createPersonal('session',input)
-  assert.equal(created.created,true);assert.equal(library.createPersonal('session',input).created,false)
+test('project edits preserve fields and back up undo records and interrupted runs',async t=>{
+  const {library,db,proj,projects}=await fixture(t)
+  const action=library.update('session',[{id:proj.id,version:library.get(proj.id).version,patch:{summary:'已更新摘要'}}],'更新项目摘要').changes[0]
+  assert.equal(projects.get(proj.id)!.summary,'已更新摘要')
   db.prepare("INSERT INTO archive_runs VALUES('session','running','合成任务','',1,1,'public')").run()
   const backup=buildLibraryBackup(db)
-  assert.equal(backup.tables.archive_actions.length,2)
+  assert.equal(backup.tables.archive_actions.length,1)
   restoreLibraryBackup(db,backup)
   assert.equal((db.prepare('SELECT status FROM archive_runs').get() as any).status,'interrupted')
-  assert.ok('action' in created)
-  assert.equal(library.undo(created.action.id).undone,true)
-  assert.equal(personal.get(created.source.id),null)
+  assert.equal(library.undo(action.id).undone,true)
+  assert.equal(projects.get(proj.id)!.summary,'保留不同版本')
 })
 
-test('action history follows the conversation privacy scope and keeps undone creations',async t=>{
-  const {library,db,todo}=await fixture(t)
+test('action history follows the conversation privacy scope and marks undone edits',async t=>{
+  const {library,db,proj}=await fixture(t)
   const unrestricted=new ArchiveLibrary({db,hideHentai:()=>false,assets:path.resolve('dist/pdfjs')})
-  const hidden=unrestricted.update('all-session',[{id:todo.id,version:unrestricted.get(todo.id).version,patch:{body:'完整范围中的整理'}}],'完整范围的私人要求').changes[0]
+  const hidden=unrestricted.update('all-session',[{id:proj.id,version:unrestricted.get(proj.id).version,patch:{summary:'完整范围中的整理'}}],'完整范围的私人要求').changes[0]
   assert.equal(library.actions().length,0)
   assert.throws(()=>library.undo(hidden.id),/不可用|范围/)
-  const created=library.createPersonal('public-session',{kind:'todo',name:'临时核对',data:{}})
-  assert.ok('action' in created)
-  library.undo(created.action.id)
+  const edited=library.update('public-session',[{id:proj.id,version:library.get(proj.id).version,patch:{notes:'临时核对'}}],'临时核对').changes[0]
+  library.undo(edited.id)
   assert.equal(library.actions('public-session')[0].state,'undone')
 })
 
@@ -233,7 +231,7 @@ test('all assistant conversations keep full archive tools mounted without droppi
   const id=await send({text:'你好'});await send({sessionId:id,text:'没有附带工具？'});await send({sessionId:id,text:'那我应该怎么让你能操作工具呢？'})
   await send({sessionId:id,text:'读取这个资料'});await send({sessionId:id,text:'好的'})
   await send({text:'你好',contextIds:[doc.id]})
-  assert.ok(calls.every(c=>c.mode==='archive'&&c.tools.length>20))
+  assert.ok(calls.every(c=>c.mode==='archive'&&c.tools.length>=19))
 })
 
 test('stopping a turn waits for its already accepted file operation before marking it idle',async t=>{
@@ -288,4 +286,52 @@ test('large archive tool results remain complete JSON and can be resumed without
   const update=await read('archive_update',{changes:[{id:doc.id,version:detail.value.version,patch:{notes:detail.value.metadata.notes+'保留全部内容'}}],reason:'长备注补充'})
   assert.equal(update.value.changed,1);assert.equal(assistant.library.actions().length,1)
   assert.equal(docs.require(doc.id).notes,detail.value.metadata.notes+'保留全部内容')
+})
+
+test('web-only reference projects support archive search by repoUrl, check, repoUrl edit/undo, and clean local-op guards', async t => {
+  const { db, root, projects, library } = await fixture(t)
+  const web = projects.registerWeb({ url: 'https://github.com/sveltejs/svelte', summary: '响应式编译器参考' })
+  assert.equal(library.search({ query: 'sveltejs/svelte' }).items.some(x => x.id === web.id), true)
+  const checked = await library.check([web.id])
+  assert.equal(checked.items[0].available, true)
+  assert.equal((checked.items[0] as any).remote, true)
+  await assert.rejects(() => library.read(web.id), /尚未绑定本地目录/)
+  await assert.rejects(() => library.projectFiles(web.id), /尚未绑定本地目录/)
+  await assert.rejects(() => library.projectSearch(web.id, '', 'svelte'), /尚未绑定本地目录/)
+  const before = library.get(web.id)
+  const changed = library.update('web-session', [{ id: web.id, version: before.version, patch: { repoUrl: 'https://github.com/sveltejs/kit' } }], '更新参考地址')
+  assert.equal(projects.get(web.id)!.repoUrl, 'https://github.com/sveltejs/kit')
+  assert.equal(library.undo(changed.changes[0].id).undone, true)
+  assert.equal(projects.get(web.id)!.repoUrl, 'https://github.com/sveltejs/svelte')
+  const assistant = new ArchiveAssistant({ db, home: root, runtime: root, bridge: root, assets: root, hideHentai: () => true, current: () => true, config: () => ({}) as any, event: () => {}, changed: () => {}, operation: async action => action(), updateResource: () => {} })
+  t.after(() => assistant.dispose())
+  const wb = JSON.parse(await (assistant as any).execute('web-session', 'archive_project_workbench', { id: web.id }))
+  assert.equal(wb.isWebOnly, true)
+  assert.equal(wb.repoUrl, 'https://github.com/sveltejs/svelte')
+  assert.equal(wb.git.available, false)
+})
+
+test('unified resource.locked_fields tracks manual edits across game, image and project and restores on archive undo', async t => {
+  const { db, root, projects, library } = await fixture(t)
+  const images = new ImageLibrary(db)
+  const img = images.register({ path: path.join(root, 'lock-img'), name: '锁图集', sourceDir: root, type: 'photo', chapters: [], warnings: [] })
+  const proj = projects.register({ path: path.join(root, 'lock-proj'), name: '锁项目', summary: '', category: '软件项目', source: 'self', version: '', entries: [], evidence: '' } as any)
+  db.prepare("INSERT INTO resource(id,kind,created_at,updated_at,path,file_name,name_zh,name_en,category) VALUES('lock-game','game',1,1,?,'g.exe','锁游戏','','动作')").run(path.join(root, 'g.exe'))
+  db.prepare("INSERT INTO game_meta(resource_id) VALUES('lock-game')").run()
+
+  updateGame(db, 'lock-game', { category: '策略', rating: 4.5 })
+  images.update(img.id, { description: '手工说明' })
+  projects.update(proj.id, { summary: '手工简介', group: '核心' })
+
+  const gameDetail = library.get('lock-game')
+  const imgDetail = library.get(img.id)
+  const projDetail = library.get(proj.id)
+  assert.ok(gameDetail.protectedFields.includes('category') && gameDetail.protectedFields.includes('rating'))
+  assert.ok(imgDetail.protectedFields.includes('description'))
+  assert.ok(projDetail.protectedFields.includes('summary') && projDetail.protectedFields.includes('group'))
+
+  const act = library.update('lock-session', [{ id: proj.id, version: projDetail.version, patch: { tags: ['归档新增'] } }], 'AI 追加标签').changes[0]
+  assert.ok(library.get(proj.id).protectedFields.includes('tags'))
+  assert.equal(library.undo(act.id).undone, true)
+  assert.deepEqual(library.get(proj.id).protectedFields, projDetail.protectedFields)
 })

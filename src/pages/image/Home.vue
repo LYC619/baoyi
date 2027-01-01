@@ -18,6 +18,7 @@ import {
   Folder,
   Sparkles,
   History,
+  Table2,
   X
 } from 'lucide-vue-next'
 import { useImageStore } from '@/stores/image'
@@ -27,7 +28,9 @@ import ImageShelf from '@/components/image/ImageShelf.vue'
 import PhotoGallery from '@/components/image/PhotoGallery.vue'
 import ImageGroupDialog from '@/components/image/ImageGroupDialog.vue'
 import ImageTagManagerDialog from '@/components/image/ImageTagManagerDialog.vue'
+import LibraryTableView from '@/components/library/LibraryTableView.vue'
 import LibraryToolbarMenu from '@/components/library/LibraryToolbarMenu.vue'
+import { imageTableColumns } from '@/components/library/library-table-columns'
 import SidebarMotto from '@/components/library/SidebarMotto.vue'
 import { usePhotoView } from '@/composables/usePhotoView'
 import ImageCollectionDialog from '@/components/image/ImageCollectionDialog.vue'
@@ -63,7 +66,10 @@ const comicIngest = useComicIngest()
 const picaDownloads = useImageDownloads()
 const autoBulk = ref(false)
 const activeComicJobs = computed(() => comicIngest.active.value.length + picaDownloads.active.value.length)
-const { grouping, cardSize, layout } = useLibraryView('image')
+const { grouping, cardSize, layout, tableDensity, tableHiddenColumns, tableSort } = useLibraryView('image')
+const imageCols = computed(() =>
+  imageTableColumns(Object.fromEntries(store.groups.map((g) => [g.id, g.name])))
+)
 const photoView = usePhotoView(computed(() => store.query.type))
 const hiddenImageTypes = computed<ImageType[]>(() =>
   settingsStore.settings.hide_hentai ? (settingsStore.settings.privacy_rules?.image_types ?? []) : []
@@ -427,6 +433,9 @@ onUnmounted(() => {
               <button type="button" class="btn btn--subtle" :aria-pressed="layout === 'list'" @click="layout = 'list'">
                 <List :size="15" />{{ $t('列表视图') }}
               </button>
+              <button type="button" class="btn btn--subtle" :aria-pressed="layout === 'table'" @click="layout = 'table'">
+                <Table2 :size="15" />{{ $t('表格视图') }}
+              </button>
             </div>
             <label class="view-pop-field">
               <span>{{ $t('卡片大小') }}</span>
@@ -461,6 +470,9 @@ onUnmounted(() => {
               <span>{{ $t('大小') }}</span>
               <input v-model.number="photoView.cardSize" type="range" min="140" max="320" step="20" :aria-label="$t('照片卡片大小')" />
             </label>
+            <button type="button" class="btn btn--subtle" :aria-pressed="layout === 'table'" @click="layout = layout === 'table' ? 'grid' : 'table'">
+              <Table2 :size="15" />{{ layout === 'table' ? $t('返回画廊视图') : $t('表格视图') }}
+            </button>
           </template>
         </LibraryToolbarMenu>
       </header>
@@ -503,6 +515,16 @@ onUnmounted(() => {
             <FolderOpen :size="18" />{{ $t('导入{p0}', { p0: store.query.type === 'comic' ? $t('漫画') : store.query.type === 'misc' ? $t('杂图') : $t('相册') }) }}
           </button>
         </div>
+        <LibraryTableView
+          v-else-if="!historyMode && layout === 'table'"
+          v-model:density="tableDensity"
+          v-model:hidden-columns="tableHiddenColumns"
+          v-model:sort="tableSort"
+          :items="displayedItems"
+          :columns="imageCols"
+          :caption="$t('图片表格视图')"
+          @row-click="(row) => open(row)"
+        />
         <PhotoGallery
           v-else-if="store.query.type !== 'comic' && !historyMode && galleryView.display === 'single'"
           :items="displayedItems"
@@ -521,7 +543,7 @@ onUnmounted(() => {
           :items="displayedItems"
           :groups="activeGroups"
           :type="store.query.type || 'photo'"
-          :layout="store.query.type === 'comic' ? layout : photoView.layout"
+          :layout="store.query.type === 'comic' ? (layout === 'list' ? 'list' : 'grid') : photoView.layout"
           :query-key="JSON.stringify(store.query) + ':' + historyMode"
           :grouping="historyMode ? 'none' : effectiveGrouping"
           :card-size="store.query.type === 'comic' ? cardSize : photoView.cardSize"

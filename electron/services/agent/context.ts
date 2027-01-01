@@ -1,6 +1,8 @@
 import {createHash} from 'node:crypto'
-import type {ConversationCheckpoint,ProjectMessage} from '../../../src/types/project.ts'
 import type {AgentTool} from './loop.ts'
+
+export interface ConversationCheckpoint { version: 1; through: number; lastMessageId: string; digest: string; summary: string }
+export interface ConversationMessage { id: string; role: 'user' | 'assistant'; text: string; createdAt: number; events: Array<{ label: string; detail: string; error?: boolean }> }
 
 const hash=(text:string)=>createHash('sha256').update(text).digest('hex')
 const HISTORY_BUDGET=34000,ARCHIVE_BUDGET=10000,PAGE_BUDGET=18000
@@ -22,7 +24,7 @@ function excerpt(raw:string,budget:number,source:string):string {
 }
 
 /** An extractive checkpoint, not a model-written substitute for the source. */
-export function conversationContext(messages:ProjectMessage[],keep=12) {
+export function conversationContext(messages:ConversationMessage[],keep=12) {
   keep=Number.isInteger(keep)?Math.max(1,Math.min(30,keep)):12
   const through=Math.max(0,messages.length-keep),older=messages.slice(0,through),recent=messages.slice(through)
   const rows=older.map((m,index)=>`[消息 ${index} ${m.id}] ${m.role}: ${m.text.slice(0,160)}${m.text.length>160?'…（摘录）':''}${m.events.length?'；工具：'+[...new Set(m.events.map(e=>e.label+(e.error?'（失败）':'')))].join('、').slice(0,250):''}`)
@@ -40,7 +42,7 @@ export function conversationContext(messages:ProjectMessage[],keep=12) {
 }
 
 /** Snapshot before this run: reading a tool's own growing trace would recurse forever. */
-export function createConversationHistoryTool(name:string,messages:ProjectMessage[]):AgentTool {
+export function createConversationHistoryTool(name:string,messages:ConversationMessage[]):AgentTool {
   const snapshot=messages.map(m=>({id:m.id,raw:JSON.stringify(m)}))
   const integer={type:'integer',minimum:0},string={type:'string'}
   return {name,maxOutput:PAGE_BUDGET,description:'检索当前会话原始消息和工具结果的固定快照。message 是消息编号，start 是该消息 JSON 的字符起点；query 可按全文筛选。text 是原始 JSON 分段，不是摘要；next 非空时原样传为 cursor。总条数不含本轮正在生成的助手答复，不能把一次分页视为已读全文。',

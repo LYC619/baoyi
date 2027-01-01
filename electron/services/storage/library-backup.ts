@@ -14,15 +14,13 @@ import { Buffer } from 'node:buffer'
 import path from 'node:path'
 import {comicJob,backupComicJob} from '../../kinds/image/comic-job.ts'
 import { SCHEMA_KEY, SCHEMA_VERSION, migrateVideoTypes, type SqlDb } from './schema.ts'
+import { backfillLockedFieldsFromLegacy } from './field-locks.ts'
 import { normalizeImagePreferences } from '../../../src/utils/image-preferences.ts'
 import { validateProjectEntries } from '../../kinds/project/library.ts'
 import { validateProjectContext } from '../../kinds/project/context.ts'
 import {insightFromRow,validateInsightContent,validateCoverage} from '../../workspace/document-insights.ts'
-import { launchProfileFromRow,validateLaunchInput } from '../../kinds/project/launch-profiles.ts'
-import { validateSkillDraft } from '../../workspace/skill-profiles.ts'
-import { validatePersonal } from '../../workspace/personal.ts'
 import { WorkspaceLinks } from '../../workspace/links.ts'
-import { DOCUMENT_TYPES, DEFAULT_DOCUMENT_CATEGORIES, PERSONAL_KINDS, type PersonalInput, type LinkOwner } from '../../../src/types/workspace.ts'
+import { DOCUMENT_TYPES, DEFAULT_DOCUMENT_CATEGORIES, type LinkOwner } from '../../../src/types/workspace.ts'
 import { date as workspaceDate, location as workspaceLocation,anchor as workspaceAnchor } from '../../workspace/validation.ts'
 import { parseCatalogue } from '../../kinds/video/discovery/catalogue.ts'
 import {
@@ -40,7 +38,7 @@ const limits = LIBRARY_BACKUP_LIMITS
 const kinds = ['software', 'game', 'video', 'image', 'project', 'document'] as const
 const journalTables = ['resource', 'video_meta', 'episode', 'video_sources', 'video_assets', 'video_episode_assets', 'video_directories'] as const
 const arrayColumns: Partial<Record<LibraryBackupTableName, readonly string[]>> = {
-  resource: ['tags', 'alternatives'], project_meta:['entries'], project_events:['evidence'], software_meta: ['launchers'], game_meta: ['save_paths', 'linked_files'],
+  resource: ['tags', 'alternatives', 'locked_fields'], project_meta:['entries'], project_events:['evidence'], software_meta: ['launchers'], game_meta: ['save_paths', 'linked_files'],
   document_meta:['edited_fields'],
   video_meta: ['audio_tracks', 'subtitle_tracks', 'parts', 'linked_files', 'hanime_tags', 'user_edited'],
   episode: ['tags'], task_records: ['events'], organize_plans: ['steps'], pending_software: ['tags', 'launchers', 'new_tags'],
@@ -55,16 +53,12 @@ const enumColumns: Partial<Record<LibraryBackupTableName, Record<string, readonl
   document_meta: { document_type: DOCUMENT_TYPES, read_state: ['unread','reading','read'], submodule: ['archive','reading'] },
   document_categories: {behavior:['reading','contract','certificate','other'], submodule: ['archive','reading']},
   document_custom_groups: { submodule: ['archive','reading'] },
-  workspace_sessions: {module:['document','personal']},
-  workspace_changes: {entity:['personal','document','link'],state:['proposed','applied','undone']},
-  archive_actions:{kind:[...kinds,'personal'],state:['applied','undone'],scope:['public','all']},
+  archive_actions:{kind:kinds,state:['applied','undone'],scope:['public','all']},
   archive_runs:{status:['starting','running','completed','interrupted','failed'],scope:['public','all']},
   document_annotations: { kind: ['bookmark','excerpt'] },
   project_events: { source: ['manual','git','directory'], status: ['draft','published','dismissed'] },
-  project_summaries:{kind:['day','week','version']},
   document_file_operations:{state:['prepared','copied','committed','done','attention']},
-  personal_records: { kind: PERSONAL_KINDS },
-  resource_links: { owner_type: ['project','event','skill','experience','asset'], kind: kinds },
+  resource_links: { owner_type: ['project','event'], kind: kinds },
   image_groups: { item_type: ['photo','comic','misc'] },
   image_meta: { item_type: ['photo','comic','misc'], publication: ['unknown','ongoing','completed'] },
   image_download_jobs: { status: ['queued','running','paused','success','failed','cancelled','interrupted'] },
@@ -164,7 +158,6 @@ function json(text: LibraryBackupValue, container: 'array' | 'object', at: strin
 
 function primaryKey(table: LibraryBackupTableName): readonly string[] {
   if(table==='archive_runs')return ['session_id']
-  if (table === 'project_event_generation') return ['event_id']
   if (table === 'video_discovery_marks') return ['source_id', 'entry_id']
   if (table === 'video_episode_assets') return ['episode_id', 'asset_id']
   if (table === 'video_scan_state' || table === 'video_scan_ignores') return ['path']
@@ -176,6 +169,7 @@ function primaryKey(table: LibraryBackupTableName): readonly string[] {
 function validateRow(table: LibraryBackupTableName, input: unknown, at: string, budget: Budget, partial = false, embedded = false): Row {
   const columns = columnNames(table)
   if(table==='game_notes'&&!partial){const note=object(input,at);try{validateGameNote(note as any)}catch{invalid('invalid game note')}}
+  if (table === 'resource' && !partial) input = { locked_fields: '[]', ...object(input, at) }
   if (table === 'episode' && !partial) input = { published_at: 0, studio: '', tags: '[]', poster_source: '', thumbnail_path: '', thumbnail_source: '', original_title: '', description: '', original_description: '', poster_path: '', source_url: '', notes: '', ...object(input, at) }
   if (table === 'video_meta' && !partial) input = { media_kind:'video', thumbnail_path: '', thumbnail_source: '', storage_state: 'local', remote_source_id: '', remote_id: '', remote_cover_url: '', remote_play_url: '', ...object(input, at) }
   if (table === 'video_directories' && !partial) input = { missing: '[]', ...object(input, at) }
@@ -201,7 +195,7 @@ function validateRow(table: LibraryBackupTableName, input: unknown, at: string, 
     if (table === 'image_bookmarks' && column === 'scroll_offset' && ((value as number) < 0 || (value as number) > 1)) invalid(`${label} must be between 0 and 1`)
     if (value !== null && arrayColumns[table]?.includes(column)) {
       const parsed = json(value, 'array', label, budget)
-      if (['tags', 'new_tags', 'hanime_tags', 'user_edited'].includes(column)) strings(parsed, label)
+      if (['tags', 'new_tags', 'hanime_tags', 'user_edited', 'locked_fields'].includes(column)) strings(parsed, label)
       if (table === 'task_records' && column === 'events') for (const input of parsed as unknown[]) {
         const event = keys(input, ['at', 'level', 'message'], `${label}[]`)
         integer(event.at, `${label}[].at`); string(event.message, `${label}[].message`)
@@ -246,41 +240,14 @@ function validateRow(table: LibraryBackupTableName, input: unknown, at: string, 
         if ((result.page_count as number) < 0) invalid(at + ' invalid page count')
       }
     }
-    if (table === 'skill_proposal') validateSkillDraft(JSON.parse(result.draft_json as string))
-    if (table === 'skill_record') { workspaceDate(result.occurred_on); const value=JSON.parse(result.value_json as string); if(!['string','number'].includes(typeof value)||typeof value==='number'&&!Number.isFinite(value))invalid(at+' invalid metric value'); if(![0,1].includes(result.undone as number)) invalid(at+' invalid undo state') }
-    if (table === 'personal_records') {
-      const data = json(result.data, 'object', at + '.data', budget)
-      validatePersonal({ id: result.id, kind: result.kind, name: result.name, body: result.body, data } as PersonalInput)
-    }
     if (table === 'resource_links' && result.location) workspaceLocation(json(result.location, 'object', at + '.location', budget) as any)
     if (table === 'project_context') {
       if(result.baseline)json(result.baseline,'object',at+'.baseline',budget)
-      const contextRules=json(result.rules,'array',at+'.rules',budget)
-      validateProjectContext({current:result.current_text,next:result.next_text,prompt:result.prompt_text,rules:contextRules,version:result.version,revision:result.revision,updatedAt:result.updated_at} as any)
-    }
-    if(table==='project_launch_profiles'){
-      json(result.args_json,'array',at+'.args_json',budget)
-      const {projectId,trusted,trustStamp,createdAt,updatedAt,...profile}=launchProfileFromRow(result)
-      validateLaunchInput(profile)
-      if(![0,1].includes(result.trusted as number)||![0,1].includes(result.enabled as number)||trustStamp&&!/^[a-f0-9]{64}$/.test(trustStamp))invalid(at+' invalid launch trust')
-      void projectId;void trusted;void createdAt;void updatedAt
+      validateProjectContext({current:result.current_text,next:result.next_text,version:result.version,revision:result.revision,updatedAt:result.updated_at} as any)
     }
     if (table === 'project_events') {
       if (![0, 1].includes(result.milestone as number) || ![0, 1].includes(result.revised as number)) invalid(at + ' invalid event state')
       strings(JSON.parse(result.evidence as string), at + '.evidence')
-    }
-    if (table === 'project_event_generation') {
-      if (![0, 1].includes(result.undone as number)) invalid(at + ' invalid undo state')
-      const original = json(result.original, 'object', at + '.original', budget) as Record<string, unknown>
-      if (original.id !== result.event_id || original.projectId !== result.resource_id) invalid(at + ' invalid generation source')
-    }
-    if (table === 'project_automation' && ![0, 1].includes(result.enabled as number)) invalid(at + ' invalid auto recording state')
-    if(table==='project_summaries'){
-      if(![0,1].includes(result.revised as number)||![0,1].includes(result.undone as number))invalid(at+' invalid summary state')
-      if(result.kind!=='version'&&!workspaceDate(result.group_key))invalid(at+' invalid summary date')
-      const original=keys(json(result.original,'object',at+'.original',budget),['title','body'],at+'.original');string(original.title,at+'.title');string(original.body,at+'.body')
-      const sources=json(result.sources,'array',at+'.sources',budget)
-      for(const value of sources as unknown[]){const source=object(value,at+'.source');if(source.projectId!==result.resource_id)invalid(at+' summary source project mismatch');string(source.id,at+'.source.id');string(source.title,at+'.source.title');string(source.body,at+'.source.body');strings(source.evidence,at+'.source.evidence')}
     }
     if (table === 'identify_logs' || table === 'identification_reports') {
       if (result.resource_kind !== null) oneOf(result.resource_kind, kinds, `${at}.resource_kind`)
@@ -307,8 +274,6 @@ function validateRow(table: LibraryBackupTableName, input: unknown, at: string, 
       json(result.manifest_json, 'object', at + '.manifest_json', budget)
       json(result.storage_json, 'object', at + '.storage_json', budget)
     }
-    if (table === 'project_sessions') validateProjectSession(result,budget,at)
-    if (table === 'workspace_sessions') validateWorkspaceSession(result,budget,at)
     if (table === 'save_backups') {
       const backupDir = String(result.backup_dir ?? '').trim()
       const savePath = String(result.save_path ?? '').trim()
@@ -347,7 +312,6 @@ function validateRow(table: LibraryBackupTableName, input: unknown, at: string, 
       const stamp=keys(op.stamp,['identity','digest','size'],at+'.stamp');string(stamp.identity,at+'.identity');string(stamp.digest,at+'.digest');integer(stamp.size,at+'.size')
       if(stamp.size<0||!/^[a-f0-9]{64}$/.test(stamp.digest))invalid(at+' invalid file stamp')
     }
-    if (table === 'workspace_changes') validateWorkspaceChange(result,budget,at)
     if (table === 'video_download_jobs') validateJob(result, budget, at)
     if (table === 'video_organize_journal') validateJournal(result, budget, at)
   }
@@ -359,66 +323,6 @@ function sourceRef(input: unknown, at: string): void {
   for (const key of ['provider', 'externalId', 'pageUrl']) string(ref[key], `${at}.${key}`)
   oneOf(ref.scope, ['work', 'episode'], `${at}.scope`)
   oneOf(ref.evidence, ['confirmed', 'playlist', 'bundle', 'nfo', 'legacy'], `${at}.evidence`)
-}
-
-function validateWorkspaceSession(row:Row,budget:Budget,at:string):void {
-  const session=keys(json(row.payload,'object',at+'.payload',budget),['id','module','title','context','createdAt','updatedAt','status','messages','tokens','error'],at,['contextCheckpoint'])
-  if(session.module!==row.module||session.createdAt!==row.created_at)invalid(at+' row and session disagree')
-  integer(session.createdAt,at+'.createdAt')
-  const context=keys(session.context,[],at+'.context',['documentIds','selection'])
-  if(context.documentIds)strings(context.documentIds,at+'.documentIds')
-  if(context.selection){const selection=keys(context.selection,['documentId','quote','location'],at+'.selection');string(selection.documentId,at+'.documentId');string(selection.quote,at+'.quote');workspaceLocation(selection.location as any)}
-  const {module,context:_context,createdAt,...common}=session
-  validateProjectSession({...row,resource_id:String(module),payload:JSON.stringify({...common,projectId:module})},budget,at)
-}
-function validateWorkspaceChange(row:Row,budget:Budget,at:string):void {
-  const snapshots=[json(row.after_json,'object',at+'.after',budget)]
-  if(row.before_json!=='null')snapshots.push(json(row.before_json,'object',at+'.before',budget))
-  for(const input of snapshots){const snapshot=object(input,at+'.snapshot');if(snapshot.id!==row.target_id)invalid(at+' invalid change target')
-    if(row.entity==='personal')validatePersonal(snapshot as unknown as PersonalInput)
-    else if(row.entity==='document'){
-      keys(snapshot,['id','name','type','author','counterpart','issuedOn','expiresOn','notes','tags','readState','typeLocked','editedFields'],at+'.document');strings(snapshot.editedFields,at+'.editedFields')
-      for(const key of ['id','name','type','author','counterpart','notes'])string(snapshot[key],at+'.'+key)
-      workspaceDate(snapshot.issuedOn);workspaceDate(snapshot.expiresOn);strings(snapshot.tags,at+'.tags');boolean(snapshot.typeLocked,at+'.typeLocked');oneOf(snapshot.readState,['unread','reading','read'],at+'.readState')
-    }else {keys(snapshot,['id','ownerType','ownerId','resourceId','annotationId'],at+'.link');oneOf(snapshot.ownerType,['project','event','skill','experience','asset'],at+'.ownerType');string(snapshot.ownerId,at+'.ownerId');if(snapshot.resourceId!==null)string(snapshot.resourceId,at+'.resourceId');if(snapshot.annotationId!==null)string(snapshot.annotationId,at+'.annotationId')}
-  }
-}
-function validateProjectSession(row:Row,budget:Budget,at:string):void {
-  const session=keys(json(row.payload,'object',at+'.payload',budget),['id','projectId','title','updatedAt','status','messages','tokens','error'],at,['workflow','summary','contextCheckpoint'])
-  if(session.summary){const summary=keys(session.summary,['kind','key'],at+'.summary');oneOf(summary.kind,['day','week','version'],at+'.summary.kind');string(summary.key,at+'.summary.key');if(summary.kind!=='version'&&!workspaceDate(summary.key))invalid(at+' invalid summary date')}
-  if(session.workflow){
-    const workflow=keys(session.workflow,['kind','state','head','readComplete','next'],at+'.workflow',['after'])
-    oneOf(workflow.kind,['timeline'],at+'.workflow.kind');oneOf(workflow.state,['running','paused','complete'],at+'.workflow.state')
-    string(workflow.head,at+'.workflow.head');boolean(workflow.readComplete,at+'.workflow.readComplete')
-    if(workflow.after)string(workflow.after,at+'.workflow.after')
-    if(workflow.next!==null){const next=keys(workflow.next,['head','offset'],at+'.workflow.next',['since','until','after']);string(next.head,at+'.next.head');integer(next.offset,at+'.next.offset');if(next.since)workspaceDate(next.since);if(next.until)workspaceDate(next.until);if(next.after)string(next.after,at+'.next.after')}
-  }
-  for(const field of ['id','projectId','title','error'])string(session[field],at+'.'+field)
-  if(session.id!==row.id||session.projectId!==row.resource_id||session.title!==row.title||session.updatedAt!==row.updated_at)invalid(at+' row and session disagree')
-  integer(session.updatedAt,at+'.updatedAt');integer(session.tokens,at+'.tokens')
-  oneOf(session.status,['idle','running','interrupted','failed'],at+'.status')
-  const messages=array(session.messages,at+'.messages');if(messages.length>100000)invalid(at+' too many messages')
-  if(Object.hasOwn(session,'contextCheckpoint')){
-    const checkpoint=keys(session.contextCheckpoint,['version','through','lastMessageId','digest','summary'],at+'.checkpoint')
-    if(checkpoint.version!==1)invalid(at+' invalid checkpoint version');integer(checkpoint.through,at+'.checkpoint.through')
-    for(const key of ['lastMessageId','digest','summary'])string(checkpoint[key],at+'.checkpoint.'+key)
-    if(checkpoint.through<0||checkpoint.through>messages.length||!(/^[a-f0-9]{64}$/).test(checkpoint.digest as string)||(checkpoint.summary as string).length>10000)invalid(at+' invalid checkpoint')
-    if(checkpoint.lastMessageId!==(checkpoint.through?object(messages[checkpoint.through-1],at+'.message').id:''))invalid(at+' checkpoint source disagrees')
-  }
-  const ids=new Set<string>()
-  for(const input of messages){
-    const message=keys(input,['id','role','text','createdAt','events'],at+'.message',['proposal'])
-    string(message.id,at+'.message.id');string(message.text,at+'.message.text');integer(message.createdAt,at+'.createdAt');oneOf(message.role,['user','assistant'],at+'.role')
-    if(ids.has(message.id as string))invalid(at+' repeated message id');ids.add(message.id as string)
-    for(const value of array(message.events,at+'.events')){const event=keys(value,['label','detail'],at+'.event',['error']);string(event.label,at+'.label');string(event.detail,at+'.detail');if(event.error!==undefined)boolean(event.error,at+'.error')}
-    if(message.proposal){
-      const proposal=keys(message.proposal,['patch','before','stamp','applied'],at+'.proposal');string(proposal.stamp,at+'.stamp');boolean(proposal.applied,at+'.applied')
-      for(const field of ['patch','before']){
-        const patch=keys(proposal[field],[],at+'.'+field,['name','summary','category','source','state','group','tags','notes'])
-        for(const [key,value] of Object.entries(patch))if(key==='tags')strings(value,at+'.tags');else string(value,at+'.'+key)
-      }
-    }
-  }
 }
 
 function validateJob(row: Row, budget: Budget, at: string): void {
@@ -607,9 +511,12 @@ function validateInput(input: unknown): LibraryBackup {
   const legacyImages = header.schema_version < 11 ? { image_groups: [], image_meta: [], image_chapters: [], image_pages: [], image_progress: [], image_download_jobs: [] } : {}
   const legacyReader = header.schema_version < 12 ? { image_reader_state: [], image_bookmarks: [] } : {}
   const legacyCollections = header.schema_version < 13 ? {image_collections:[],image_collection_members:[]} : {}
-  const legacyProjects = {...(header.schema_version < 14 ? {project_meta:[]} : {}),...(header.schema_version < 15 ? {project_sessions:[]} : {})}
-  const legacyWorkspace = { ...(header.schema_version < 17 ? { document_meta: [], document_annotations: [], project_context: [], project_events: [], personal_records: [], resource_links: [] } : {}), ...(header.schema_version < 18 ? { project_event_generation: [], project_automation: [] } : {}),...(header.schema_version<19?{document_categories:DEFAULT_DOCUMENT_CATEGORIES.map(({order,...c})=>({...c,sort_order:order}))}:{}) }
-  const source = keys({ ...(header.schema_version<36?{video_watch_history:[]}:{}), ...(header.schema_version<34?{video_source_plugins:[]}:{}), ...(header.schema_version<31?{game_notes:[]}:{}), ...(header.schema_version<29?{document_insights:[]}:{}), ...(header.schema_version<28?{project_launch_profiles:[]}:{}), ...(header.schema_version<27?{archive_actions:[],archive_runs:[]}:{}), ...(header.schema_version<25?{document_custom_groups:[]}:{}), ...(header.schema_version<24?{skill_card:[],skill_metric:[],skill_record:[],skill_proposal:[]}:{}), video_scan_state: [], video_scan_ignores: [], video_detached_owners: [], video_discovery_sources: [], video_discovery_marks: [], ...(header.schema_version<23?{document_recycle:[]}:{}),...(header.schema_version<22?{document_files:[],document_file_operations:[]}:{}),...(header.schema_version<21?{project_summaries:[]}:{}),...(header.schema_version<19?{workspace_sessions:[],workspace_changes:[]}:{}),...legacyImages, ...legacyReader, ...legacyCollections, ...legacyProjects, ...legacyWorkspace, ...object(header.tables, 'tables') }, LIBRARY_BACKUP_TABLE_NAMES, 'tables')
+  const legacyProjects = header.schema_version < 14 ? { project_meta: [] } : {}
+  const legacyWorkspace = { ...(header.schema_version < 17 ? { document_meta: [], document_annotations: [], project_context: [], project_events: [], resource_links: [] } : {}), ...(header.schema_version<19?{document_categories:DEFAULT_DOCUMENT_CATEGORIES.map(({order,...c})=>({...c,sort_order:order}))}:{}) }
+  const retiredTablesV38 = header.schema_version < 38
+    ? ['project_sessions', 'workspace_sessions', 'workspace_changes', 'project_launch_profiles', 'personal_records', 'skill_card', 'skill_metric', 'skill_record', 'skill_proposal', 'project_event_generation', 'project_summaries', 'project_automation']
+    : []
+  const source = keys({ ...(header.schema_version<36?{video_watch_history:[]}:{}), ...(header.schema_version<34?{video_source_plugins:[]}:{}), ...(header.schema_version<31?{game_notes:[]}:{}), ...(header.schema_version<29?{document_insights:[]}:{}), ...(header.schema_version<27?{archive_actions:[],archive_runs:[]}:{}), ...(header.schema_version<25?{document_custom_groups:[]}:{}), video_scan_state: [], video_scan_ignores: [], video_detached_owners: [], video_discovery_sources: [], video_discovery_marks: [], ...(header.schema_version<23?{document_recycle:[]}:{}),...(header.schema_version<22?{document_files:[],document_file_operations:[]}:{}),...legacyImages, ...legacyReader, ...legacyCollections, ...legacyProjects, ...legacyWorkspace, ...object(header.tables, 'tables') }, LIBRARY_BACKUP_TABLE_NAMES, 'tables', retiredTablesV38)
   let totalRows = 0
   // Bound every table before traversing any rows or issuing metadata writes.
   for (const table of LIBRARY_BACKUP_TABLE_NAMES) {
@@ -628,7 +535,17 @@ function validateInput(input: unknown): LibraryBackup {
       if(table==='game_meta'&&header.schema_version<31)legacyRow={cover_focus:'',...object(legacyRow,`${table}[${index}]`)}
       if(table==='game_meta'&&header.schema_version<37)legacyRow={favorite:0,rating:0,review:'',...object(legacyRow,`${table}[${index}]`)}
       if(table==='archive_actions'||table==='archive_runs')legacyRow={scope:'all',...object(legacyRow,`${table}[${index}]`)}
-      if(table==='project_context'&&header.schema_version<28)legacyRow={prompt_text:'',rules:'[]',version:1,revision:0,updated_at:0,...object(legacyRow,`${table}[${index}]`)}
+      if(table==='archive_actions'&&header.schema_version<38&&object(legacyRow,`${table}[${index}]`).kind==='personal')continue
+      if(table==='resource_links'&&header.schema_version<38){
+        const raw=object(legacyRow,`${table}[${index}]`)
+        if(raw.owner_type!=='project'&&raw.owner_type!=='event')continue
+        const {owner_personal_id:_op,...rest}=raw
+        legacyRow=rest
+      }
+      if(table==='project_context'&&header.schema_version<38){
+        const {prompt_text:_pt,rules:_rl,...rest}=object(legacyRow,`${table}[${index}]`)
+        legacyRow=header.schema_version<28?{version:1,revision:0,updated_at:0,...rest}:rest
+      }
       if(table==='document_custom_groups'&&!('category_id' in object(legacyRow,`${table}[${index}]`))){const row=object(legacyRow,`${table}[${index}]`);legacyRow={category_id:row.submodule==='archive'?'archive_other':'novel',...row}}
       if(table==='document_categories'&&header.schema_version<25){const row=object(legacyRow,`${table}[${index}]`);const sub=['certificate','contract'].includes(String(row.behavior))||['certificate','contract'].includes(String(row.id))?'archive':'reading';legacyRow={submodule:row.submodule||sub,...row}}
       if(table==='document_meta'&&header.schema_version<25){
@@ -681,27 +598,14 @@ function inspectSchema(db: SqlDb): number {
 }
 
 function checkIntegrity(db: SqlDb): void {
-  if (db.prepare('SELECT 1 FROM project_event_generation g JOIN project_events e ON e.id=g.event_id WHERE e.resource_id<>g.resource_id LIMIT 1').get()) invalid('project event generation has inconsistent ownership')
   for (const row of db.prepare('SELECT entries,default_entry,pinned FROM project_meta').all() as Array<{entries:string;default_entry:string;pinned:number}>) {
     const entries=validateProjectEntries(JSON.parse(row.entries))
     if(row.default_entry&&!entries.some(e=>e.id===row.default_entry))invalid('project default entry is missing')
     if(row.pinned!==0&&row.pinned!==1)invalid('project pinned must be 0 or 1')
   }
   if (db.prepare('PRAGMA main.foreign_key_check').get()) invalid('foreign key check failed')
-  if (db.prepare("SELECT 1 FROM skill_card c JOIN personal_records p ON p.id=c.id WHERE p.kind!='skill' UNION ALL SELECT 1 FROM skill_card c LEFT JOIN skill_card parent ON parent.id=c.parent_id WHERE c.parent_id!='' AND parent.id IS NULL LIMIT 1").get()) invalid('invalid skill card or parent')
-  if (db.prepare('SELECT 1 FROM skill_record r JOIN skill_metric m ON m.id=r.metric_id WHERE r.card_id!=m.card_id OR r.version!=m.version LIMIT 1').get()) invalid('skill record metric version mismatch')
-  if (db.prepare("SELECT 1 FROM skill_metric WHERE version<1 OR trim(metric_key)='' OR trim(label)='' UNION ALL SELECT 1 FROM skill_card WHERE revision<1 LIMIT 1").get()) invalid('invalid skill definition')
-  for(const row of db.prepare('SELECT r.value_json,r.occurred_on,m.value_type FROM skill_record r JOIN skill_metric m ON m.id=r.metric_id').all() as {value_json:string;occurred_on:string;value_type:string}[]){
-    const value=JSON.parse(row.value_json)
-    if(!row.occurred_on)invalid('skill record date missing')
-    if(row.value_type==='number'&&(typeof value!=='number'||!Number.isFinite(value)))invalid('skill record number invalid')
-    if(row.value_type!=='number'&&typeof value!=='string')invalid('skill record text invalid')
-    if(row.value_type==='date'&&!workspaceDate(value))invalid('skill record date value missing')
-  }
-  const parents=new Map((db.prepare('SELECT id,parent_id FROM skill_card').all() as {id:string;parent_id:string}[]).map(c=>[c.id,c.parent_id]))
-  for(const id of parents.keys()){const seen=new Set<string>();let current=id;while(current){if(seen.has(current))invalid('cyclic skill hierarchy');seen.add(current);current=parents.get(current)||''}}
   for (const [table, kind] of [
-    ['software_meta', 'software'], ['project_meta', 'project'], ['project_sessions','project'], ['project_context','project'], ['project_launch_profiles','project'], ['project_events','project'], ['project_summaries','project'],['document_meta','document'], ['document_annotations','document'],['document_files','document'],['document_insights','document'],['document_recycle','document'],['document_file_operations','document'], ['game_meta', 'game'], ['game_notes','game'], ['video_meta', 'video'], ['episode', 'video'],
+    ['software_meta', 'software'], ['project_meta', 'project'], ['project_context','project'], ['project_events','project'],['document_meta','document'], ['document_annotations','document'],['document_files','document'],['document_insights','document'],['document_recycle','document'],['document_file_operations','document'], ['game_meta', 'game'], ['game_notes','game'], ['video_meta', 'video'], ['episode', 'video'],
     ['video_sources', 'video'], ['video_directories', 'video'], ['video_assets', 'video'],
     ['image_meta', 'image'], ['image_chapters', 'image'], ['image_pages', 'image'], ['image_progress', 'image'], ['image_reader_state', 'image'], ['image_bookmarks', 'image']
   ] as const) {
@@ -720,11 +624,9 @@ function checkIntegrity(db: SqlDb): void {
   for (const row of db.prepare('SELECT * FROM resource_links').all() as Array<Record<string, any>>) {
     new WorkspaceLinks(db).owner(row.owner_type as LinkOwner, row.owner_id)
     if (row.owner_resource_id !== (row.owner_type === 'project' ? row.owner_id : null)
-      || row.owner_event_id !== (row.owner_type === 'event' ? row.owner_id : null)
-      || row.owner_personal_id !== (['skill','experience','asset'].includes(row.owner_type) ? row.owner_id : null)) invalid('resource_links has inconsistent owner')
+      || row.owner_event_id !== (row.owner_type === 'event' ? row.owner_id : null)) invalid('resource_links has inconsistent owner')
     if (row.annotation_id && !db.prepare('SELECT 1 FROM document_annotations WHERE id=? AND resource_id=?').get(row.annotation_id, row.resource_id)) invalid('resource_links has inconsistent annotation')
   }
-  if (db.prepare("SELECT 1 FROM personal_records m LEFT JOIN personal_records p ON p.id=json_extract(m.data,'$.metricId') WHERE m.kind='measurement' AND (p.id IS NULL OR p.kind!='metric') LIMIT 1").get()) invalid('measurement has an invalid metric')
 }
 
 function checkWriteScope(db: SqlDb): void {
@@ -829,12 +731,7 @@ function interruptedRow(table: LibraryBackupTableName, row: Row): Row {
     const value=JSON.parse(String(row.payload))
     if(value.version===2){const job=backupComicJob(value);return {...row,status:job.status,payload:JSON.stringify(job)}}
   }
-  if(table==='project_launch_profiles')return {...row,trusted:0,trust_stamp:''}
   if(table==='archive_runs'&&['starting','running'].includes(String(row.status)))return {...row,status:'interrupted',error:'从备份恢复，可以继续处理'}
-  if(table==='project_sessions'||table==='workspace_sessions') {
-    const session=JSON.parse(row.payload as string)
-    if(session.status==='running')return {...row,payload:JSON.stringify({...session,...(session.workflow?{workflow:{...session.workflow,state:'paused'}}:{}),status:'interrupted',error:'对话从备份恢复，可继续发送消息。'})}
-  }
   if (table === 'image_download_jobs' && (row.status === 'running' || row.status === 'queued')) {
     const job = JSON.parse(row.payload as string)
     return { ...row, status: 'interrupted', payload: JSON.stringify({ ...job, status: 'interrupted' }) }
@@ -873,6 +770,7 @@ function replace(db: SqlDb, input: unknown, commit: boolean): LibraryBackupSumma
     if(backup.schema_version<31)migrateLegacyGameNotes(db)
     if(backup.schema_version<35)migrateVideoTypes(db)
     if(backup.schema_version<37)db.prepare("UPDATE resource SET is_archived = 0 WHERE kind IN ('software', 'game') AND is_archived = 1").run()
+    if(backup.schema_version<39)backfillLockedFieldsFromLegacy(db)
     checkIntegrity(db)
     return summarize(backup)
   })

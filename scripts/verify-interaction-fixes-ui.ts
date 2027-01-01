@@ -34,13 +34,10 @@ try{
   assert.equal(path.resolve(await app.evaluate(({app})=>app.getPath('userData'))),profile)
   await page.waitForFunction(()=>!!window.baoyi?.comic)
   assert.equal((await page.evaluate(()=>window.baoyi.app.info())).version,JSON.parse(fs.readFileSync(path.resolve('package.json'),'utf8')).version)
-  await app.evaluate(({ipcMain}:any,{project,video,sprite,fixture}:any)=>{
-    const stats={generated:[] as any[],previews:[] as any[],comicPreviews:[] as any[],starts:[] as any[],cleaned:[] as any[],browse:[] as any[],picaDownloads:[] as any[],videoOpened:[] as any[]},tokens=new Map(),comicTokens=new Map();let seq=0
+  await app.evaluate(({ipcMain}:any,{video,sprite,fixture}:any)=>{
+    const stats={comicPreviews:[] as any[],starts:[] as any[],cleaned:[] as any[],browse:[] as any[],picaDownloads:[] as any[],videoOpened:[] as any[]},comicTokens=new Map();let seq=0
     const handle=(channel:string,fn:Function)=>{ipcMain.removeHandler(channel);ipcMain.handle(channel,(_e:any,...args:any[])=>fn(...args))}
     ;(globalThis as any).__interactionFixture={stats}
-    handle('archive:project-handoff-preview',(id:string,includeRules=false)=>{const token='preview-'+(++seq);tokens.set(token,includeRules);stats.previews.push({token,includeRules});return {token,stamp:token,includeRules,remembered:false,configured:true,provider:'合成模型',localPrompt:'本地模板',snapshot:{projectId:id,name:'合成项目',context:{current:'合成便签',next:'检查交互'},git:{},rules:includeRules?[{path:'README.md',content:'合成规则'}]:[],warnings:[]}}})
-    handle('archive:project-handoff-generate',async(input:any)=>{if(!tokens.has(input.token))throw new Error('旧令牌不能重用');const includeRules=tokens.get(input.token);tokens.delete(input.token);stats.generated.push({token:input.token,includeRules});return {projectId:project.id,sessionId:'synthetic',contextRevision:0,goal:'核对交互',facts:['合成事实'],constraints:['不执行命令'],prompt:'合成 Prompt '+stats.generated.length,acceptance:['验证返回范围']}})
-    handle('archive:project-handoff-adopt',()=>({}))
     handle('image:download-target',()=>({root:fixture,directory:'',groupId:null,locked:false}))
     handle('image:choose-download-root',()=>fixture)
     handle('image:source-status',()=>true)
@@ -71,24 +68,14 @@ try{
   await check('便签独立栏目；切 Tab 保留草稿；快捷键返回便签并聚焦',async()=>{
     await route('/project/'+project.id+'?tab=notes');await page.getByLabel('当前情况',{exact:true}).waitFor()
     const field=page.locator('.project-notes textarea').nth(1);await field.fill('切换栏目后保留这条计划')
-    for(const name of ['工作区概览','项目日志','归档助理','项目入口','项目资料']){await page.getByRole('tab',{name,exact:true}).click();assert.equal(await field.isVisible(),false)}
+    for(const name of ['工作区概览','项目日志','项目入口','项目资料']){await page.getByRole('tab',{name,exact:true}).click();assert.equal(await field.isVisible(),false)}
     await page.keyboard.press('Control+Shift+M');await field.waitFor();assert.equal(await field.inputValue(),'切换栏目后保留这条计划');assert.equal(await field.evaluate(el=>el===document.activeElement),true)
     assert.equal(await field.evaluate(el=>!!el.closest('#project-panel-notes')),true)
     await page.screenshot({path:path.join(output,'project-overview.png')})
   })
-  await check('Prompt 结果内重新生成、采用重置、返回修改范围及再次生成',async()=>{
-    await page.getByRole('button',{name:'生成下一步 Prompt',exact:true}).click();await page.getByRole('button',{name:'生成 Prompt',exact:true}).click();await page.getByLabel('生成的下一步 Prompt').waitFor()
-    await page.getByRole('button',{name:'设为关键 Prompt',exact:true}).click();await page.getByRole('button',{name:'已采用',exact:true}).waitFor()
-    await page.getByRole('button',{name:'重新生成',exact:true}).click();await page.getByLabel('生成的下一步 Prompt').waitFor();assert.equal(await page.getByLabel('生成的下一步 Prompt').inputValue(),'合成 Prompt 2');assert.equal(await page.getByRole('button',{name:'设为关键 Prompt',exact:true}).isEnabled(),true)
-    await page.getByRole('button',{name:'返回调整范围',exact:true}).click();await page.getByRole('button',{name:'生成 Prompt',exact:true}).waitFor();assert.equal((await stats()).generated.length,2)
-    await page.getByLabel('同时发送项目内规则文件正文',{exact:false}).check();await page.getByRole('button',{name:'生成 Prompt',exact:true}).click();await page.getByLabel('生成的下一步 Prompt').waitFor();assert.equal((await stats()).generated.at(-1).includeRules,true)
-    await page.screenshot({path:path.join(output,'handoff-result.png')});await page.keyboard.press('Escape')
-  })
-  await check('助理展开时运行药丸向左避让，输入区可正常输入',async()=>{
-    await app.evaluate(({BrowserWindow}:any,id:string)=>BrowserWindow.getAllWindows()[0].webContents.send('project:run',{id:'synthetic-run',projectId:id,profileId:'fixture',profileName:'合成命令',status:'running',startedAt:Date.now()}),project.id)
-    await page.locator('.project-run-chip').waitFor();await page.keyboard.press('Control+j');await page.locator('.archive-panel').waitFor()
-    assert.ok(await page.evaluate(()=>{const panel=document.querySelector('.archive-panel')!,chip=document.querySelector('.project-run-chip')!,box=chip.getBoundingClientRect();return Number(getComputedStyle(panel).zIndex)>Number(getComputedStyle(chip).zIndex)&&box.right<=panel.getBoundingClientRect().left-10}))
-    const input=page.locator('.archive-panel .composer textarea');await input.fill('仅用于遮挡检查，不发送');assert.equal(await input.inputValue(),'仅用于遮挡检查，不发送');await page.screenshot({path:path.join(output,'assistant-above-chip.png')});await page.getByLabel('收起归档助理',{exact:true}).click()
+  await check('归档助理抽屉展开时输入区可正常输入',async()=>{
+    await page.keyboard.press('Control+j');await page.locator('.archive-panel').waitFor()
+    const input=page.locator('.archive-panel .composer textarea');await input.fill('仅用于遮挡检查，不发送');assert.equal(await input.inputValue(),'仅用于遮挡检查，不发送');await page.getByLabel('收起归档助理',{exact:true}).click()
   })
   await check('漫画换代理保留封面与已选章节，新代理用于下载请求；改作品清预览',async()=>{
     await route('/image');await page.getByRole('button',{name:'在线漫画',exact:true}).click();await page.getByRole('button',{name:'JM',exact:true}).click();await page.getByRole('button',{name:/合成榜单作品/}).click();await page.getByRole('heading',{name:'合成漫画预览'}).waitFor()
@@ -126,9 +113,8 @@ try{
     const before=await page.locator('.audio-mini audio').evaluate((a:HTMLAudioElement)=>a.currentTime);await route('/document');await page.waitForFunction(before=>{const a=document.querySelector('.audio-mini audio') as HTMLAudioElement;return !!a&&!a.paused&&a.currentTime>before+.15},before)
     await page.getByRole('button',{name:'暂停音频',exact:true}).click();assert.equal(await page.locator('.audio-mini audio').evaluate((a:HTMLAudioElement)=>a.paused),true);await page.getByRole('button',{name:'下一曲',exact:true}).click();await page.waitForFunction(()=>document.querySelector('.audio-mini-title')?.textContent?.includes('合成曲目二'));await page.screenshot({path:path.join(output,'global-audio.png')});await page.evaluate(()=>window.baoyi.settings.patch({hide_hentai:true}));await page.locator('.audio-mini').waitFor({state:'detached'});await page.evaluate(()=>window.baoyi.settings.patch({hide_hentai:false}))
   })
-  await check('网络设置旧online链接归并为同一栏目；待办无重复项目或到期区块',async()=>{
+  await check('网络设置旧online链接归并为同一栏目',async()=>{
     await route('/video');await route('/settings?module=video&tab=online');await page.getByRole('heading',{name:'通用在线来源',exact:true}).waitFor();await page.getByRole('heading',{name:'Hanime 专用代理',exact:true}).waitFor();assert.equal(await page.getByRole('button',{name:'找视频 · 网站与代理',exact:true}).count(),0)
-    await route('/personal?section=todo');await page.getByRole('heading',{name:'待办',exact:true}).waitFor();assert.equal(await page.getByRole('heading',{name:'项目下一步',exact:true}).count(),0);assert.equal(await page.getByRole('heading',{name:'到期事项',exact:true}).count(),0)
   })
   assert.deepEqual(errors,[]);fs.writeFileSync(path.join(output,'result.json'),JSON.stringify({passed:checks.length,checks,errors,profile,stats:await stats(),boundary:'Actual Electron renderer; model, comic, frame IPC are synthetic; no real download, model request or destructive cleanup.'},null,2))
 }catch(error){await page.screenshot({path:path.join(output,'failure.png')}).catch(()=>{});fs.writeFileSync(path.join(output,'failure.json'),JSON.stringify({error:String(error),checks,errors,stats:await stats()},null,2));throw error}

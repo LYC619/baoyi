@@ -1,10 +1,33 @@
 import path from 'node:path'
 import { protectSetting, revealSetting } from './setting-keys.ts'
 import { cloneDefaultPrivacyRules, sanitizePrivacyRules } from '../privacy/policy.ts'
-import type { AppSettings } from '../../../src/types/index.ts'
+import type { AppModuleKey, AppSettings } from '../../../src/types/index.ts'
 import { listScanUnits, removeScanUnitsUnder } from './scan-units.ts'
 import type { SqlDb } from './schema.ts'
 import { transaction } from '../../workspace/validation.ts'
+
+export const ALL_APP_MODULES: readonly AppModuleKey[] = ['project', 'software', 'game', 'video', 'image', 'document'] as const
+
+export function sanitizeEnabledModules(raw: unknown): AppModuleKey[] {
+  if (!Array.isArray(raw)) return [...ALL_APP_MODULES]
+  const allowed = new Set<string>(ALL_APP_MODULES)
+  const seen = new Set<AppModuleKey>()
+  for (const item of raw) {
+    if (typeof item === 'string' && allowed.has(item)) seen.add(item as AppModuleKey)
+  }
+  if (seen.size === 0) return [...ALL_APP_MODULES]
+  return ALL_APP_MODULES.filter((m) => seen.has(m))
+}
+
+export function getEnabledModules(d: SqlDb): AppModuleKey[] {
+  try {
+    const row = d.prepare("SELECT value FROM settings WHERE key = 'enabled_modules'").get() as { value: string } | undefined
+    if (!row?.value) return [...ALL_APP_MODULES]
+    return sanitizeEnabledModules(JSON.parse(row.value))
+  } catch {
+    return [...ALL_APP_MODULES]
+  }
+}
 
 const ALLOWED_VIDEO_ISSUE_KEYS = new Set(['poster', 'files', 'metadata:description', 'metadata:poster', 'download', '*'])
 const FORBIDDEN_OBJECT_KEYS = new Set(['__proto__', 'constructor', 'prototype'])
@@ -113,7 +136,8 @@ export const DEFAULT_SETTINGS: AppSettings = {
   software_group_by: 'none',
   unused_days: 60,
   title_lang: 'zh',
-  onboarded: false
+  onboarded: false,
+  enabled_modules: [...ALL_APP_MODULES]
 }
 
 /* ------------------------------- 设置 ------------------------------- */
@@ -152,6 +176,7 @@ export function getSettings(d: SqlDb): AppSettings {
     video_ignore_local_missing_desc: stored.video_ignore_local_missing_desc !== false,
     video_ignored_issues: sanitizeVideoIgnoredIssues(stored.video_ignored_issues),
     privacy_rules: sanitizePrivacyRules(stored.privacy_rules),
+    enabled_modules: sanitizeEnabledModules(stored.enabled_modules),
     theme: stored.theme === 'light' || stored.theme === 'dark' || stored.theme === 'ink-light' || stored.theme === 'ink-dark' ? stored.theme : 'dark',
     builtin_cloudflare_ips: Array.isArray(stored.builtin_cloudflare_ips) ? stored.builtin_cloudflare_ips.filter((v: unknown) => typeof v === 'string') : [],
     builtin_custom_ips: typeof stored.builtin_custom_ips === 'string' ? stored.builtin_custom_ips : '',
@@ -216,6 +241,17 @@ export function patchSettings(d: SqlDb, patch: Partial<AppSettings>): AppSetting
     }
     patch = { ...patch, privacy_rules: sanitizePrivacyRules(patch.privacy_rules) }
   }
+  if (patch.enabled_modules !== undefined) {
+    if (!Array.isArray(patch.enabled_modules)) {
+      throw new Error('启用模块列表格式无效')
+    }
+    const allowed = new Set<string>(ALL_APP_MODULES)
+    const valid = ALL_APP_MODULES.filter((m) => patch.enabled_modules!.includes(m) && allowed.has(m))
+    if (valid.length === 0) {
+      throw new Error('至少需要保留一个已启用的模块')
+    }
+    patch = { ...patch, enabled_modules: valid }
+  }
   if(patch.video_player_path!==undefined&&(typeof patch.video_player_path!=='string'||(patch.video_player_path!==''&&(!path.isAbsolute(patch.video_player_path)||patch.video_player_path.startsWith('\\\\')||/^\\\\[?.]\\/.test(patch.video_player_path)||!/\.exe$/i.test(patch.video_player_path)))))throw new Error('视频播放器路径必须是本地 .exe 程序路径')
   if(patch.ffmpeg_path!==undefined&&(typeof patch.ffmpeg_path!=='string'||(patch.ffmpeg_path!==''&&(!path.isAbsolute(patch.ffmpeg_path)||patch.ffmpeg_path.startsWith('\\\\')||/^\\\\[?.]\\/.test(patch.ffmpeg_path)||!/^ffmpeg(?:\.exe)?$/i.test(path.basename(patch.ffmpeg_path))))))throw new Error('FFmpeg 路径必须是本地 ffmpeg 可执行文件')
   if(patch.yt_dlp_path!==undefined&&(typeof patch.yt_dlp_path!=='string'||(patch.yt_dlp_path!==''&&(!path.isAbsolute(patch.yt_dlp_path)||patch.yt_dlp_path.startsWith('\\\\')||/^\\\\[?.]\\/.test(patch.yt_dlp_path)||!/^yt-dlp(?:\.exe)?$/i.test(path.basename(patch.yt_dlp_path))))))throw new Error('yt-dlp 路径必须是本地 yt-dlp 可执行文件')
@@ -227,10 +263,22 @@ export function patchSettings(d: SqlDb, patch: Partial<AppSettings>): AppSetting
   }
 
   const current = getSettings(d)
+  const nextEnabled = patch.enabled_modules !== undefined ? sanitizeEnabledModules(patch.enabled_modules) : sanitizeEnabledModules(current.enabled_modules)
+  const nextPrivacy = patch.privacy_rules !== undefined ? sanitizePrivacyRules(patch.privacy_rules) : sanitizePrivacyRules(current.privacy_rules)
+  // 严禁在用户关闭模块时自动改写或取消已保存的隐私隐藏规则；若组合会导致隐私模式下无可见库，直接拒绝并说明原因
+  const hiddenSet = new Set<string>(nextPrivacy.hidden_modules)
+  const visibleUnderPrivacy = nextEnabled.filter((m) => !hiddenSet.has(m))
+  if (visibleUnderPrivacy.length === 0) {
+    if (patch.enabled_modules !== undefined && patch.privacy_rules === undefined) {
+      throw new Error('不能关闭这个模块：其余已启用模块均已设为隐私隐藏，请先在「隐私内容显示」中调整后再关闭，或至少保留一个非隐藏模块')
+    }
+    throw new Error('不能将全部已启用模块都设为隐私隐藏，请至少保留一个在隐私模式下可见的模块')
+  }
   const next: AppSettings = {
     ...current,
     ...patch,
-    privacy_rules: patch.privacy_rules !== undefined ? sanitizePrivacyRules(patch.privacy_rules) : sanitizePrivacyRules(current.privacy_rules),
+    enabled_modules: nextEnabled,
+    privacy_rules: nextPrivacy,
     ai: { ...current.ai, ...(patch.ai ?? {}) },
     search: { ...current.search, ...(patch.search ?? {}) },
     tmdb: { ...current.tmdb, ...(patch.tmdb ?? {}) }

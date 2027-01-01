@@ -22,6 +22,7 @@ import type {
   SaveStatus
 } from '../../../src/types'
 import type { SqlDb } from '../../services/storage/schema.ts'
+import { addLockedFields } from '../../services/storage/field-locks.ts'
 import { getPrivacyPolicy, gamePrivacySql } from '../../services/privacy/policy.ts'
 
 export interface GamePayload {
@@ -367,6 +368,13 @@ export function updateGame(d: SqlDb, id: string, patch: Partial<GameItem>): Game
       id
     )
   }
+
+  const LOCKABLE_GAME_FIELDS: Record<string, string> = {
+    name_zh: 'name', name_en: 'name_en', summary: 'summary', description: 'description',
+    category: 'category', tags: 'tags', official_url: 'official_url', notes: 'notes', rating: 'rating', review: 'review'
+  }
+  const lockedKeys = entries.map(([k]) => LOCKABLE_GAME_FIELDS[k]).filter(Boolean)
+  if (lockedKeys.length) addLockedFields(d, id, lockedKeys)
 
   // updated_at 只在总表上，改哪张表都要动它
   d.prepare("UPDATE resource SET updated_at = ? WHERE id = ? AND kind = 'game'").run(Date.now(), id)

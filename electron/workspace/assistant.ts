@@ -1,10 +1,8 @@
 import type { SqlDb } from '../services/storage/schema.ts'
-import type { AIConfig } from '../../src/types/index.ts'
 import { createHash } from 'node:crypto'
 import { collectEvidence } from './evidence.ts'
 import { TimelineLibrary } from './timeline.ts'
-export async function generateTimeline(db: SqlDb, id: string, ai = false, _config?: AIConfig) {
-  if (ai) throw new Error('AI 整理已迁移，请使用持久项目会话入口')
+export async function generateTimeline(db: SqlDb, id: string) {
   const evidence = await collectEvidence(db, id); if (!evidence.key) return null
   const timeline = new TimelineLibrary(db)
   if (evidence.source === 'git') {

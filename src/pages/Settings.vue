@@ -3,7 +3,8 @@ import { tr } from "../i18n/index.ts"
 
 import { computed, ref, watch, type Component } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { activeModule, lastNonSettingsPath, moduleTarget, MODULE_TABS, type ModuleKey } from '@/composables/useModules'
+import { activeModule, isModuleEnabled, lastNonSettingsPath, moduleTarget, MODULE_TABS, type ModuleKey } from '@/composables/useModules'
+import { useSettingsStore } from '@/stores/settings'
 import { returnPath } from '@/utils/workspace-api'
 import {
   ArrowLeft,
@@ -19,6 +20,7 @@ import {
   HardDrive,
   Info,
   Layers,
+  LayoutGrid,
   Network,
   Palette,
   ScanSearch,
@@ -26,11 +28,9 @@ import {
   Search,
   Sparkles,
   Tags,
-  User
+  Wrench
 } from 'lucide-vue-next'
 import ProjectSettings from '@/components/project/ProjectSettings.vue'
-import PersonalSettings from '@/components/personal/PersonalSettings.vue'
-import ModulePreferences from '@/components/workspace/ModulePreferences.vue'
 import DocumentSettings from '@/components/workspace/DocumentSettings.vue'
 import ImageSettings from '@/components/settings/ImageSettings.vue'
 import VideoTaxonomySettings from '@/components/settings/VideoTaxonomySettings.vue'
@@ -43,6 +43,8 @@ import DownloadsTab from '@/components/settings/tabs/DownloadsTab.vue'
 import NetworkTab from '@/components/settings/tabs/NetworkTab.vue'
 import HentaiTab from '@/components/settings/tabs/HentaiTab.vue'
 import AppearanceTab from '@/components/settings/tabs/AppearanceTab.vue'
+import ModulesTab from '@/components/settings/tabs/ModulesTab.vue'
+import PluginsTab from '@/components/settings/tabs/PluginsTab.vue'
 import TaxonomyTab from '@/components/settings/tabs/TaxonomyTab.vue'
 import LogsTab from '@/components/settings/tabs/LogsTab.vue'
 import SavesTab from '@/components/settings/tabs/SavesTab.vue'
@@ -51,6 +53,11 @@ import AboutTab from '@/components/settings/tabs/AboutTab.vue'
 
 const route = useRoute()
 const router = useRouter()
+const settingsStore = useSettingsStore()
+
+const enabledScopeModules = computed(() =>
+  MODULE_TABS.filter((m) => isModuleEnabled(settingsStore.settings, m.key))
+)
 
 const MODULE_LABELS: Record<ModuleKey, string> = {
   get software() { return tr('软件') },
@@ -58,18 +65,16 @@ const MODULE_LABELS: Record<ModuleKey, string> = {
   get video() { return tr('影视') },
   get image() { return tr('图片') },
   get project() { return tr('项目') },
-  get document() { return tr('文库') },
-  get personal() { return tr('个人') }
+  get document() { return tr('文库') }
 }
 
-const GLOBAL_TABS = ['appearance', 'hentai', 'ai', 'search', 'data', 'about']
+const GLOBAL_TABS = ['appearance', 'modules', 'plugins', 'hentai', 'ai', 'search', 'data', 'about']
 
 const globalScope = computed(
   () => route.query.scope === 'global' || GLOBAL_TABS.includes(String(route.query.tab))
 )
 
 const ALL_TABS = [
-  { id: 'personal', get label() { return tr("个人设置") }, icon: User, modules: ['personal'] },
   { id: 'project', get label() { return tr("项目偏好") }, icon: Briefcase, modules: ['project'] },
   { id: 'scan', get label() { return tr("扫描与识别") }, icon: ScanSearch, modules: ['software', 'game', 'video', 'image', 'document'] },
   { id: 'organize', get label() { return tr("目录整理") }, icon: FolderSync, modules: ['software', 'game', 'video', 'image', 'document'] },
@@ -83,6 +88,8 @@ const ALL_TABS = [
   { id: 'downloads', get label() { return tr("下载与缓存") }, icon: Download, modules: ['video'] },
   { id: 'logs', get label() { return tr("识别日志") }, icon: ScrollText, modules: ['software', 'game', 'video'] },
   { id: 'appearance', get label() { return tr("外观") }, icon: Palette, modules: [] },
+  { id: 'modules', get label() { return tr("启用模块") }, icon: LayoutGrid, modules: [] },
+  { id: 'plugins', get label() { return tr("工具插件") }, icon: Wrench, modules: [] },
   { id: 'hentai', get label() { return tr("隐私内容显示") }, icon: EyeOff, modules: [] },
   { id: 'ai', get label() { return tr("AI 配置") }, icon: Bot, modules: [] },
   { id: 'search', get label() { return tr("联网搜索") }, icon: Globe, modules: [] },
@@ -167,6 +174,7 @@ const searchMatches = computed(() => {
       continue
     }
     for (const mod of t.modules as readonly ModuleKey[]) {
+      if (!isModuleEnabled(settingsStore.settings, mod)) continue
       const displayLabel = mod === 'video' && t.id === 'categories' ? tr('类型') : t.label
       const scopeLabel = MODULE_LABELS[mod]
       if (
@@ -234,6 +242,8 @@ const tabComponent = computed(() =>
           network: NetworkTab,
           hentai: HentaiTab,
           appearance: AppearanceTab,
+          modules: ModulesTab,
+          plugins: PluginsTab,
           categories: TaxonomyTab,
           tags: TaxonomyTab,
           logs: LogsTab,
@@ -268,7 +278,7 @@ const tabProps = computed(() =>
       <nav class="scope-nav" :aria-label="$t('设置模块')">
         <button :class="{ on: globalScope }" @click="switchScope('global')">{{ $t("全局") }}</button>
         <button
-          v-for="module in MODULE_TABS"
+          v-for="module in enabledScopeModules"
           :key="module.key"
           :class="{ on: !globalScope && activeModule === module.key }"
           @click="switchScope(module.key)"
@@ -340,8 +350,7 @@ const tabProps = computed(() =>
       <div class="body">
         <ImageSettings v-if="!globalScope && activeModule === 'image'" :section="tab" />
         <DocumentSettings v-else-if="!globalScope && activeModule === 'document'" :section="tab" />
-        <template v-else-if="tab === 'project'"><ModulePreferences module="project" /><ProjectSettings /></template>
-        <PersonalSettings v-else-if="tab === 'personal'" />
+        <ProjectSettings v-else-if="tab === 'project'" />
         <VideoTaxonomySettings
           v-else-if="activeModule === 'video' && tab === 'groups'"
           :key="`${tab}:${initialHentaiScope}`"

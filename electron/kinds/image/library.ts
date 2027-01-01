@@ -3,6 +3,7 @@ import { closeSync, openSync, readSync, statSync } from 'node:fs'
 import path from 'node:path'
 import { withImageCollections } from './collections.ts'
 import type { SqlDb } from '../../services/storage/schema.ts'
+import { addLockedFields } from '../../services/storage/field-locks.ts'
 import { getPrivacyPolicy, imagePrivacySql } from '../../services/privacy/policy.ts'
 import { filterNoisyComicTags } from '../../../src/utils/image-tags.ts'
 import type { ImageBulkPatch, ImageChapter, ImageGroup, ImageItem, ImagePage, ImagePatch, ImageQuery, ScannedImage } from '../../../src/types/image.ts'
@@ -246,6 +247,8 @@ export class ImageLibrary {
       if (patch.coverPageId && !this.pages(id).some(p => p.id === patch.coverPageId)) throw new Error('封面必须是作品中的页面')
       this.db.prepare('UPDATE image_meta SET cover_page_id=? WHERE resource_id=?').run(patch.coverPageId, id)
     }
+    const lockedKeys = Object.keys(patch).filter((k) => ['name', 'description', 'tags', 'groupId', 'publication'].includes(k))
+    if (lockedKeys.length) addLockedFields(this.db, id, lockedKeys)
     this.db.prepare('UPDATE resource SET updated_at=? WHERE id=?').run(Date.now(), id)
     return this.get(id) || { ...item, ...patch }
   }

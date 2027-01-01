@@ -90,12 +90,53 @@ export interface DocumentCandidate {
 }
 export interface DocumentScan { items: DocumentCandidate[]; warnings: string[] }
 export interface DocumentBatchRemoval { token:string;items:Array<{id:string;name:string;expiresAt:number;files:Array<{source:string;stored:string}>}> }
-export type LinkOwner = 'project' | 'event' | 'skill' | 'experience' | 'asset'
+export type LinkOwner = 'project' | 'event'
 export interface ResourceLink { id: string; ownerType: LinkOwner; ownerId: string; resourceId: string | null; annotationId: string | null; kind: string; name: string; path: string; quote: string; location: ReadingLocation | null; missing: boolean }
 export interface ResourceOption { id: string; name: string; kind: string; path: string }
 export interface DocumentProjectReference {
   documentId: string; annotationId: string | null; linkId: string
   projectId: string; projectName: string; ownerType: 'project' | 'event'; ownerId: string
+}
+export interface ProjectGraphLinkDetail {
+  linkId: string
+  ownerType: LinkOwner
+  ownerId: string
+  ownerName: string
+  annotationId: string | null
+  quote: string
+  location: ReadingLocation | null
+}
+export interface ProjectGraphNode {
+  key: string
+  id: string
+  kind: string
+  name: string
+  category: string
+  path: string
+  repoUrl: string
+  isWebOnly: boolean
+  direction: 'outgoing' | 'incoming'
+  missing: boolean
+  linkCount: number
+  links: ProjectGraphLinkDetail[]
+}
+export interface ProjectRelationGraph {
+  center: {
+    id: string
+    name: string
+    category: string
+    path: string
+    repoUrl: string
+    isWebOnly: boolean
+  }
+  nodes: ProjectGraphNode[]
+  stats: {
+    outgoingProjects: number
+    incomingProjects: number
+    documents: number
+    otherResources: number
+    totalLinks: number
+  }
 }
 export type CoverResult =
   | { state: 'ready'; key: string; png: Uint8Array }
@@ -107,30 +148,18 @@ export interface DocumentCoversApi {
   range(documentId: string, token: string, offset: number, length: number): Promise<Uint8Array>
   put(documentId: string, token: string, png: Uint8Array): Promise<{ stored: boolean }>
 }
-export interface ProjectRule { type:'path'|'entry'; value:string; label:string }
 export interface ProjectContext {
-  current:string; next:string; prompt:string; rules:ProjectRule[]
+  current:string; next:string
   version:1; revision:number; updatedAt:number
 }
-export const emptyProjectContext = ():ProjectContext => ({current:'',next:'',prompt:'',rules:[],version:1,revision:0,updatedAt:0})
+export const emptyProjectContext = ():ProjectContext => ({current:'',next:'',version:1,revision:0,updatedAt:0})
 export interface TimelineEvent {
   id: string; projectId: string; title: string; body: string; occurredAt: number; milestone: boolean; version: string
   source: 'manual' | 'git' | 'directory'; sourceKey: string; evidence: string[]; status: 'draft' | 'published' | 'dismissed'
   revised: boolean; createdAt: number; updatedAt: number
-  generated?: { sessionId: string; undone: boolean; createdAt: number }
 }
 export type EventInput = Pick<TimelineEvent, 'title' | 'body' | 'occurredAt' | 'milestone' | 'version'> & { id?: string }
-export type SummaryKind='day'|'week'|'version'
-export interface ProjectSummary {id:string;projectId:string;kind:SummaryKind;key:string;title:string;body:string;sources:TimelineEvent[];stamp:string;sessionId:string;revised:boolean;stale:boolean;createdAt:number;updatedAt:number}
 export type EventSuggestion = Pick<TimelineEvent, 'title' | 'body' | 'source' | 'sourceKey' | 'evidence'> & { occurredAt?: number; version?: string }
-export const PERSONAL_KINDS = ['profile', 'asset', 'skill', 'experience', 'metric', 'measurement', 'todo'] as const
-export type PersonalKind = typeof PERSONAL_KINDS[number]
-export interface AssetRenewal { on: string; from: string; to: string; cost?: number; currency?: string }
-export interface AssetRenewalInput { to?: string; cost?: number; currency?: string }
-export type PersonalData = Record<string, string | number | boolean | string[] | AssetRenewal[]> & { renewals?: AssetRenewal[]; activeMetrics?: string[] }
-export interface PersonalRecord { id: string; kind: PersonalKind; name: string; body: string; data: PersonalData; createdAt: number; updatedAt: number }
-export type PersonalInput = Pick<PersonalRecord, 'kind' | 'name' | 'body' | 'data'> & { id?: string }
-export interface WorkspaceAgentContext {documentIds?:string[];selection?:{documentId:string;quote:string;location:ReadingLocation}}
 export interface EvidenceReport { source: 'git' | 'directory'; key: string; title: string; text: string; evidence: string[]; message: string; occurredAt: number; version: string; snapshot?: string }
 export interface DocumentOrganizePreviewItem {
   id: string
@@ -171,7 +200,6 @@ export interface DocumentOrganizeResult {
 }
 
 export interface WorkspaceApi {
-  skills: import('./skill-profile').SkillApi
   preferences:{get(module:PreferenceModule):Promise<ModulePreferencesValue>;save(module:PreferenceModule,value:Partial<ModulePreferencesValue>):Promise<ModulePreferencesValue>;dataDirectory():Promise<string>;chooseDataDirectory():Promise<string|null>}
   recycle:{previewBatch(ids:string[],withFiles:boolean):Promise<DocumentBatchRemoval>;confirmBatch(token:string):Promise<{removed:string[];errors:string[]}>;locations(id:string):Promise<Array<{path:string;primary:boolean;available:boolean}>>;preview(id:string,paths:string[]):Promise<{token:string;name:string;references:number;expiresAt:number;files:Array<{source:string;stored:string}>}>;confirm(token:string):Promise<void>;list():Promise<RecycleItem[]>;restore(id:string,alternate?:boolean):Promise<void>;resume(id:string):Promise<void>;cleanup():Promise<void>}
   files:{
@@ -217,25 +245,18 @@ export interface WorkspaceApi {
     list(owner: LinkOwner, id: string): Promise<ResourceLink[]>; add(owner: LinkOwner, id: string, resourceId: string, annotationId?: string): Promise<ResourceLink>
     remove(owner: LinkOwner, id: string, linkId: string): Promise<void>; resources(): Promise<ResourceOption[]>
     backlinks(resourceId: string): Promise<Array<{ ownerType: LinkOwner; ownerId: string; name: string; projectId?: string }>>
+    graph(projectId: string): Promise<ProjectRelationGraph>
   }
   timeline: {
     context(id: string): Promise<ProjectContext>; updateContext(id: string, patch: ProjectContext): Promise<ProjectContext>
     events(id: string): Promise<TimelineEvent[]>; save(id: string, input: EventInput): Promise<TimelineEvent>
     publish(id: string, eventId: string): Promise<void>; dismiss(id: string, eventId: string): Promise<void>; remove(id: string, eventId: string): Promise<void>
-    check(id: string): Promise<EvidenceReport>; generate(id: string, ai: boolean): Promise<TimelineEvent | import('./project').ProjectSession | null>; cancel(id: string): Promise<void>
+    check(id: string): Promise<EvidenceReport>; generate(id: string): Promise<TimelineEvent | null>
     export(id: string): Promise<string | null>
-  }
-  personal: {
-    chooseAvatar(): Promise<string | null>
-    captureState(name:string,unit:string,value:number,date:string,metricId?:string,note?:string):Promise<PersonalRecord>
-    list(kind?: PersonalKind): Promise<PersonalRecord[]>; save(input: PersonalInput): Promise<PersonalRecord>; remove(id: string): Promise<void>
-    renew(id: string, input: AssetRenewalInput): Promise<PersonalRecord>
-    snooze(id: string, until: string | null): Promise<PersonalRecord>
-    overview(): Promise<{ counts: Record<string, number> }>
   }
   onChanged(callback: () => void): () => void
 }
-export type PreferenceModule='document'|'personal'|'project'
+export type PreferenceModule='document'|'project'
 export type ReaderPaperTheme = 'auto' | 'light' | 'sepia' | 'eye' | 'dark'
 export interface ModulePreferencesValue {profileId:string;instructions:string;fontSize:number;lineHeight:number;readerTheme:ReaderPaperTheme;pdfZoom:number;pdfFit:'width'|'page';defaultCategory:string;defaultTags:string[];remindDays:number;showCompleted:boolean;showCounts:boolean;assetCategories:string[];experienceCategories:string[]}
 export const DEFAULT_MODULE_PREFERENCES:ModulePreferencesValue={profileId:'',instructions:'',fontSize:17,lineHeight:1.8,readerTheme:'auto',pdfZoom:1,pdfFit:'width',defaultCategory:'',defaultTags:[],remindDays:30,showCompleted:true,showCounts:true,assetCategories:['服务','AI 服务','VPS','域名','软件授权','会员','设备保修','证件','其他'],experienceCategories:['经历','奖项','证书','成果']}

@@ -10,7 +10,6 @@ import { DocumentLibrary } from '../electron/workspace/documents.ts'
 import { WorkspaceLinks } from '../electron/workspace/links.ts'
 import { ProjectLibrary } from '../electron/kinds/project/library.ts'
 import { TimelineLibrary } from '../electron/workspace/timeline.ts'
-import { PersonalLibrary } from '../electron/workspace/personal.ts'
 
 test('阅读位置估算、真实阅读分组与标签统计', async () => {
   const { documentProgress, groupDocuments, tagCounts, projectCounts } = await import('../src/utils/document-library-view.ts')
@@ -53,7 +52,6 @@ test('lastReadAt 不随编辑变化，项目及事件引用去重并精确区分
   const mark2=docs.annotate(doc.id,{kind:'excerpt',quote:'source',note:'',location:{page:1,offset:0}})
   const link=links.add('project',p.id,doc.id,mark.id);assert.equal(links.add('project',p.id,doc.id,mark.id).id,link.id)
   links.add('event',event.id,doc.id,mark.id);links.add('project',p.id,doc.id,mark2.id);links.add('project',q.id,doc.id)
-  const skill=new PersonalLibrary(db).save({kind:'skill',name:'技能',body:'',data:{}});links.add('skill',skill.id,doc.id)
   assert.equal(typeof links.projectReferences,'function')
   let refs=links.projectReferences([doc.id,doc.id]);assert.equal(refs.length,4)
   assert.equal(new Set(refs.map(r=>r.projectId)).size,2)

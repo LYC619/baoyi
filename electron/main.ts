@@ -60,7 +60,7 @@ const appendFaultLog = (kind: string, detail: unknown): void => {
   } catch { /* best-effort */ }
 }
 const quitting = new QuitCoordinator({
-  confirm: async () => ipc ? ipc.confirmQuit() : true,
+  confirm: async () => true,
   stop: async () => {
     clearTimeout(archiveTimer)
     await stopServices(() => ipc ? ipc.stop() : activity.stop(), () => imageSync?.stop(), () => snapshotWork, () => proxyWork)
@@ -297,7 +297,7 @@ function createWindow(): void {
   mainWindow.on('close', event => {
     if (saveBoundsTimer) { clearTimeout(saveBoundsTimer); saveBoundsTimer = null }
     if (mainWindow) saveWindowState(mainWindow)
-    if (process.platform !== 'darwin' || ipc?.projectBusy()) void quitting.beforeQuit(event)
+    if (process.platform !== 'darwin') void quitting.beforeQuit(event)
   })
   mainWindow.on('closed', () => (mainWindow = null))
   mainWindow.on('maximize', () => {

@@ -5,6 +5,7 @@ import { ChevronDown, ChevronRight, RotateCcw } from 'lucide-vue-next'
 import { useToast } from '@/composables/useToast'
 import { errorMessage } from '@/utils'
 import { useSettingsStore } from '@/stores/settings'
+import { enabledModuleSet } from '@/composables/useModules'
 import { useVideoStore } from '@/stores/video'
 import { useImageStore } from '@/stores/image'
 import { useGameStore } from '@/stores/game'
@@ -115,13 +116,19 @@ const softwareCategoryNames = computed(() => {
 })
 
 const hiddenModuleCount = computed(() => rules.value.hidden_modules.length)
+const enabledSet = computed(() => enabledModuleSet(settings.settings))
 
 function isModuleHidden(mod: PrivacyModuleKey): boolean {
   return rules.value.hidden_modules.includes(mod)
 }
 
 function canHideModule(mod: PrivacyModuleKey): boolean {
-  return isModuleHidden(mod) || hiddenModuleCount.value < 4
+  if (isModuleHidden(mod)) return true
+  if (hiddenModuleCount.value >= 4) return false
+  const nextHidden = new Set<string>(rules.value.hidden_modules)
+  nextHidden.add(mod)
+  const remainingVisible = [...enabledSet.value].filter((m) => !nextHidden.has(m))
+  return remainingVisible.length >= 1
 }
 
 function moduleBadgeCount(mod: PrivacyModuleKey): number {
@@ -182,12 +189,13 @@ const summaryText = computed(() => {
 })
 
 async function reloadLibraries(): Promise<void> {
+  const enabled = enabledModuleSet(settings.settings)
   await Promise.all([
-    video.reload().catch(() => {}),
-    images.refresh().catch(() => {}),
-    game.reload().catch(() => {}),
-    software.reload().catch(() => {}),
-    documents.refresh().catch(() => {})
+    enabled.has('video') ? video.reload().catch(() => {}) : Promise.resolve(),
+    enabled.has('image') ? images.refresh().catch(() => {}) : Promise.resolve(),
+    enabled.has('game') ? game.reload().catch(() => {}) : Promise.resolve(),
+    enabled.has('software') ? software.reload().catch(() => {}) : Promise.resolve(),
+    enabled.has('document') ? documents.refresh().catch(() => {}) : Promise.resolve()
   ])
   const sel = video.selection
   if (sel.kind === 'category' && !video.counts.categories.some((c) => c.name === sel.value)) {

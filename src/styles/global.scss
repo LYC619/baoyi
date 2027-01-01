@@ -301,17 +301,11 @@ select optgroup {
   .im-dialog h2,
   .game-org-dialog h2,
   .game-remove-dialog h3,
-  .sec-head,
-  .personal-identity h2
+  .sec-head
 ) {
   font-family: var(--font-display);
   font-weight: 500;
   letter-spacing: 0.04em;
-}
-:root[data-skin='ink'] .personal-focus strong {
-  font-family: var(--font-display);
-  font-weight: 500;
-  font-variant-numeric: tabular-nums;
 }
 /* 侧栏选中态：克制的 2px 版框栏线 */
 :root[data-skin='ink'] :is(
@@ -322,14 +316,6 @@ select optgroup {
   .nav__item.on
 ) {
   box-shadow: inset 2px 0 0 var(--accent-ink, var(--accent));
-}
-/* 重要页头使用收锋细线 */
-:root[data-skin='ink'] .personal-identity {
-  border-bottom-color: transparent;
-  background-image: linear-gradient(90deg, var(--divider-strong), var(--divider) 72%, transparent);
-  background-size: 100% 1px;
-  background-position: bottom;
-  background-repeat: no-repeat;
 }
 :root[data-skin='ink'] .panel {
   border-color: var(--card-border);

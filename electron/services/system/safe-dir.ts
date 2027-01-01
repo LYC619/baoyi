@@ -32,6 +32,58 @@ function systemProtectedDirs(): string[] {
   return out.filter(Boolean)
 }
 
+export interface NoSymlinkOptions {
+  expect?: 'dir' | 'file' | 'any'
+  allowNonExistent?: boolean
+}
+
+/**
+ * 核验本机绝对路径及其全部已存在祖先均不含符号链接/目录联接。
+ * 供插件目录写入、外置文件输入与用户目录设置统一复用。
+ */
+export function assertNoSymlinkAncestors(rawPath: string, label: string, options: NoSymlinkOptions = {}): string {
+  const raw = String(rawPath || '').trim()
+  if (!raw || raw.includes('\0')) throw new Error(`${label}路径无效`)
+  if (/^\\\\[?.]\\/.test(raw) || raw.startsWith('\\\\')) {
+    throw new Error(`${label}不支持网络共享或设备路径，请选择本机磁盘路径`)
+  }
+  if (!path.isAbsolute(raw)) throw new Error(`${label}必须是绝对路径`)
+  const resolved = path.resolve(raw)
+  const expect = options.expect ?? 'any'
+
+  let cursor = resolved
+  for (;;) {
+    try {
+      const st = fs.lstatSync(cursor)
+      if (st.isSymbolicLink()) {
+        throw new Error(`${label}包含符号链接或目录联接，已拒绝操作`)
+      }
+      if (cursor === resolved) {
+        if (expect === 'dir' && !st.isDirectory()) {
+          throw new Error(`${label}不是有效的文件夹`)
+        }
+        if (expect === 'file' && !st.isFile()) {
+          throw new Error(`${label}不是有效的本地文件`)
+        }
+      }
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        if (cursor === resolved && options.allowNonExistent === false) {
+          throw new Error(`找不到目标路径：${label}`)
+        }
+      } else {
+        throw err
+      }
+    }
+    const parent = path.dirname(cursor)
+    if (parent === cursor) break
+    cursor = parent
+  }
+
+  return resolved
+}
+
 /**
  * 校验用户配置的目录路径（扫描/整理/备份/资料库目标）：
  * 拒绝相对路径、空字节、设备/UNC 路径、磁盘根目录、Windows 系统目录、符号链接祖先及受保护的应用/资料库目录。
@@ -62,33 +114,10 @@ export function assertSafeUserDirectory(rawDir: string, options: SafeDirOptions 
     }
   }
 
-  // 检查现有祖先目录是否包含符号链接/目录联接
-  let cursor = resolved
-  for (;;) {
-    try {
-      const st = fs.lstatSync(cursor)
-      if (st.isSymbolicLink()) {
-        throw new Error(`${label}路径包含符号链接或目录快捷方式，请选择真实本地文件夹`)
-      }
-      if (cursor === resolved && !st.isDirectory()) {
-        throw new Error(`${label}不是有效的文件夹`)
-      }
-    } catch (err) {
-      const code = (err as NodeJS.ErrnoException)?.code
-      if (code === 'ENOENT' || code === 'ENOTDIR') {
-        if (cursor === resolved && options.allowNonExistent === false) {
-          throw new Error(`找不到目标目录：${label}`)
-        }
-      } else {
-        throw err
-      }
-    }
-    const parent = path.dirname(cursor)
-    if (parent === cursor) break
-    cursor = parent
-  }
-
-  return resolved
+  return assertNoSymlinkAncestors(resolved, label, {
+    expect: 'dir',
+    allowNonExistent: options.allowNonExistent ?? true
+  })
 }
 
 /**

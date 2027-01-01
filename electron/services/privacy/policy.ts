@@ -144,7 +144,7 @@ export function buildPrivacyPolicy(enabled: boolean, rawRules: unknown, hasPlugi
   }
 }
 
-export function getPrivacyPolicy(db: SqlDb): ActivePrivacyPolicy {
+export function getPrivacyPolicy(db: SqlDb, overrideEnabled?: boolean): ActivePrivacyPolicy {
   let enabled = false
   let rawRules: unknown = undefined
   try {
@@ -160,12 +160,13 @@ export function getPrivacyPolicy(db: SqlDb): ActivePrivacyPolicy {
   } catch {
     // 最小化单测库可能无 settings 表
   }
+  const effectiveEnabled = overrideEnabled !== undefined ? overrideEnabled === true : enabled
   const rules = sanitizePrivacyRules(rawRules)
   return {
-    enabled,
+    enabled: effectiveEnabled,
     rules,
-    fingerprint: policyFingerprint(enabled, rules),
-    hasPluginTable: enabled && rules.hide_adult_video_sources ? hasTable(db, 'video_source_plugins') : false
+    fingerprint: policyFingerprint(effectiveEnabled, rules),
+    hasPluginTable: effectiveEnabled && rules.hide_adult_video_sources ? hasTable(db, 'video_source_plugins') : false
   }
 }
 

@@ -9,7 +9,6 @@ import { isPortable } from '../services/storage/portable.ts'
 import { createLibrarySnapshot, readSnapshotInventory } from '../services/storage/library-snapshots.ts'
 import { SCHEMA_KEY, SCHEMA_VERSION } from '../services/storage/schema.ts'
 import { assertLibraryIdle } from './library-backup.ts'
-import { assertProjectRunsStopped } from '../kinds/project/activity.ts'
 import {
   applyPathRemap,
   bindExistingVault,
@@ -60,7 +59,6 @@ export function registerStorageIpc(getWindow: () => BrowserWindow | null, ipc: P
 
   const withVaultExclusive = async <T>(action: () => Promise<T> | T): Promise<T> => {
     if (vaultBusy) throw new Error('正在执行资料库迁移、绑定或路径替换，请等待当前操作完成')
-    assertProjectRunsStopped()
     assertLibraryIdle()
     vaultBusy = true
     try { return await action() } finally { vaultBusy = false }
@@ -140,7 +138,6 @@ export function registerStorageIpc(getWindow: () => BrowserWindow | null, ipc: P
       if (picked.canceled || !picked.filePaths[0]) {
         return { switched: false, canceled: true, vaultDir: info.vaultDir, copiedFiles: 0, warnings: [], requiresRestart: false }
       }
-      assertProjectRunsStopped()
       assertLibraryIdle()
       const res = migrateVaultToDirectory(getDb(), info.vaultDir, picked.filePaths[0], info.cacheDir, verifySqliteDatabase, file => new Database(file))
       return { switched: true, vaultDir: res.vaultDir, copiedFiles: res.copiedFiles, warnings: res.warnings, requiresRestart: true }
@@ -160,7 +157,6 @@ export function registerStorageIpc(getWindow: () => BrowserWindow | null, ipc: P
       if (picked.canceled || !picked.filePaths[0]) {
         return { switched: false, canceled: true, vaultDir: info.vaultDir, copiedFiles: 0, warnings: [], requiresRestart: false }
       }
-      assertProjectRunsStopped()
       assertLibraryIdle()
       const res = bindExistingVault(picked.filePaths[0], info.vaultDir, info.cacheDir, verifySqliteDatabase)
       return { switched: true, vaultDir: res.vaultDir, copiedFiles: 0, warnings: [], requiresRestart: true }

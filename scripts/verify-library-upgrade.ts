@@ -213,3 +213,119 @@ for (const from of [15, 18, 24, 30, 31, 32]) {
   retried.close()
   console.log('PASS failed-write snapshot recovery and migration retry')
 }
+
+// v37 -> v38 migration: retires personal and heavy project tables, preserves snapshot and dev project data.
+{
+  const directory = path.join(root, 'v37-to-v38'); fs.mkdirSync(directory)
+  const v37File = path.join(directory, 'baoyi.db'), db37 = open(v37File, false)
+  try {
+    db37.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON')
+    initSchema(db37, KINDS)
+    db37.prepare('UPDATE settings SET value=? WHERE key=?').run('37', SCHEMA_KEY)
+    db37.prepare("INSERT INTO resource(id,kind,path,file_name,name_zh,created_at,updated_at) VALUES('p37','project','D:/v37/proj','proj','留存项目',1,1)").run()
+    db37.prepare("INSERT INTO project_meta(resource_id) VALUES('p37')").run()
+    db37.prepare("INSERT INTO resource(id,kind,path,file_name,name_zh,created_at,updated_at) VALUES('s37','software','D:/v37/app.exe','app.exe','工具',1,1)").run()
+    db37.prepare("INSERT INTO software_meta(resource_id) VALUES('s37')").run()
+    db37.exec(`
+      CREATE TABLE personal_records(id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL DEFAULT '');
+      INSERT INTO personal_records VALUES('per1','skill','旧技能');
+      CREATE TABLE project_launch_profiles(id TEXT PRIMARY KEY, resource_id TEXT NOT NULL);
+      CREATE TABLE project_sessions(id TEXT PRIMARY KEY, resource_id TEXT NOT NULL);
+      CREATE TABLE project_automation(resource_id TEXT PRIMARY KEY);
+      CREATE TABLE project_summaries(id TEXT PRIMARY KEY, resource_id TEXT NOT NULL);
+      CREATE TABLE project_event_generation(id TEXT PRIMARY KEY, resource_id TEXT NOT NULL);
+      CREATE TABLE workspace_sessions(id TEXT PRIMARY KEY);
+      CREATE TABLE workspace_changes(id TEXT PRIMARY KEY);
+      CREATE TABLE skill_card(id TEXT PRIMARY KEY);
+      CREATE TABLE skill_metric(id TEXT PRIMARY KEY);
+      CREATE TABLE skill_record(id TEXT PRIMARY KEY);
+      CREATE TABLE skill_proposal(id TEXT PRIMARY KEY);
+      DROP TABLE project_context;
+      CREATE TABLE project_context(
+        resource_id TEXT PRIMARY KEY REFERENCES resource(id) ON DELETE CASCADE,
+        current_text TEXT NOT NULL DEFAULT '',
+        next_text TEXT NOT NULL DEFAULT '',
+        baseline TEXT NOT NULL DEFAULT '',
+        prompt_text TEXT NOT NULL DEFAULT '',
+        rules TEXT NOT NULL DEFAULT '[]',
+        version INTEGER NOT NULL DEFAULT 1,
+        revision INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL DEFAULT 0
+      );
+      INSERT INTO project_context VALUES('p37','留存进展','留存下一步','{}','旧提示词','[]',1,3,100);
+      DROP TABLE resource_links;
+      CREATE TABLE resource_links(
+        id TEXT PRIMARY KEY,
+        owner_type TEXT NOT NULL,
+        owner_id TEXT NOT NULL,
+        target_key TEXT NOT NULL,
+        owner_resource_id TEXT REFERENCES resource(id) ON DELETE CASCADE,
+        owner_event_id TEXT REFERENCES project_events(id) ON DELETE CASCADE,
+        owner_personal_id TEXT REFERENCES personal_records(id) ON DELETE CASCADE,
+        resource_id TEXT REFERENCES resource(id) ON DELETE SET NULL,
+        annotation_id TEXT REFERENCES document_annotations(id) ON DELETE SET NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        path TEXT NOT NULL,
+        quote TEXT NOT NULL DEFAULT '',
+        location TEXT NOT NULL DEFAULT '',
+        created_at INTEGER NOT NULL,
+        UNIQUE(owner_type,owner_id,target_key)
+      );
+      INSERT INTO resource_links VALUES('keep-p','project','p37','res:s37','p37',NULL,NULL,'s37',NULL,'software','工具','D:/v37/app.exe','','',10);
+      INSERT INTO resource_links VALUES('drop-per','skill','per1','res:s37',NULL,NULL,'per1','s37',NULL,'software','工具','D:/v37/app.exe','','',10);
+    `)
+  } finally { db37.close() }
+  const upgraded38 = openUpgradedDatabase({ file: v37File, version: '0.20.36', targetSchema: SCHEMA_VERSION, open, migrate: migrateCurrent })
+  try {
+    assert.equal(readSnapshotInventory(directory).total, 1, 'pre-upgrade v37 snapshot must be created before dropping retired tables')
+    assert.equal(upgraded38.prepare('SELECT value FROM settings WHERE key=?').get(SCHEMA_KEY)!.value, String(SCHEMA_VERSION))
+    for (const retired of [
+      'personal_records', 'project_launch_profiles', 'project_sessions', 'project_automation',
+      'project_summaries', 'project_event_generation', 'workspace_sessions', 'workspace_changes',
+      'skill_card', 'skill_metric', 'skill_record', 'skill_proposal'
+    ]) {
+      assert.equal(upgraded38.prepare('SELECT name FROM sqlite_master WHERE type=? AND name=?').get('table', retired), undefined, `retired table ${retired} must be dropped`)
+    }
+    const ctxCols = (upgraded38.prepare('PRAGMA table_info(project_context)').all() as Array<{ name: string }>).map(c => c.name)
+    assert.ok(!ctxCols.includes('prompt_text') && !ctxCols.includes('rules'))
+    const ctx = upgraded38.prepare('SELECT current_text, next_text, revision FROM project_context WHERE resource_id=?').get('p37') as any
+    assert.deepEqual({ ...ctx }, { current_text: '留存进展', next_text: '留存下一步', revision: 3 })
+    const linkCols = (upgraded38.prepare('PRAGMA table_info(resource_links)').all() as Array<{ name: string }>).map(c => c.name)
+    assert.ok(!linkCols.includes('owner_personal_id'))
+    const remainingLinks = upgraded38.prepare('SELECT id FROM resource_links').all() as Array<{ id: string }>
+    assert.deepEqual(remainingLinks.map(l => l.id), ['keep-p'])
+    assert.equal(Object.values(upgraded38.prepare('PRAGMA integrity_check').get()!)[0], 'ok')
+    assert.deepEqual(upgraded38.prepare('PRAGMA foreign_key_check').all(), [])
+  } finally { upgraded38.close() }
+  console.log('PASS schema 37 -> 38: pre-upgrade snapshot, 12 retired tables dropped, dev project notes and links preserved')
+}
+
+// v38 -> v39 migration: unifies manual-edit protection into resource.locked_fields from software/document/video legacy flags.
+{
+  const directory = path.join(root, 'v38-to-v39'); fs.mkdirSync(directory)
+  const v38File = path.join(directory, 'baoyi.db'), db38 = open(v38File, false)
+  try {
+    db38.exec('PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON')
+    initSchema(db38, KINDS)
+    db38.prepare('UPDATE settings SET value=? WHERE key=?').run('38', SCHEMA_KEY)
+    db38.prepare("INSERT INTO resource(id,kind,path,file_name,name_zh,locked_fields,created_at,updated_at) VALUES('sw38','software','D:/v38/app.exe','app.exe','锁定软件','[]',1,1)").run()
+    db38.prepare("INSERT INTO software_meta(resource_id,category_locked) VALUES('sw38',1)").run()
+    db38.prepare("INSERT INTO resource(id,kind,path,file_name,name_zh,locked_fields,created_at,updated_at) VALUES('doc38','document','D:/v38/spec.md','spec.md','锁定文档','[]',1,1)").run()
+    db38.prepare("INSERT INTO document_meta(resource_id,document_type,category_id,format,type_locked,edited_fields) VALUES('doc38','other',NULL,'md',1,'[\"author\",\"tags\"]')").run()
+    db38.prepare("INSERT INTO resource(id,kind,path,file_name,name_zh,locked_fields,created_at,updated_at) VALUES('vid38','video','D:/v38/film.mp4','film.mp4','锁定影视','[]',1,1)").run()
+    db38.prepare("INSERT INTO video_meta(resource_id,user_edited) VALUES('vid38','[\"summary\",\"category\"]')").run()
+  } finally { db38.close() }
+  const upgraded39 = openUpgradedDatabase({ file: v38File, version: '0.20.36', targetSchema: SCHEMA_VERSION, open, migrate: migrateCurrent })
+  try {
+    assert.equal(readSnapshotInventory(directory).total, 1, 'pre-upgrade v38 snapshot must be created before v39 backfill')
+    assert.equal(upgraded39.prepare('SELECT value FROM settings WHERE key=?').get(SCHEMA_KEY)!.value, String(SCHEMA_VERSION))
+    const locks = (id: string) => JSON.parse(String((upgraded39.prepare('SELECT locked_fields FROM resource WHERE id=?').get(id) as any).locked_fields))
+    assert.deepEqual(locks('sw38'), ['category'])
+    assert.deepEqual(locks('doc38'), ['author', 'tags', 'type'])
+    assert.deepEqual(locks('vid38'), ['category', 'summary'])
+    assert.equal(Object.values(upgraded39.prepare('PRAGMA integrity_check').get()!)[0], 'ok')
+    assert.deepEqual(upgraded39.prepare('PRAGMA foreign_key_check').all(), [])
+  } finally { upgraded39.close() }
+  console.log('PASS schema 38 -> 39: pre-upgrade snapshot and unified resource.locked_fields backfill')
+}

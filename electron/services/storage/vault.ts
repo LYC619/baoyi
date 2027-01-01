@@ -26,9 +26,9 @@ export const VAULT_ASSET_DIRS = [
   'recovery',
   'archive-assistant',
   'library-layout',
-  'project-moves',
   'project-artwork-recovery',
-  'artwork-migrations'
+  'artwork-migrations',
+  'plugins'
 ] as const
 
 /** 随资料库（Vault）一起迁移的业务配置文件 */
@@ -588,8 +588,6 @@ const REMAP_COLUMNS: RemapColumnSpec[] = [
   { table: 'document_recycle', idCol: 'resource_id', col: 'payload', label: '文库回收站记录', json: true },
   { table: 'project_meta', idCol: 'resource_id', col: 'entries', label: '项目快捷入口', json: true },
   { table: 'project_meta', idCol: 'resource_id', col: 'default_entry', label: '项目默认入口' },
-  { table: 'project_launch_profiles', idCol: 'id', col: 'command', label: '项目启动命令' },
-  { table: 'project_launch_profiles', idCol: 'id', col: 'cwd', label: '项目启动工作目录' },
   { table: 'resource_links', idCol: 'id', col: 'path', label: '跨模块关联路径' }
 ]
 

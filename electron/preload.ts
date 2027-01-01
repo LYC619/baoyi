@@ -52,11 +52,29 @@ function plain<T>(value: T): T {
 const api: BaoyiApi = {
   archive: {
     insights:{onChanged:callback=>subscribe('archive:insights-changed',callback),preview:(ids,range)=>ipcRenderer.invoke('archive:insight-preview',plain(ids),range&&plain(range)),cleanupPreview:()=>ipcRenderer.invoke('archive:insight-cleanup-preview'),cleanup:token=>ipcRenderer.invoke('archive:insight-cleanup',token),clearCache:()=>ipcRenderer.invoke('archive:insight-clear-cache'),start:(token,force)=>ipcRenderer.invoke('archive:insight-start',token,force),list:()=>ipcRenderer.invoke('archive:insight-list'),detail:id=>ipcRenderer.invoke('archive:insight-detail',id),cancel:id=>ipcRenderer.invoke('archive:insight-cancel',id),edit:(id,revision,content)=>ipcRenderer.invoke('archive:insight-edit',id,revision,plain(content)),activate:(id,versionId,revision)=>ipcRenderer.invoke('archive:insight-activate',id,versionId,revision),adopt:(id,revision)=>ipcRenderer.invoke('archive:insight-adopt',id,revision)},
-    projectHandoffPreview:(id,includeRules)=>ipcRenderer.invoke('archive:project-handoff-preview',id,includeRules),projectHandoffGenerate:input=>ipcRenderer.invoke('archive:project-handoff-generate',plain(input)),projectHandoffCancel:id=>ipcRenderer.invoke('archive:project-handoff-cancel',id),projectHandoffAdopt:(id,revision,prompt)=>ipcRenderer.invoke('archive:project-handoff-adopt',id,revision,prompt),
     status:()=>ipcRenderer.invoke('archive:status'),sessions:query=>ipcRenderer.invoke('archive:sessions',query),session:id=>ipcRenderer.invoke('archive:session',id),
     send:input=>ipcRenderer.invoke('archive:send',plain(input)),cancel:()=>ipcRenderer.invoke('archive:cancel'),steer:text=>ipcRenderer.invoke('archive:steer',text),rename:(id,title)=>ipcRenderer.invoke('archive:rename',id,title),archive:id=>ipcRenderer.invoke('archive:archive',id),
     memory:()=>ipcRenderer.invoke('archive:memory'),editMemory:input=>ipcRenderer.invoke('archive:memory-edit',plain(input)),skills:()=>ipcRenderer.invoke('archive:skills'),
     actions:id=>ipcRenderer.invoke('archive:actions',id),undo:id=>ipcRenderer.invoke('archive:undo',id),source:id=>ipcRenderer.invoke('archive:source',id),onEvent:callback=>subscribe('archive:event',callback)
+  },
+  base: {
+    query: (options) => ipcRenderer.invoke('base:query', options ? plain(options) : undefined),
+    taxonomy: (kind) => ipcRenderer.invoke('base:taxonomy', kind)
+  },
+  plugins: {
+    list: () => ipcRenderer.invoke('plugins:list'),
+    toggle: (id, enabled) => ipcRenderer.invoke('plugins:toggle', id, enabled),
+    importPlugin: (filePath) => ipcRenderer.invoke('plugins:import', filePath),
+    createSample: () => ipcRenderer.invoke('plugins:create-sample'),
+    remove: (id) => ipcRenderer.invoke('plugins:remove', id),
+    openDir: () => ipcRenderer.invoke('plugins:open-dir'),
+    pickFile: (options) => ipcRenderer.invoke('plugins:pick-file', options ? plain(options) : undefined),
+    run: (request) => ipcRenderer.invoke('plugins:run', plain(request)),
+    cancel: (jobId) => ipcRenderer.invoke('plugins:cancel', jobId),
+    jobs: () => ipcRenderer.invoke('plugins:jobs'),
+    undoOutput: (jobId) => ipcRenderer.invoke('plugins:undo-output', jobId),
+    openOutput: (jobId, mode) => ipcRenderer.invoke('plugins:open-output', jobId, mode),
+    onProgress: (handler) => subscribe('plugins:progress', handler)
   },
   workspace: {
     preferences:{get:module=>ipcRenderer.invoke('workspace:preferences:get',module),save:(module,value)=>ipcRenderer.invoke('workspace:preferences:save',module,value),dataDirectory:()=>ipcRenderer.invoke('workspace:preferences:data-directory'),chooseDataDirectory:()=>ipcRenderer.invoke('workspace:preferences:choose-data-directory')},
@@ -90,43 +108,30 @@ const api: BaoyiApi = {
     links: {
       projectReferences:ids=>ipcRenderer.invoke('workspace:links:project-references',plain(ids)),
       list:(owner,id)=>ipcRenderer.invoke('workspace:links:list',owner,id),add:(owner,id,target,annotation)=>ipcRenderer.invoke('workspace:links:add',owner,id,target,annotation),
-      remove:(owner,id,link)=>ipcRenderer.invoke('workspace:links:remove',owner,id,link),resources:()=>ipcRenderer.invoke('workspace:links:resources'),backlinks:id=>ipcRenderer.invoke('workspace:links:backlinks',id)
+      remove:(owner,id,link)=>ipcRenderer.invoke('workspace:links:remove',owner,id,link),resources:()=>ipcRenderer.invoke('workspace:links:resources'),backlinks:id=>ipcRenderer.invoke('workspace:links:backlinks',id),
+      graph:id=>ipcRenderer.invoke('workspace:links:graph',id)
     },
     timeline: {
       context:id=>ipcRenderer.invoke('workspace:timeline:context',id),updateContext:(id,patch)=>ipcRenderer.invoke('workspace:timeline:update-context',id,plain(patch)),
       events:id=>ipcRenderer.invoke('workspace:timeline:events',id),save:(id,input)=>ipcRenderer.invoke('workspace:timeline:save',id,plain(input)),
       publish:(id,event)=>ipcRenderer.invoke('workspace:timeline:publish',id,event),dismiss:(id,event)=>ipcRenderer.invoke('workspace:timeline:dismiss',id,event),remove:(id,event)=>ipcRenderer.invoke('workspace:timeline:remove',id,event),
-      check:id=>ipcRenderer.invoke('workspace:timeline:check',id),generate:(id,ai)=>ipcRenderer.invoke('workspace:timeline:generate',id,ai),cancel:id=>ipcRenderer.invoke('workspace:timeline:cancel',id),export:id=>ipcRenderer.invoke('workspace:timeline:export',id)
+      check:id=>ipcRenderer.invoke('workspace:timeline:check',id),generate:id=>ipcRenderer.invoke('workspace:timeline:generate',id),export:id=>ipcRenderer.invoke('workspace:timeline:export',id)
     },
-    skills:{list:()=>ipcRenderer.invoke('workspace:skills:list'),proposals:()=>ipcRenderer.invoke('workspace:skills:proposals'),save:draft=>ipcRenderer.invoke('workspace:skills:save',plain(draft)),record:input=>ipcRenderer.invoke('workspace:skills:record',plain(input)),confirm:(id,draft)=>ipcRenderer.invoke('workspace:skills:confirm',id,plain(draft)),cancel:id=>ipcRenderer.invoke('workspace:skills:cancel',id),undoRecord:id=>ipcRenderer.invoke('workspace:skills:undo-record',id)},
-    personal:{renew:(id,input)=>ipcRenderer.invoke('workspace:personal:renew',id,plain(input)),snooze:(id,until)=>ipcRenderer.invoke('workspace:personal:snooze',id,until),captureState:(name,unit,value,date,metricId,note)=>ipcRenderer.invoke('workspace:personal:capture-state',name,unit,value,date,metricId,note),chooseAvatar:()=>ipcRenderer.invoke('workspace:personal:choose-avatar'),list:kind=>ipcRenderer.invoke('workspace:personal:list',kind),save:input=>ipcRenderer.invoke('workspace:personal:save',plain(input)),remove:id=>ipcRenderer.invoke('workspace:personal:remove',id),overview:()=>ipcRenderer.invoke('workspace:personal:overview')},
     onChanged:callback=>subscribe('workspace:changed',callback)
   },
   project: {
-    launch:{
-      profiles:id=>ipcRenderer.invoke('project:launch:profiles',id),save:(id,input)=>ipcRenderer.invoke('project:launch:save',id,plain(input)),remove:(id,profile,revision)=>ipcRenderer.invoke('project:launch:remove',id,profile,revision),revoke:(id,profile)=>ipcRenderer.invoke('project:launch:revoke',id,profile),
-      preview:(id,profile)=>ipcRenderer.invoke('project:launch:preview',id,profile),start:(id,profile,approval)=>ipcRenderer.invoke('project:launch:start',id,profile,plain(approval)),runs:id=>ipcRenderer.invoke('project:launch:runs',id),stop:id=>ipcRenderer.invoke('project:launch:stop',id),openPreview:(id,profile,run)=>ipcRenderer.invoke('project:launch:open-preview',id,profile,run),onRun:callback=>subscribe('project:run',callback)
-    },
-    applications:()=>ipcRenderer.invoke('project:applications'),selectApplication:id=>ipcRenderer.invoke('project:select-application',id),openApplication:(id,application)=>ipcRenderer.invoke('project:open-application',id,application),rules:id=>ipcRenderer.invoke('project:rules',id),
+    applications:()=>ipcRenderer.invoke('project:applications'),selectApplication:id=>ipcRenderer.invoke('project:select-application',id),openApplication:(id,application)=>ipcRenderer.invoke('project:open-application',id,application),
     overview:(id,options)=>ipcRenderer.invoke('project:overview',id,plain(options)),git:(id,options)=>ipcRenderer.invoke('project:git',id,plain(options)),preferences:value=>ipcRenderer.invoke('project:preferences',plain(value)),
     files:(id,relative,options)=>ipcRenderer.invoke('project:files',id,relative,plain(options)),readFile:(id,relative,cursor)=>ipcRenderer.invoke('project:read-file',id,relative,plain(cursor)),
     openFile:(id,relative)=>ipcRenderer.invoke('project:open-file',id,relative),scripts:(id,relative)=>ipcRenderer.invoke('project:scripts',id,relative),openTerminal:(id,relative)=>ipcRenderer.invoke('project:open-terminal',id,relative),
     saveEntry:(id,entry,expected)=>ipcRenderer.invoke('project:save-entry',id,plain(entry),plain(expected)),removeEntry:(id,entryId,expected)=>ipcRenderer.invoke('project:remove-entry',id,entryId,plain(expected)),
-    sessions:id=>ipcRenderer.invoke('project:sessions',id),createSession:id=>ipcRenderer.invoke('project:create-session',id),session:id=>ipcRenderer.invoke('project:session',id),
-    organize:id=>ipcRenderer.invoke('project:organize',id),resumeOrganize:id=>ipcRenderer.invoke('project:resume-organize',id),undoEvent:(id,event)=>ipcRenderer.invoke('project:undo-event',id,event),undoBatch:(id,session,apply)=>ipcRenderer.invoke('project:undo-batch',id,session,apply),
-    selectRepository:(id,relative)=>ipcRenderer.invoke('project:select-repository',id,relative),
-    summarize:(id,kind,key)=>ipcRenderer.invoke('project:summarize',id,kind,key),summaries:id=>ipcRenderer.invoke('project:summaries',id),editSummary:(id,summaryId,patch)=>ipcRenderer.invoke('project:edit-summary',id,summaryId,plain(patch)),undoSummary:(id,summaryId)=>ipcRenderer.invoke('project:undo-summary',id,summaryId),
-    automation:(id,enabled)=>ipcRenderer.invoke('project:automation',id,enabled),
-    sendMessage:(id,text)=>ipcRenderer.invoke('project:send-message',id,text),cancelMessage:id=>ipcRenderer.invoke('project:cancel-message',id),
-    applyProposal:(id,message)=>ipcRenderer.invoke('project:apply-proposal',id,message),onSession:callback=>subscribe('project:session',callback),
     list:()=>ipcRenderer.invoke('project:list'),get:id=>ipcRenderer.invoke('project:get',id),
     update:(id,patch)=>ipcRenderer.invoke('project:update',id,plain(patch)),remove:id=>ipcRenderer.invoke('project:remove',id),
     prepareImport:(mode,droppedRoots)=>ipcRenderer.invoke('project:prepare-import',mode,droppedRoots&&plain(droppedRoots)),confirmImport:(token,items)=>ipcRenderer.invoke('project:confirm-import',token,plain(items)),
+    createWeb:input=>ipcRenderer.invoke('project:create-web',plain(input)),bindLocal:id=>ipcRenderer.invoke('project:bind-local',id),
     rescan:id=>ipcRenderer.invoke('project:rescan',id),pickPath:directory=>ipcRenderer.invoke('project:pick-path',directory),
     addEntry:(id,directory)=>ipcRenderer.invoke('project:add-entry',id,directory),resources:()=>ipcRenderer.invoke('project:resources'),
     open:(id,entry)=>ipcRenderer.invoke('project:open',id,entry),reveal:id=>ipcRenderer.invoke('project:reveal',id),relocate:id=>ipcRenderer.invoke('project:relocate',id),
-    prepareMove:id=>ipcRenderer.invoke('project:prepare-move',id),previewMove:(id,destination,keep)=>ipcRenderer.invoke('project:preview-move',id,destination,keep),
-    move:token=>ipcRenderer.invoke('project:move',token),moveRecords:()=>ipcRenderer.invoke('project:move-records'),recoverMove:id=>ipcRenderer.invoke('project:recover-move',id),
     onChanged:callback=>subscribe('project:changed',callback)
   },
   comic: {

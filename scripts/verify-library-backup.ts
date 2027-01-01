@@ -22,9 +22,7 @@ const expectedTables = [
   'document_files','document_file_operations','document_recycle','document_insights',
   'image_collections','image_collection_members',
   'document_categories','document_custom_groups','archive_actions','archive_runs',
-  'workspace_sessions','workspace_changes','skill_card','skill_metric','skill_record','skill_proposal',
-  'project_summaries','project_launch_profiles',
-  'project_meta', 'project_sessions', 'document_meta', 'document_annotations', 'project_context', 'project_event_generation', 'project_automation', 'project_events', 'personal_records', 'resource_links', 'image_groups', 'image_meta', 'image_chapters', 'image_pages', 'image_progress', 'image_reader_state', 'image_bookmarks', 'image_download_jobs',
+  'project_meta', 'document_meta', 'document_annotations', 'project_context', 'project_events', 'resource_links', 'image_groups', 'image_meta', 'image_chapters', 'image_pages', 'image_progress', 'image_reader_state', 'image_bookmarks', 'image_download_jobs',
   'resource', 'software_meta', 'game_meta', 'game_notes', 'video_meta', 'episode', 'video_sources',
   'video_directories', 'video_assets', 'video_episode_assets', 'video_download_jobs',
   'video_discovery_sources', 'video_discovery_marks', 'video_source_plugins', 'video_watch_history',
@@ -776,6 +774,62 @@ await test('v36 backup restore unarchives legacy software/game rows and validate
   assert.throws(() => gamePatch({ rating: 6 }), /参数/)
   assert.throws(() => softwareQuery({ unused_days: -1 }), /参数/)
   assert.throws(() => softwarePatch({ favorite: 'false' }), /参数/)
+})
+await test('v37 backup containing retired personal/heavy-project tables and columns restores cleanly into v38', (source, target) => {
+  seed(source)
+  insert(source, 'resource', {
+    id: 'proj-37', kind: 'project', created_at: stamp, updated_at: stamp,
+    path: 'Z:\\library-backup-fixture\\proj', file_name: 'proj', name_zh: '旧项目',
+    category: '软件项目', tags: '[]'
+  })
+  insert(source, 'project_meta', { resource_id: 'proj-37', origin: 'self', status: 'active' })
+  insert(source, 'project_context', { resource_id: 'proj-37', current_text: '保留进展', next_text: '保留下一步', baseline: '', version: 1, revision: 2, updated_at: stamp })
+  insert(source, 'resource_links', { id: 'link-keep', owner_type: 'project', owner_id: 'proj-37', target_key: 'res:software-17', owner_resource_id: 'proj-37', owner_event_id: null, resource_id: 'software-17', annotation_id: null, kind: 'software', name: 'tool.exe', path: 'Z:\\library-backup-fixture\\tool.exe', quote: '', location: '', created_at: stamp })
+  const v37 = structuredClone(buildLibraryBackup(source)) as any
+  v37.schema_version = 37
+  // Inject retired v37 tables & columns
+  for (const retired of [
+    'skill_record', 'skill_metric', 'skill_proposal', 'skill_card',
+    'personal_records', 'workspace_changes', 'workspace_sessions',
+    'project_event_generation', 'project_summaries', 'project_automation',
+    'project_sessions', 'project_launch_profiles'
+  ]) {
+    v37.tables[retired] = [{ id: 'legacy-' + retired }]
+  }
+  v37.tables.project_context[0].prompt_text = '已退役的提示词'
+  v37.tables.project_context[0].rules = '[{"type":"path","value":"AGENTS.md"}]'
+  v37.tables.resource_links[0].owner_personal_id = null
+  v37.tables.resource_links.push({
+    id: 'link-drop-personal', owner_type: 'skill', owner_id: 'p-1', target_key: 'res:software-17',
+    owner_resource_id: null, owner_event_id: null, owner_personal_id: 'p-1',
+    resource_id: 'software-17', annotation_id: null, kind: 'software', name: 'tool.exe', path: 'Z:\\library-backup-fixture\\tool.exe', quote: '', location: '', created_at: stamp
+  })
+  v37.tables.archive_actions.push({
+    id: 'act-personal', session_id: 's', scope: 'public', kind: 'personal', target_id: 'p-1',
+    summary: '个人修改', reason: '旧记录', before_json: '{}', after_json: '{}', state: 'applied', created_at: stamp, undone_at: 0
+  })
+  restoreLibraryBackup(target, v37)
+  assert.equal((target.prepare('SELECT current_text FROM project_context WHERE resource_id=?').get('proj-37') as any).current_text, '保留进展')
+  const links = rows(target, 'resource_links')
+  assert.deepEqual(links.map(l => l.id), ['link-keep'])
+  assert.equal((target.prepare("SELECT COUNT(*) n FROM archive_actions WHERE kind='personal'").get() as any).n, 0)
+  assert.deepEqual(target.prepare('PRAGMA foreign_key_check').all(), [])
+})
+await test('v38 backup without resource.locked_fields backfills unified field locks on restore into v39', (source, target) => {
+  seed(source)
+  source.prepare("UPDATE software_meta SET category_locked = 1 WHERE resource_id = 'software-17'").run()
+  source.prepare("UPDATE video_meta SET user_edited = '[\"summary\",\"tags\"]' WHERE resource_id = 'movie-42'").run()
+  const v38 = structuredClone(buildLibraryBackup(source)) as any
+  v38.schema_version = 38
+  for (const row of v38.tables.resource) delete row.locked_fields
+  restoreLibraryBackup(target, v38)
+  const swLocks = JSON.parse(String((target.prepare("SELECT locked_fields FROM resource WHERE id='software-17'").get() as any).locked_fields))
+  const vidLocks = JSON.parse(String((target.prepare("SELECT locked_fields FROM resource WHERE id='movie-42'").get() as any).locked_fields))
+  assert.ok(swLocks.includes('category'))
+  assert.ok(vidLocks.includes('summary') && vidLocks.includes('tags'))
+  const roundtrip = buildLibraryBackup(target)
+  assert.equal(roundtrip.schema_version, SCHEMA_VERSION)
+  assert.ok(roundtrip.tables.resource.every((r) => typeof r.locked_fields === 'string'))
 })
 console.log(`Library backup regression (${useBetterSqlite ? 'better-sqlite3' : 'node:sqlite'}): ${passed} passed, ${failed} failed`)
 if (failed) process.exitCode = 1

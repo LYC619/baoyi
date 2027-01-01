@@ -20,6 +20,7 @@ import { clearTmdbCache, testTmdb, tmdbDetail } from '../electron/kinds/video/tm
 import { readContainerInfo } from '../electron/kinds/video/mediainfo.ts'
 import { createRendererLoader } from './helpers/renderer-harness.ts'
 import {
+  cloneDefaultPrivacyRules,
   DEFAULT_PRIVACY_RULES,
   getPrivacyPolicy,
   isAdultVideoSourcesHidden,
@@ -33,7 +34,7 @@ import { assertSafeUserDirectory, isSafeLocalExecutablePath } from '../electron/
 import { videoPatch } from '../electron/ipc/validate.ts'
 import { initSchema } from '../electron/services/storage/schema.ts'
 import { KINDS } from '../electron/kinds/index.ts'
-import { patchSettings } from '../electron/services/storage/settings-store.ts'
+import { ALL_APP_MODULES, getEnabledModules, getSettings, patchSettings, sanitizeEnabledModules } from '../electron/services/storage/settings-store.ts'
 import { ModulePreferences } from '../electron/workspace/preferences.ts'
 
 async function verifyGameNotesFixes(): Promise<void> {
@@ -243,12 +244,12 @@ async function verifySearchAndTmdbCacheFixes(): Promise<void> {
       electron: { app: { getPath: () => '/isolated-fixture', getPreferredSystemLanguages: () => ['zh-CN'] }, dialog: {} },
       '../kinds/video/tmdb': { clearTmdbCache: () => { tmdbClears++ }, testTmdb },
       '../services/network/searchService': { clearSearchCache: () => { searchClears++ }, testSearch },
-      '../kinds/project/activity.ts': { assertProjectRunsStopped() {} },
       './library-backup.ts': { assertLibraryIdle() {} },
       '../services/system/lifecycle.ts': { stopServices: async () => {} },
       '../services/storage/reset-files.ts': { removeProfileEntry: async () => {} },
       '../services/storage/database': { getDb: () => ({}), resetData: () => 'ok' },
       '../services/storage/settings-store.ts': {
+        ALL_APP_MODULES: ['project', 'software', 'game', 'video', 'image', 'document'],
         getSettings: () => settings,
         patchSettings: (_db: unknown, patch: Record<string, unknown>) => { settings = { ...settings, ...patch }; return settings }
       },
@@ -387,6 +388,38 @@ async function verify02035AuditFixes(): Promise<void> {
     const reloaded = prefs.get('document')
     assert.equal(reloaded.readerTheme, 'auto')
     assert.equal(reloaded.pdfFit, 'page')
+
+    // 2b. Independent enabled_modules setting: sanitization, canonical order, >=1 invariant & orthogonal to privacy
+    assert.deepEqual(sanitizeEnabledModules(undefined), [...ALL_APP_MODULES])
+    assert.deepEqual(sanitizeEnabledModules([]), [...ALL_APP_MODULES])
+    assert.deepEqual(sanitizeEnabledModules(['personal', 'invalid']), [...ALL_APP_MODULES])
+    assert.deepEqual(sanitizeEnabledModules(['document', 'project', 'document']), ['project', 'document'])
+    patchSettings(db as any, { enabled_modules: ['video', 'project'] })
+    assert.deepEqual(getEnabledModules(db as any), ['project', 'video'])
+    assert.throws(() => patchSettings(db as any, { enabled_modules: [] }), /至少需要保留一个已启用的模块/)
+    assert.throws(() => patchSettings(db as any, { enabled_modules: ['personal'] as any }), /至少需要保留一个已启用的模块/)
+    assert.deepEqual(getEnabledModules(db as any), ['project', 'video'], 'failed patch must preserve prior enabled_modules')
+
+    // 2c. R6 regression: disabling modules must never silently mutate or clear saved privacy_rules.hidden_modules
+    patchSettings(db as any, {
+      enabled_modules: ['project', 'game'],
+      privacy_rules: { ...cloneDefaultPrivacyRules(), hidden_modules: ['game'] }
+    })
+    assert.throws(
+      () => patchSettings(db as any, { enabled_modules: ['game'] }),
+      /隐私隐藏/
+    )
+    const afterBlockedModulePatch = getSettings(db as any)
+    assert.deepEqual(afterBlockedModulePatch.privacy_rules?.hidden_modules, ['game'], 'hidden_modules must stay untouched')
+    assert.deepEqual(afterBlockedModulePatch.enabled_modules, ['project', 'game'], 'enabled_modules must stay untouched')
+
+    // Also rejecting privacy_rules that would hide all enabled modules
+    patchSettings(db as any, { enabled_modules: ['game', 'video'] })
+    assert.throws(
+      () => patchSettings(db as any, { privacy_rules: { ...cloneDefaultPrivacyRules(), hidden_modules: ['game', 'video'] } }),
+      /至少保留一个/
+    )
+    assert.deepEqual(getSettings(db as any).privacy_rules?.hidden_modules, ['game'])
   } finally {
     db.close()
   }

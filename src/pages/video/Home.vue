@@ -1,7 +1,11 @@
 <script setup lang="ts">
-import { tr } from "../../i18n/index.ts"
+import { locale, tr } from "../../i18n/index.ts"
 
 import LibraryToolbarMenu from '@/components/library/LibraryToolbarMenu.vue'
+import LibraryTableView from '@/components/library/LibraryTableView.vue'
+import { videoTableColumns } from '@/components/library/library-table-columns'
+import { sortTableRows } from '@/components/library/library-table-sort'
+import { useLibraryView } from '@/composables/useLibraryView'
 /**
  * 影视库首页：海报墙 + 侧边栏。
  *
@@ -14,7 +18,7 @@ import LibraryToolbarMenu from '@/components/library/LibraryToolbarMenu.vue'
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, toRefs, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { AlertCircle, CheckSquare, List, RectangleHorizontal, RefreshCw, Search, Sparkles, Tags, X } from 'lucide-vue-next'
+import { AlertCircle, CheckSquare, List, RectangleHorizontal, RefreshCw, Search, Sparkles, Table2, Tags, X } from 'lucide-vue-next'
 import { confirmDialog } from '@/composables/useDialog'
 import MobileWatchDialog from '@/components/video/MobileWatchDialog.vue'
 import AudioLibrary from '@/components/video/AudioLibrary.vue'
@@ -58,6 +62,8 @@ const audioView=ref<'cards'|'list'>(localStorage.getItem('baoyi.audio.view')==='
 watch(audioView,value=>localStorage.setItem('baoyi.audio.view',value))
 const store = useVideoStore()
 const settings = useSettingsStore()
+const { layout: videoLayout, tableDensity, tableHiddenColumns, tableSort } = useLibraryView('video')
+const videoCols = computed(() => videoTableColumns(WATCH_STATUS_LABEL))
 // 海报墙格子宽度：拖的时候只改本地值（即时生效），松手才写设置
 const cardSize = ref(settings.settings.video_card_size || 150)
 watch(() => settings.settings.video_card_size, size => { if (size) cardSize.value = size })
@@ -286,12 +292,17 @@ const shownItems = computed(() => {
     return activeDefs.every((def) => itemMatchesHanimeTag(combined, def))
   })
 })
+const sortedTableItems = computed(() => sortTableRows(shownItems.value, videoCols.value, tableSort.value, locale.value))
 const totalPages = computed(() => Math.max(1, Math.ceil(shownItems.value.length / Math.max(1, pageSize.value))))
-watch(() => [store.activeKey, store.keyword, store.tag, pendingOnly.value, issue.value, store.sort, JSON.stringify(store.filters), hentaiFilterKeys.value.join(',')], () => { page.value = 1 })
+watch(() => [store.activeKey, store.keyword, store.tag, pendingOnly.value, issue.value, store.sort, JSON.stringify(store.filters), hentaiFilterKeys.value.join(','), videoLayout.value, tableSort.value?.key, tableSort.value?.dir], () => { page.value = 1 })
 watch(totalPages, (max) => { if (!store.queryPending && page.value > max) page.value = max })
 const pagedItems = computed(() => {
   const start = (page.value - 1) * pageSize.value
   return shownItems.value.slice(start, start + pageSize.value)
+})
+const pagedTableItems = computed(() => {
+  const start = (page.value - 1) * pageSize.value
+  return sortedTableItems.value.slice(start, start + pageSize.value)
 })
 function changePage(next: number) {
   page.value = next
@@ -299,7 +310,8 @@ function changePage(next: number) {
 }
 function selectPage() {
   if (store.queryPending || bulkBusy.value) return
-  selectedIds.value = [...new Set([...selectedIds.value, ...pagedItems.value.map(item => item.id)])]
+  const pageRows = videoLayout.value === 'table' ? pagedTableItems.value : pagedItems.value
+  selectedIds.value = [...new Set([...selectedIds.value, ...pageRows.map(item => item.id)])]
 }
 const missingPosterIds = computed(() => store.missingPosters.filter(id => visibleItems.value.some(item => item.id === id)))
 const onlineMissingPosterIds = computed(() =>
@@ -764,13 +776,16 @@ const emptyHint = computed(() => {
 
           <LibraryToolbarMenu :label="$t('视图')">
           <template v-if="audioScope"><button class="btn btn--subtle" :aria-pressed="audioView==='cards'" @click="audioView='cards'">{{ $t("音频卡片视图") }}</button><button class="btn btn--subtle" :aria-pressed="audioView==='list'" @click="audioView='list'">{{ $t("音频曲目列表") }}</button></template>
-          <button v-if="!audioScope" class="btn btn--subtle" :title="compact ? $t('海报视图') : $t('紧凑列表')" :aria-label="compact ? $t('海报视图') : $t('紧凑列表')" :aria-pressed="compact" @click="compact = !compact">
+          <button v-if="!audioScope" class="btn btn--subtle" :title="compact ? $t('海报视图') : $t('紧凑列表')" :aria-label="compact ? $t('海报视图') : $t('紧凑列表')" :aria-pressed="compact && videoLayout !== 'table'" @click="videoLayout = 'grid'; compact = !compact">
             <List :size="16" />{{ compact ? $t('海报墙') : $t('紧凑列表') }}
           </button>
-          <button v-if="!audioScope && !compact" class="btn btn--subtle" :aria-pressed="landscapeMode" :title="$t('按当前影视类型记忆横版或竖版封面比例')" @click="toggleLandscapeMode">
+          <button v-if="!audioScope" type="button" class="btn btn--subtle" :aria-pressed="videoLayout === 'table'" :aria-label="$t('表格视图')" @click="videoLayout = videoLayout === 'table' ? 'grid' : 'table'">
+            <Table2 :size="15" />{{ $t('表格视图') }}
+          </button>
+          <button v-if="!audioScope && !compact && videoLayout !== 'table'" class="btn btn--subtle" :aria-pressed="landscapeMode" :title="$t('按当前影视类型记忆横版或竖版封面比例')" @click="toggleLandscapeMode">
             <RectangleHorizontal :size="15" />{{ landscapeMode ? $t('切回竖版海报') : $t('横版海报视图') }}
           </button>
-<label v-if="audioScope ? audioView==='cards' : !compact">{{ $t("卡片大小") }}<input v-model.number="cardSize" class="card-size" type="range" min="110" max="320" step="10" :title="$t('卡片大小')" :aria-label="$t('卡片大小')" @change="settings.patch({ video_card_size: cardSize })" /></label>
+<label v-if="audioScope ? audioView==='cards' : (!compact && videoLayout !== 'table')">{{ $t("卡片大小") }}<input v-model.number="cardSize" class="card-size" type="range" min="110" max="320" step="10" :title="$t('卡片大小')" :aria-label="$t('卡片大小')" @change="settings.patch({ video_card_size: cardSize })" /></label>
           </LibraryToolbarMenu>
         </div>
       </header>
@@ -862,7 +877,24 @@ const emptyHint = computed(() => {
       <section ref="content" class="home__content" :aria-busy="store.loading">
         <AudioLibrary v-if="audioScope && (!store.queryPending || shownItems.length > 0)" :items="shownItems" :view="audioView" :selecting="selecting" :selected-ids="selectedIds" @open="openAudio" @select="selectWork" :selected-track-ids="selectedTracks.map(track=>track.id)" @track-select="selectTrack" @tracks="audioTracks=$event" @visible-works="audioWorkIds=$event"/>
         <template v-else-if="shownItems.length > 0">
-          <div ref="wallEl" :class="compact ? 'list' : 'wall'">
+          <LibraryTableView
+            v-if="videoLayout === 'table'"
+            v-model:density="tableDensity"
+            v-model:hidden-columns="tableHiddenColumns"
+            v-model:sort="tableSort"
+            :items="pagedTableItems"
+            :total-count="sortedTableItems.length"
+            external-sort
+            :columns="videoCols"
+            :selecting="selecting"
+            :selected-ids="selectedIds"
+            :disabled="store.queryPending || bulkBusy"
+            :caption="$t('影视表格视图')"
+            @row-click="(row) => open(row.id)"
+            @toggle-select="(id) => selectWork(id)"
+            @toggle-select-all="selectedIds.length === selectableIds.length ? clearSelection() : selectAll()"
+          />
+          <div v-else ref="wallEl" :class="compact ? 'list' : 'wall'">
             <div v-for="v in pagedItems" :key="v.id" class="work-group" :class="{ 'work-group--expanded': expanded[v.id] && !selecting }" :style="expanded[v.id] && !selecting && !compact ? { '--group-span': String(groupSpan(v)) } : undefined">
               <div class="work-card" :class="{ 'work-card--expanded': expanded[v.id] && !selecting }">
                 <VideoCard :item="v" :landscape="landscapeMode" :show-published="store.sort === 'published' || store.sort === 'published-asc'" :status="itemStatus(v)" :has-issues="specificPendingReasons(v).length > 0" :has-ignored-issues="ignoredItems.some(i => i.id === v.id)" :recent="recentContent(v)" :selectable="selecting" :locked="store.queryPending || bulkBusy" :selected="selectedIds.includes(v.id)" @select="selectWork" @remove="selectedIds=[$event];removing=true" @open="open" @ignore-issues="ignoreWorkAllIssues" @restore-issues="restoreIgnoredIssue" @poster-error="store.markPosterMissing" />

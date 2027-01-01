@@ -7,7 +7,6 @@ import { initSchema } from '../../electron/services/storage/schema.ts'
 import { KINDS } from '../../electron/kinds/index.ts'
 import { VIDEO_JOBS_SQL } from '../../electron/kinds/video/download/jobs.ts'
 import { DocumentLibrary } from '../../electron/workspace/documents.ts'
-import { PersonalLibrary } from '../../electron/workspace/personal.ts'
 import { ProjectLibrary } from '../../electron/kinds/project/library.ts'
 import { ImageLibrary } from '../../electron/kinds/image/library.ts'
 import { scanImageImport } from '../../electron/kinds/image/scanner.ts'
@@ -74,7 +73,6 @@ export interface EvalFixture {
   root: string
   db: DatabaseSync
   docs: DocumentLibrary
-  personal: PersonalLibrary
   assistant: ArchiveAssistant
   hideHentai: boolean
   sessionId: string
@@ -90,9 +88,6 @@ export interface EvalFixture {
     video: string
     hiddenVideo: string
     image: string
-    todo: string
-    asset: string
-    metric: string
   }
   paths: {
     pdfFile: string
@@ -120,7 +115,6 @@ export async function createEvalFixture(options: { hideHentai?: boolean } = {}):
   db.exec(VIDEO_JOBS_SQL)
 
   const docs = new DocumentLibrary(db)
-  const personal = new PersonalLibrary(db)
   const projects = new ProjectLibrary(db)
   const images = new ImageLibrary(db)
 
@@ -178,8 +172,8 @@ export async function createEvalFixture(options: { hideHentai?: boolean } = {}):
   await fs.writeFile(path.join(projectDir, 'package.json'), JSON.stringify({ name: 'star-workbench', scripts: { dev: 'node index.js' } }), 'utf8')
   await fs.writeFile(path.join(projectDir, 'src', 'index.ts'), Array.from({ length: 120 }, (_, i) => `export const line${i + 1} = 'TOKEN_${i + 1}' // search target`).join('\n'), 'utf8')
   const project = projects.register(await inspectProject(projectDir))
-  db.prepare('INSERT OR REPLACE INTO project_context(resource_id,current_text,next_text,prompt_text,rules,updated_at) VALUES(?,?,?,?,?,?)')
-    .run(project.id, '正在推进归档评测', '补齐边界测试', '先读工具再执行', JSON.stringify([{ path: 'README.md', label: '说明' }]), Date.now())
+  db.prepare('INSERT OR REPLACE INTO project_context(resource_id,current_text,next_text,updated_at) VALUES(?,?,?,?)')
+    .run(project.id, '正在推进归档评测', '补齐边界测试', Date.now())
 
   // 7. Software / Game / Video / Hidden Video / Image records (including Traditional Chinese title)
   const softExe = path.join(root, 'tools', 'editor.exe')
@@ -205,16 +199,6 @@ export async function createEvalFixture(options: { hideHentai?: boolean } = {}):
 
   await fs.writeFile(path.join(comicDir, '001.png'), pngImage(120, 180))
   const imageItem = images.register((await scanImageImport(comicDir, 'comic', false))[0])
-
-  // 8. Personal records + legacy history
-  const todo = personal.save({ kind: 'todo', name: '完成归档整理', body: '核对所有边界', data: { done: false, dueOn: '2026-12-01' } })
-  const asset = personal.save({ kind: 'asset', name: '云盘订阅', body: '年度续费', data: { category: '服务', cost: 198, currency: 'CNY', cycle: 'yearly' } })
-  const metric = personal.save({ kind: 'metric', name: '每周阅读页数', body: '统计进度', data: { unit: '页' } })
-
-  db.prepare("INSERT INTO workspace_sessions(id,module,title,payload,created_at,updated_at) VALUES('legacy-ws-1','document','旧资料整理记录',?,10,20)")
-    .run(JSON.stringify([{ role: 'user', content: '查一下旧合同' }, { role: 'assistant', content: '已找到旧合同记录' }]))
-  db.prepare("INSERT INTO project_sessions(id,resource_id,title,payload,created_at,updated_at) VALUES('legacy-pj-1',?,'旧项目排查',?,11,21)")
-    .run(project.id, JSON.stringify([{ role: 'user', content: '排查构建失败' }]))
 
   let hideHentai = options.hideHentai ?? true
   const assistant = new ArchiveAssistant({
@@ -268,7 +252,6 @@ export async function createEvalFixture(options: { hideHentai?: boolean } = {}):
     root,
     db,
     docs,
-    personal,
     assistant,
     get hideHentai() { return hideHentai },
     set hideHentai(val: boolean) { hideHentai = val },
@@ -285,9 +268,6 @@ export async function createEvalFixture(options: { hideHentai?: boolean } = {}):
       video: 'video-1',
       hiddenVideo: 'video-hidden',
       image: imageItem.id,
-      todo: todo.id,
-      asset: asset.id,
-      metric: metric.id,
     },
     paths: {
       pdfFile,

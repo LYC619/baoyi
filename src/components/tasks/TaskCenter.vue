@@ -15,8 +15,7 @@ import { Check, ChevronDown, CircleAlert, ExternalLink, FolderOpen, Loader2, Min
 import { taskModules, useTaskCenter, type TaskScanEntry, type TaskWithResults } from '@/composables/useTaskCenter'
 import { useVideoWorkflow, videoJobRetryStages } from '@/composables/useVideoWorkflow'
 import { reidentifyVideo, useMediaScan } from '@/composables/useMediaScan'
-import { activeModule, moduleTarget, type ModuleKey } from '@/composables/useModules'
-import { useProjectLaunch } from '@/composables/useProjectLaunch'
+import { activeModule, enabledModuleSet, moduleTarget, type ModuleKey } from '@/composables/useModules'
 import {useDocumentInsights} from '@/composables/useDocumentInsights'
 import { useToast } from '@/composables/useToast'
 import { useSettingsStore } from '@/stores/settings'
@@ -39,15 +38,10 @@ const TABS: Array<{ key: Tab; label: string }> = [
 
 const overrideModule = ref<ModuleKey | null>(null)
 const viewedModule = computed<ModuleKey>(() => overrideModule.value ?? activeModule.value)
-const projectLauncher=useProjectLaunch()
 const insightQueue=useDocumentInsights()
 const insightRuns=computed(()=>viewedModule.value==='document'?insightQueue.runs.value:[])
 const activeInsights=computed(()=>insightRuns.value.filter(run=>['queued','running'].includes(run.status)))
 onMounted(()=>insightQueue.initialize())
-const projectRuns=computed(()=>viewedModule.value==='project'?projectLauncher.runs.value.slice(0,40):[])
-const activeProjectRuns=computed(()=>projectRuns.value.filter(run=>['starting','running','stopping'].includes(run.status)))
-const projectRunLabels={get starting() { return tr('正在启动') },get running() { return tr('运行中') },get stopping() { return tr('正在停止') },get exited() { return tr('已结束') },get failed() { return tr('失败') },get interrupted() { return tr('上次中断') }}
-function showProjectRuns(){closePanel();projectLauncher.showRuns.value=true}
 const center = useTaskCenter(() => viewedModule.value)
 const globalCenter = useTaskCenter()
 const { runningTasks, history } = center
@@ -84,18 +78,18 @@ const allImageActive = computed(() => privateHidden.value ? [] : [...imageDownlo
 const allImageRunning = computed(() => allImageActive.value.filter(j => j.status === 'running').length)
 const allImageQueued = computed(() => allImageActive.value.filter(j => j.status === 'queued').length)
 const allImageAttention = computed(() => privateHidden.value ? 0 : imageDownloads.attention.value.length + comicIngest.attention.value.length)
-const allProjectRunning = computed(() => projectLauncher.runs.value.filter(run => ['starting', 'running', 'stopping'].includes(run.status)).length)
 const allInsightRunning = computed(() => insightQueue.runs.value.filter(run => ['queued', 'running'].includes(run.status)).length)
-const badgeRunningCount = computed(() => globalCenter.runningCount.value + allVideoRunning.value + allImageRunning.value + allProjectRunning.value + allInsightRunning.value)
+const badgeRunningCount = computed(() => globalCenter.runningCount.value + allVideoRunning.value + allImageRunning.value + allInsightRunning.value)
 const badgeQueuedCount = computed(() => allVideoQueued.value + allImageQueued.value)
 const badgeFailedCount = computed(() => globalCenter.attentionCount.value + allVideoAttention.value + allImageAttention.value)
 
 const moduleNameMap = computed<Record<ModuleKey, string>>(() => ({
   software: tr('软件'), game: tr('游戏'), video: tr('影视'), image: tr('图片'),
-  project: tr('项目'), document: tr('资料'), personal: tr('个人')
+  project: tr('项目'), document: tr('资料')
 }))
 const otherModuleSummaries = computed(() => {
-  const keys: ModuleKey[] = ['video', 'image', 'software', 'game', 'document', 'project', 'personal']
+  const enabled = enabledModuleSet(settings?.settings)
+  const keys: ModuleKey[] = (['video', 'image', 'software', 'game', 'document', 'project'] as ModuleKey[]).filter((m) => enabled.has(m))
   const list: Array<{ module: ModuleKey; label: string; running: number; queued: number; attention: number; targetTab: Tab }> = []
   for (const mod of keys) {
     if (mod === viewedModule.value) continue
@@ -106,7 +100,7 @@ const otherModuleSummaries = computed(() => {
     const dlRunning = mod === 'video' ? allVideoRunning.value : mod === 'image' ? allImageRunning.value : 0
     const dlQueued = mod === 'video' ? allVideoQueued.value : mod === 'image' ? allImageQueued.value : 0
     const dlAttention = mod === 'video' ? allVideoAttention.value : mod === 'image' ? allImageAttention.value : 0
-    const extraRunning = mod === 'project' ? allProjectRunning.value : mod === 'document' ? allInsightRunning.value : 0
+    const extraRunning = mod === 'document' ? allInsightRunning.value : 0
     const running = modTasksRunning + dlRunning + extraRunning
     const queued = dlQueued
     const attention = modTasksAttention + dlAttention
@@ -150,7 +144,7 @@ const journalBusy = ref(false)
 const journalError = ref('')
 const pendingJournals = computed(() => journals.value.filter(journal => journal.status === 'partial' || journal.status === 'running' || journal.status === 'rollback-partial').length)
 const tabCounts = computed<Record<Tab, number>>(() => ({
-  tasks: runningTasks.value.length + activeProjectRuns.value.length + activeInsights.value.length, downloads: downloadAttention.value + queuedCount.value + runningDownloads.value,
+  tasks: runningTasks.value.length + activeInsights.value.length, downloads: downloadAttention.value + queuedCount.value + runningDownloads.value,
   organize: journalsLoaded.value ? pendingJournals.value : 0, identify: 0
 }))
 const retryingEntry = ref('')
@@ -186,7 +180,7 @@ const jobStatusLabels: Record<VideoDownloadJob['status'], string> = { get queued
 const stageLabels: Record<VideoJobStage, string> = { get pending() { return tr('待执行') }, get running() { return tr('处理中') }, get complete() { return tr('完成') }, get failed() { return tr('待重试') }, get skipped() { return tr('已跳过') } }
 const retryLabels: Record<VideoJobRetry, string> = { get remaining() { return tr('仅重试剩余视频') }, get metadata() { return tr('补齐资料') }, get registration() { return tr('仅重试入库') } }
 const scanStatusLabels = { get new() { return tr('新增') }, get updated() { return tr('更新') }, get skipped() { return tr('跳过') }, get review() { return tr('待确认') }, get failed() { return tr('失败') } }
-const identifyKindLabel = computed(() => ({ get software() { return tr('软件') }, get game() { return tr('游戏') }, get video() { return tr('影视') }, get image() { return tr('图片') }, get project() { return tr('项目') }, get document() { return tr('资料') }, get personal() { return tr('个人') } })[viewedModule.value])
+const identifyKindLabel = computed(() => ({ get software() { return tr('软件') }, get game() { return tr('游戏') }, get video() { return tr('影视') }, get image() { return tr('图片') }, get project() { return tr('项目') }, get document() { return tr('资料') } })[viewedModule.value])
 const scopeNote = computed(() => viewedModule.value === 'image' ? tr("仅显示图片下载、修复与连载更新记录。暂停后可继续下载。")
   : tr("当前查看{p0}模块的记录；可点下方其他模块胶囊原位切换。", {p0: (identifyKindLabel.value)}))
 watch(activeModule, () => {
@@ -427,13 +421,12 @@ onBeforeUnmount(() => {
           <div class="task-panel__body">
             <p v-if="actionError || viewedModule === 'video' && workflow.jobsError.value" class="task-card__error" role="alert">{{ actionError || workflow.jobsError.value }}</p>
             <template v-if="tab === 'tasks'">
-              <div v-if="runningTasks.length === 0 && history.length === 0 && projectRuns.length === 0 && insightRuns.length===0" class="task-panel__empty">
+              <div v-if="runningTasks.length === 0 && history.length === 0 && insightRuns.length===0" class="task-panel__empty">
                 <ScrollText :size="30" :stroke-width="1.3" />
                 <h3>{{ $t("暂无任务") }}</h3>
                 <p>{{ $t("{p0}模块的任务进度和历史会显示在这里。", {p0: (identifyKindLabel)}) }}<template v-if="viewedModule === 'video'">{{ ($locale === 'en' ? ' ' : '') + $t("下载在「下载记录」页签。") }}</template></p>
               </div>
               <section v-if="insightRuns.length" class="task-group" :aria-label="$t('资料精读任务')"><h3 class="task-group__heading">{{ $t("资料精读") }}<span>{{insightRuns.length}}</span></h3><article v-for="run in insightRuns" :key="run.id" class="task-card"><div class="task-card__head"><h4>{{run.name}}</h4><span class="task-card__status">{{ $systemMessage(run.phase) }}</span></div><p v-if="run.error" class="task-card__error">{{ $systemMessage(run.error) }}</p><div class="task-card__actions"><button v-if="['queued','running'].includes(run.status)" @click="insightQueue.cancel(run.id)">{{ $t("停止精读") }}</button><button v-else @click="insightQueue.open([run.documentId]);closePanel()">{{ $t("重新精读") }}</button></div></article></section>
-              <section v-if="projectRuns.length" class="task-group" :aria-label="$t('项目命令运行')"><h3 class="task-group__heading">{{ $t("项目命令") }}<span>{{projectRuns.length}}</span></h3><article v-for="run in projectRuns" :key="run.id" class="task-card"><div class="task-card__head"><h4>{{run.profileName}}</h4><span class="task-card__status">{{projectRunLabels[run.status]}}</span></div><p class="task-card__meta">{{ $t("{p0} · 仅保留本机运行记录", {p0: (new Date(run.startedAt).toLocaleString($locale))}) }}</p><p v-if="run.error" class="task-card__error">{{ $systemMessage(run.error) }}</p><div class="task-card__actions"><button type="button" @click="showProjectRuns">{{ $t("查看输出与运行详情") }}</button></div></article></section>
               <template v-for="section in sections" :key="section.key">
                 <section v-if="section.items.length" class="task-group" :aria-label="section.label">
                   <h3 class="task-group__heading">{{ section.label }}<span>{{ section.items.length }}</span></h3>

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { Copy, Eye, EyeOff, Minus, Square, X, Settings, MessageSquare, Search } from 'lucide-vue-next'
+import { Copy, Eye, EyeOff, Minus, Square, X, Settings, MessageSquare, Search, Wrench } from 'lucide-vue-next'
 import { tr } from '@/i18n'
 import { useGlobalSearch } from '@/composables/useGlobalSearch'
 import {useArchiveAssistant} from '@/composables/useArchiveAssistant'
@@ -14,8 +14,10 @@ import TaskCenter from '@/components/tasks/TaskCenter.vue'
 import {
   MODULE_TABS,
   activeModule,
+  enabledModuleSet,
   lastNonSettingsPath,
   moduleTarget,
+  visibleModuleTabs,
   type ModuleKey
 } from '@/composables/useModules'
 import { useSoftwareStore } from '@/stores/software'
@@ -38,11 +40,7 @@ const documents = useDocumentsStore()
 const settings = useSettingsStore()
 const toast = useToast()
 
-const visibleTabs = computed(() => {
-  if (!settings.settings.hide_hentai) return MODULE_TABS
-  const hidden = new Set<string>(settings.settings.privacy_rules?.hidden_modules ?? [])
-  return MODULE_TABS.filter((tab) => !hidden.has(tab.key))
-})
+const visibleTabs = computed(() => visibleModuleTabs(settings.settings))
 
 const showPrivacyToggle = computed(
   () => showTabs.value && settings.settings.privacy_rules?.show_titlebar_toggle === true
@@ -61,16 +59,16 @@ async function togglePrivacyQuick(): Promise<void> {
 const maximized = ref(false)
 let unsubscribe: (() => void) | null = null
 
-let countsLoaded = false
+const loadedModules = new Set<ModuleKey>()
 function loadModuleCounts(): void {
-  if (countsLoaded || route.name === 'onboarding') return
-  countsLoaded = true
-  void software.refreshCounts()
-  void game.refreshCounts()
-  void video.refreshCounts()
-  void images.refresh()
-  void projects.refresh()
-  void documents.refresh()
+  if (route.name === 'onboarding') return
+  const enabled = enabledModuleSet(settings.settings)
+  if (enabled.has('software') && !loadedModules.has('software')) { loadedModules.add('software'); void software.refreshCounts() }
+  if (enabled.has('game') && !loadedModules.has('game')) { loadedModules.add('game'); void game.refreshCounts() }
+  if (enabled.has('video') && !loadedModules.has('video')) { loadedModules.add('video'); void video.refreshCounts() }
+  if (enabled.has('image') && !loadedModules.has('image')) { loadedModules.add('image'); void images.refresh() }
+  if (enabled.has('project') && !loadedModules.has('project')) { loadedModules.add('project'); void projects.refresh() }
+  if (enabled.has('document') && !loadedModules.has('document')) { loadedModules.add('document'); void documents.refresh() }
 }
 
 onMounted(async () => {
@@ -82,7 +80,10 @@ onMounted(async () => {
 /** 引导页还没进主界面，这时候摆两个模块 Tab 只会让人分神 */
 const showTabs = computed(() => route.name !== 'onboarding')
 const inSettings = computed(() => route.name === 'settings')
-watch(showTabs, (visible) => { if (visible) loadModuleCounts() })
+const inTools = computed(() => route.name === 'tools')
+watch([showTabs, () => (settings.settings.enabled_modules ?? []).join(',')], ([visible]) => {
+  if (visible) loadModuleCounts()
+})
 
 onUnmounted(() => unsubscribe?.())
 
@@ -104,13 +105,20 @@ const stats = computed<Record<ModuleKey, { total: number | null; pending: number
   video: { total: video.counts.all, pending: 0 },
   image: { total: images.count, pending: 0 },
   project: { total: projects.items.length, pending: 0 },
-  document: { total: documents.items.length, pending: 0 },
-  personal: { total: null, pending: 0 }
+  document: { total: documents.items.length, pending: 0 }
 }))
 
 function go(key: ModuleKey): void {
   const tab = MODULE_TABS.find(tab => tab.key === key)!
-  void router.push(inSettings.value ? moduleTarget(key) : (key === activeModule.value ? { name: tab.home } : moduleTarget(key)))
+  void router.push(inSettings.value || inTools.value ? moduleTarget(key) : (key === activeModule.value ? { name: tab.home } : moduleTarget(key)))
+}
+
+function toggleTools(): void {
+  if (inTools.value) {
+    void router.push(lastNonSettingsPath.value || moduleTarget(activeModule.value))
+  } else {
+    void router.push({ name: 'tools' })
+  }
 }
 
 function toggleSettings(): void {
@@ -134,12 +142,12 @@ function toggleSettings(): void {
         v-for="tab in visibleTabs"
         :key="tab.key"
         class="tab"
-        :class="{ 'tab--on': !inSettings && activeModule === tab.key }"
-        :title="!inSettings && activeModule === tab.key ? $t('返回{p0}首页', {p0: tab.label}) : $t('切换到{p0}', {p0: tab.label})"
+        :class="{ 'tab--on': !inSettings && !inTools && activeModule === tab.key }"
+        :title="!inSettings && !inTools && activeModule === tab.key ? $t('返回{p0}首页', {p0: tab.label}) : $t('切换到{p0}', {p0: tab.label})"
         @click="go(tab.key)"
       >
         <span>{{ tab.label }}</span>
-        <span v-if="tab.key!=='personal'" class="tab__n">{{ stats[tab.key].total ?? '—' }}</span>
+        <span class="tab__n">{{ stats[tab.key].total ?? '—' }}</span>
         <!-- 待办角标只挂在没亮的那个 Tab 上：亮着的模块，页面里已经有一条更详细的提示了 -->
         <span
           v-if="(inSettings || activeModule !== tab.key) && stats[tab.key].pending > 0"
@@ -150,6 +158,7 @@ function toggleSettings(): void {
     </nav>
 
     <TaskCenter v-if="showTabs" />
+    <button v-if="showTabs" class="ctl titlebar-settings" :class="{'assistant-active':inTools}" :aria-pressed="inTools" :title="$t('本地实用工具箱 · Ctrl+Shift+T')" :aria-label="$t('工具箱')" @click="toggleTools"><Wrench :size="15"/></button>
     <button v-if="showTabs" class="ctl titlebar-settings" :title="$t('全局搜索 · Ctrl+Shift+K')" :aria-label="$t('全局搜索')" @click="globalSearch.openGlobalSearch()"><Search :size="16"/></button>
     <button v-if="showTabs" class="ctl titlebar-settings" :class="{'assistant-active':archiveAssistant.busy.value}" :title="$t('归档助理 · Ctrl+J')" :aria-label="$t('归档助理')" @click="archiveAssistant.open.value?archiveAssistant.open.value=false:archiveAssistant.show()"><MessageSquare :size="17"/></button>
     <button

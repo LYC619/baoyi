@@ -11,8 +11,8 @@ export const useProjectStore=defineStore('project',()=>{
   const view={search,category,group,source,state,pinned,sort,availability,layout,tag}
   try{const saved=JSON.parse(sessionStorage.getItem('project-catalog-view')||'{}');for(const [key,field] of Object.entries(view)){if(typeof saved[key]===typeof field.value)(field as {value:unknown}).value=saved[key]}}catch { /* 偏好缺失或无法解析时使用当前默认视图。 */ }
   if(!['recent','updated','name'].includes(sort.value))sort.value='recent'
-  if(!['cards','list'].includes(layout.value))layout.value='cards'
-  if(!['','available','missing'].includes(availability.value))availability.value=''
+  if(!['cards','list','table'].includes(layout.value))layout.value='cards'
+  if(!['','available','web','missing'].includes(availability.value))availability.value=''
   watch(Object.values(view),()=>{try{sessionStorage.setItem('project-catalog-view',JSON.stringify(Object.fromEntries(Object.entries(view).map(([key,field])=>[key,field.value]))))}catch (cause) { useToast().error(errorMessage(cause)) }})
   const savedCategories=ref<string[]>([])
   const categories=computed(()=>[...new Set([...savedCategories.value,...PROJECT_CATEGORIES,...items.value.map(i=>i.category)])].filter(Boolean))

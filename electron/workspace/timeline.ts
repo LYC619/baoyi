@@ -12,18 +12,16 @@ export class TimelineLibrary {
   context(id: string): ProjectContext {
     this.require(id)
     const row=this.db.prepare('SELECT * FROM project_context WHERE resource_id=?').get(id) as Row|undefined
-    return {current:row?.current_text||'',next:row?.next_text||'',prompt:row?.prompt_text||'',rules:JSON.parse(row?.rules||'[]'),version:1,revision:row?.revision||0,updatedAt:row?.updated_at||0}
+    return {current:row?.current_text||'',next:row?.next_text||'',version:1,revision:row?.revision||0,updatedAt:row?.updated_at||0}
   }
   updateContext(id: string, input: ProjectContext): ProjectContext {
     this.require(id)
     const next=validateProjectContext(input)
-    const entries=JSON.parse((this.db.prepare('SELECT entries FROM project_meta WHERE resource_id=?').get(id) as Row|undefined)?.entries||'[]') as Array<{id:string}>
-    if(next.rules.some(r=>r.type==='entry'&&!entries.some(e=>e.id===r.value)))throw new Error('规则入口不属于此项目或已移除')
     this.db.exec('SAVEPOINT save_project_context')
     try {
       this.db.prepare('INSERT INTO project_context(resource_id) VALUES(?) ON CONFLICT DO NOTHING').run(id)
-      const result=this.db.prepare('UPDATE project_context SET current_text=?,next_text=?,prompt_text=?,rules=?,revision=revision+1,updated_at=? WHERE resource_id=? AND revision=?')
-        .run(next.current,next.next,next.prompt,JSON.stringify(next.rules),Date.now(),id,next.revision)
+      const result=this.db.prepare('UPDATE project_context SET current_text=?,next_text=?,revision=revision+1,updated_at=? WHERE resource_id=? AND revision=?')
+        .run(next.current,next.next,Date.now(),id,next.revision)
       if(!result.changes)throw new Error('便签已被其他页面更新；你的输入仍保留，请比较最新内容后保存')
       this.db.exec('RELEASE save_project_context')
     }catch(error){this.db.exec('ROLLBACK TO save_project_context; RELEASE save_project_context');throw error}
@@ -35,9 +33,7 @@ export class TimelineLibrary {
     return (this.db.prepare('SELECT baseline FROM project_context WHERE resource_id=?').get(id) as Row | undefined)?.baseline || ''
   }
   private item(r: Row): TimelineEvent {
-    const generated = this.db.prepare('SELECT session_id,undone,created_at FROM project_event_generation WHERE event_id=?').get(r.id) as Row | undefined
-    return { id: r.id, projectId: r.resource_id, title: r.title, body: r.body, occurredAt: r.occurred_at, milestone: !!r.milestone, version: r.version, source: r.source, sourceKey: r.source_key, evidence: JSON.parse(r.evidence), status: r.status, revised: !!r.revised, createdAt: r.created_at, updatedAt: r.updated_at,
-      ...(generated ? { generated: { sessionId: generated.session_id, undone: !!generated.undone, createdAt: generated.created_at } } : {}) }
+    return { id: r.id, projectId: r.resource_id, title: r.title, body: r.body, occurredAt: r.occurred_at, milestone: !!r.milestone, version: r.version, source: r.source, sourceKey: r.source_key, evidence: JSON.parse(r.evidence), status: r.status, revised: !!r.revised, createdAt: r.created_at, updatedAt: r.updated_at }
   }
   events(id: string): TimelineEvent[] { this.require(id); return (this.db.prepare('SELECT * FROM project_events WHERE resource_id=? ORDER BY occurred_at DESC,created_at DESC').all(id) as Row[]).map(r => this.item(r)) }
   event(projectId: string, id: string): TimelineEvent { this.require(projectId); const row = this.db.prepare('SELECT * FROM project_events WHERE id=? AND resource_id=?').get(id, projectId) as Row | undefined; if (!row) throw new Error('记录不属于此项目'); return this.item(row) }

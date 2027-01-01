@@ -185,26 +185,6 @@ test('精读设置只保留历史维护，不再读取或保存自动生成策�
   try{await f.mount();await f.state.maintain('preview');assert.equal(previews,1);assert.equal(f.state.cleanup.value.edited,2)}finally{f.dispose()}
 })
 
-function handoffFixture(){
-  let seq=0;const tokens=new Set<string>(),generated:string[]=[],scopes:boolean[]=[],adoptions:string[]=[]
-  const api={projectHandoffPreview:async(_id:string,rules=false)=>{scopes.push(rules);const token='p'+(++seq);tokens.add(token);return {token,stamp:token,includeRules:rules,remembered:false,configured:true,snapshot:{rules:[],warnings:[]}}},projectHandoffGenerate:async({token}:any)=>{assert.ok(tokens.delete(token),'服务只接受一次性令牌');generated.push(token);return {prompt:'结果'+token,contextRevision:seq}},projectHandoffAdopt:async(_id:string,_rev:number,prompt:string)=>{adoptions.push(prompt)}}
-  const f=setup('src/components/project/ProjectHandoff.vue',{archive:api},{'@/composables/useArchiveAssistant':{useArchiveAssistant:()=>({privacyRevision:Vue.ref(0)})}},{},{id:'project'})
-  return {...f,api,generated,scopes,adoptions}
-}
-test('交接结果重新生成刷新一次性令牌与采用状态；返回范围不自动调用模型',async()=>{
-  const f=handoffFixture(),s=f.state
-  try{await tick();await s.generate();await s.adopt();assert.equal(s.adopted.value,true)
-    await s.regenerate();assert.deepEqual(f.generated,['p1','p2']);assert.equal(s.adopted.value,false);assert.equal(s.notice.value,'');await s.adopt();assert.deepEqual(f.adoptions,['结果p1','结果p2'])
-    await s.adjustScope();assert.equal(s.result.value,null);assert.ok(s.preview.value);assert.equal(f.generated.length,2)
-    s.includeRules.value=true;await s.load();await s.generate();assert.equal(f.scopes.at(-1),true);assert.equal(f.generated.at(-1),'p4')
-  }finally{f.dispose()}
-})
-test('交接重新整理失败不重用旧令牌，也不保留旧结果为新结果',async()=>{
-  const f=handoffFixture(),s=f.state
-  try{await tick();await s.generate();f.api.projectHandoffPreview=async()=>{throw new Error('范围读取失败')};await s.regenerate()
-    assert.equal(f.generated.length,1);assert.equal(s.result.value,null);assert.equal(s.preview.value,null);assert.match(s.error.value,/范围读取失败/);assert.equal(s.loading.value,false)
-  }finally{f.dispose()}
-})
 test('视频多版本默认首个、记忆版本优先、空列表不显示悬停浮窗；离开释放会话',async()=>{
   let assets=[{key:'1080p',episodeId:'e'},{key:'4k',episodeId:'e'}],remembered='',opened:string[]=[],started:string[]=[],released:string[]=[]
   const f=setup('src/components/video/VideoCard.vue',{video:{preview:{onClosed:()=>()=>{},choices:async()=>({assets}),open:async(_id:string,key:string)=>{opened.push(key);return {token:key,asset:assets.find(a=>a.key===key)}},release:async(token:string)=>{released.push(token)}}}},
@@ -313,7 +293,7 @@ test('English comic retry uses the raw phase and composable rows retain it', () 
   assert.doesNotMatch(downloads.rows.value[0].phaseLabel, /\p{Script=Han}/u)
 })
 
-test('motto, copy notification and new measurement name follow language changes without losing user text', async () => {
+test('motto and copy notification follow language changes without losing user text', async () => {
   const sidebar = setup('src/components/software/Sidebar.vue', {}, {
     '@/stores/software': { useSoftwareStore: () => ({}) }, '@/stores/categories': { useCategoriesStore: () => ({}) }
   })
@@ -324,21 +304,6 @@ test('motto, copy notification and new measurement name follow language changes 
     sidebar.load('src/i18n/index.ts').applyLanguage('zh-CN')
     assert.equal(sidebar.state.motto.value.text, chinese)
   } finally { sidebar.dispose() }
-  const savedRecords: any[] = []
-  const editor = setup('src/components/personal/PersonalEditor.vue', {
-    workspace: { preferences: { get: async () => ({ assetCategories: [], experienceCategories: [] }) }, personal: { save: async (v: any) => { savedRecords.push(v); return v } } }
-  }, {}, { structuredClone }, { kind: 'measurement', metrics: [] })
-  try {
-    editor.load('src/i18n/index.ts').applyLanguage('en')
-    assert.equal(editor.state.form.value.name, '', 'input starts empty so user can clear/type freely without fallback snapping back')
-    await editor.state.save()
-    assert.equal(savedRecords[0].name, editor.load('src/i18n/index.ts').tr('状态记录'))
-    editor.state.form.value.name = '我的记录'
-    editor.load('src/i18n/index.ts').applyLanguage('zh-CN')
-    editor.load('src/i18n/index.ts').applyLanguage('en')
-    await editor.state.save()
-    assert.equal(savedRecords[1].name, '我的记录')
-  } finally { editor.dispose() }
   const messages: string[] = []
   const load = createRendererLoader({ '@/composables/useToast': { useToast: () => ({ success: (text: string) => messages.push(text) }) } }, { window: { baoyi: { app: { copyText: async () => {} } } } })
   const i18n = load('src/i18n/index.ts')

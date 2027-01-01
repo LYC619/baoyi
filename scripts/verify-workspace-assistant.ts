@@ -20,11 +20,13 @@ test('已有日志不影响重读提交，事实草稿独立去重并保护人�
   const event=timeline.suggest(item.id,{title:'仓库记录',body:'待核对意图',source:'git',sourceKey:evidence.key,evidence:evidence.evidence})
   timeline.publish(item.id,event.id);timeline.save(item.id,{id:event.id,title:'人工修订',body:'保留人工判断',occurredAt:Date.now(),milestone:false,version:''})
   assert.equal((await collectEvidence(db,item.id)).key,evidence.key)
-  assert.equal(await generateTimeline(db,item.id,false,{} as any),null)
+  assert.equal(await generateTimeline(db,item.id),null)
   assert.equal(timeline.events(item.id)[0].body,'保留人工判断')
 })
-test('旧一次性 AI 生成实现不再调用模型，必须使用持久会话入口',async t=>{
+test('无已有记录时按需生成客观事实草稿，重复检查不重复写入',async t=>{
   const {db,item,timeline}=fixture(t)
-  await assert.rejects(generateTimeline(db,item.id,true,{} as any),/会话/)
-  assert.equal(timeline.events(item.id).length,0)
+  const created=await generateTimeline(db,item.id)
+  assert.ok(created && created.status==='draft')
+  assert.equal(await generateTimeline(db,item.id),null)
+  assert.equal(timeline.events(item.id).length,1)
 })

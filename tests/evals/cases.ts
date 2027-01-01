@@ -53,9 +53,9 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'A07', group: 'turn-policy', title: '个人模块（背包/资产/经历/指标/技能卡）查询路由至 archive', tools: [],
+    id: 'A07', group: 'turn-policy', title: '多品类综合查询（文库/项目/软件）路由至 archive', tools: [],
     run: () => {
-      for (const msg of ['列出我的背包资产', '查看我的工作经历', '记录一下今天的指标测量', '看看我的技能卡进度', 'Netflix 什么时候到期？', '我买过 Sony 耳机吗？']) {
+      for (const msg of ['帮我查一下最近更新的项目', '列出我的电子书和合同', '查一下有哪些工具软件', '看看有哪些文档没有分类']) {
         assert.equal(archiveTurnMode(msg, false, false), 'archive', `should route to archive: ${msg}`)
       }
     }
@@ -69,9 +69,9 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'A09', group: 'turn-policy', title: '项目工作台（便签/Prompt/Git/关联）请求路由至 archive', tools: [],
+    id: 'A09', group: 'turn-policy', title: '项目工作台（便签/Git/关联）请求路由至 archive', tools: [],
     run: () => {
-      for (const msg of ['看看这个的便签和 Prompt', '查一下 git 状态', '把这份合同关联到工作台']) {
+      for (const msg of ['看看这个项目的便签进展', '查一下 git 状态', '把这份合同关联到工作台']) {
         assert.equal(archiveTurnMode(msg, false, false), 'archive', `should route to archive: ${msg}`)
       }
     }
@@ -185,8 +185,9 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     id: 'B08', group: 'cursor-reading', title: '多轮：超长工具输出触发 json-fragment 并用 archive_result 拼接还原完整 JSON', tools: ['archive_search', 'archive_result'],
     run: async ctx => {
       // Seed enough items to push archive_search output past 18000 bytes
+      const insert = ctx.db.prepare("INSERT INTO resource(id,kind,created_at,updated_at,path,file_name,name_zh,summary,category,tags) VALUES(?,'software',1,?,?,'tool.exe',?,?,'其他','[]')")
       for (let i = 0; i < 95; i++) {
-        ctx.personal.save({ kind: 'todo', name: `批量分页条目 ${String(i).padStart(3, '0')}`, body: '较长的说明文本用于测试 json-fragment 分段续读机制。'.repeat(4), data: {} })
+        insert.run(`bulk-frag-${i}`, 200 + i, `C:/fixture/bulk-${i}.exe`, `批量分页条目 ${String(i).padStart(3, '0')}`, '较长的说明文本用于测试 json-fragment 分段续读机制。'.repeat(4))
       }
       let page = await ctx.callTool('archive_search', { query: '批量分页条目', limit: 100 })
       assert.equal(page.format, 'json-fragment')
@@ -275,11 +276,11 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     id: 'C05', group: 'protected-fields', title: '整批原子性：批量修改第 2 项非法时第 1 项完全回滚不落盘', tools: ['archive_get', 'archive_update', 'archive_actions'],
     run: async ctx => {
       const d1 = await ctx.callTool('archive_get', { id: ctx.ids.pdfDoc })
-      const d2 = await ctx.callTool('archive_get', { id: ctx.ids.todo })
+      const d2 = await ctx.callTool('archive_get', { id: ctx.ids.software })
       await ctx.callToolExpectError('archive_update', {
         changes: [
           { id: ctx.ids.pdfDoc, version: d1.version, patch: { notes: '不应提交的修改' } },
-          { id: ctx.ids.todo, version: d2.version, patch: { notes: 'personal 不支持的字段' } },
+          { id: ctx.ids.software, version: d2.version, patch: { pinned: true } },
         ],
         reason: '测试原子回滚'
       }, /不支持字段/)
@@ -355,16 +356,17 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'C10', group: 'protected-fields', title: '个人记录 data 修改需传完整对象并保留既有字段', tools: ['archive_get', 'archive_update'],
+    id: 'C10', group: 'protected-fields', title: '启用模块过滤：关闭模块后 archive_search / archive_get / archive_catalog 同步隔离且重开恢复', tools: ['archive_search', 'archive_get', 'archive_catalog'],
     run: async ctx => {
-      const before = await ctx.callTool('archive_get', { id: ctx.ids.asset })
-      await ctx.callTool('archive_update', {
-        changes: [{ id: ctx.ids.asset, version: before.version, patch: { data: { ...before.metadata.data, expiresOn: '2027-06-01' } } }],
-        reason: '补充订阅到期日'
-      })
-      const after = await ctx.callTool('archive_get', { id: ctx.ids.asset })
-      assert.equal(after.metadata.data.cost, 198)
-      assert.equal(after.metadata.data.expiresOn, '2027-06-01')
+      ctx.db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('enabled_modules',?)").run(JSON.stringify(['project', 'software', 'video', 'image', 'document']))
+      const hiddenSearch = await ctx.callTool('archive_search', { kinds: ['game'] })
+      assert.equal(hiddenSearch.items.length, 0)
+      await ctx.callToolExpectError('archive_get', { id: ctx.ids.game }, /不可用/)
+      const cat = await ctx.callTool('archive_catalog', {})
+      assert.equal(cat.categories.some((c: any) => c.kind === 'game'), false)
+      ctx.db.prepare("INSERT OR REPLACE INTO settings(key,value) VALUES('enabled_modules',?)").run(JSON.stringify(['project', 'software', 'game', 'video', 'image', 'document']))
+      const restored = await ctx.callTool('archive_search', { kinds: ['game'] })
+      assert.ok(restored.items.some((x: any) => x.id === ctx.ids.game))
     }
   },
 
@@ -416,32 +418,6 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'D04', group: 'undo-rollback', title: '多轮：新增个人记录 -> 去重拦截 -> archive_undo 删除新建记录并留痕', tools: ['archive_create_personal', 'archive_undo', 'archive_actions'],
-    run: async ctx => {
-      const payload = { kind: 'todo', name: '新增评测待办', body: '核对回滚', data: { dueOn: '2026-12-15', done: false } }
-      const c1 = await ctx.callTool('archive_create_personal', payload)
-      assert.equal(c1.created, true)
-      const c2 = await ctx.callTool('archive_create_personal', payload)
-      assert.equal(c2.created, false)
-      const undo = await ctx.callTool('archive_undo', { id: c1.action.id })
-      assert.equal(undo.undone, true)
-      assert.equal(ctx.personal.get(c1.source.id), null)
-      const acts = await ctx.callTool('archive_actions', {})
-      assert.equal(acts.find((a: any) => a.id === c1.action.id).state, 'undone')
-    }
-  },
-  {
-    id: 'D05', group: 'undo-rollback', title: '已建立资源关联的新建个人资产撤销时受保护不强删', tools: ['archive_create_personal', 'archive_link', 'archive_undo'],
-    run: async ctx => {
-      const created = await ctx.callTool('archive_create_personal', { kind: 'asset', name: '待关联主机', data: { category: '设备' } })
-      await ctx.callTool('archive_link', { action: 'add', owner: 'asset', ownerId: created.source.id, resourceId: ctx.ids.pdfDoc })
-      const undo = await ctx.callTool('archive_undo', { id: created.action.id })
-      assert.equal(undo.undone, false)
-      assert.match(undo.reason, /关联/)
-      assert.ok(ctx.personal.get(created.source.id))
-    }
-  },
-  {
     id: 'D06', group: 'undo-rollback', title: '多轮：连续两次更新仅能按逆序撤销，旧步受保护防冲突', tools: ['archive_get', 'archive_update', 'archive_undo'],
     run: async ctx => {
       const s0 = await ctx.callTool('archive_get', { id: ctx.ids.longMdDoc })
@@ -464,9 +440,9 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     id: 'D08', group: 'undo-rollback', title: '隐私范围隔离：完整范围下的操作记录在隐藏隐私模式下不可见且不可撤销', tools: ['archive_get', 'archive_update', 'archive_actions', 'archive_undo'],
     run: async ctx => {
       ctx.hideHentai = false
-      const before = await ctx.callTool('archive_get', { id: ctx.ids.todo })
+      const before = await ctx.callTool('archive_get', { id: ctx.ids.pdfDoc })
       const mod = await ctx.callTool('archive_update', {
-        changes: [{ id: ctx.ids.todo, version: before.version, patch: { body: '完整范围修改' } }],
+        changes: [{ id: ctx.ids.pdfDoc, version: before.version, patch: { notes: '完整范围修改' } }],
         reason: '隐私范围测试'
       }, { sessionId: 'private-session' })
       ctx.hideHentai = true
@@ -548,13 +524,13 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'E07', group: 'file-organize', title: 'archive_check 同时核验存在、离线与个人记录状态', tools: ['archive_check'],
+    id: 'E07', group: 'file-organize', title: 'archive_check 同时核验存在与离线资源状态', tools: ['archive_check'],
     run: async ctx => {
-      const res = await ctx.callTool('archive_check', { ids: [ctx.ids.pdfDoc, ctx.ids.missingDoc, ctx.ids.todo] })
+      const res = await ctx.callTool('archive_check', { ids: [ctx.ids.pdfDoc, ctx.ids.missingDoc, ctx.ids.software] })
       const byId = new Map(res.items.map((x: any) => [x.id, x]))
       assert.equal((byId.get(ctx.ids.pdfDoc) as any).available, true)
       assert.equal((byId.get(ctx.ids.missingDoc) as any).available, false)
-      assert.equal((byId.get(ctx.ids.todo) as any).available, true)
+      assert.equal((byId.get(ctx.ids.software) as any).available, true)
     }
   },
   {
@@ -629,12 +605,13 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'F05', group: 'cross-library', title: 'archive_project_workbench 只读返回便签、关键 Prompt 与规则链接', tools: ['archive_project_workbench'],
+    id: 'F05', group: 'cross-library', title: 'archive_project_workbench 只读返回便签进展与 Git 短状态', tools: ['archive_project_workbench'],
     run: async ctx => {
       const wb = await ctx.callTool('archive_project_workbench', { id: ctx.ids.project })
       assert.equal(wb.context.current, '正在推进归档评测')
-      assert.equal(wb.context.prompt, '先读工具再执行')
-      assert.ok(Array.isArray(wb.context.rules) && wb.context.rules.length === 1)
+      assert.equal(wb.context.next, '补齐边界测试')
+      assert.equal(typeof wb.contextRevision, 'number')
+      assert.equal(typeof wb.git?.available, 'boolean')
     }
   },
   {
@@ -651,50 +628,6 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'F07', group: 'cross-library', title: '多轮：archive_skill 提出技能卡草案 -> list 查看草案 -> 不冒充已确认卡', tools: ['archive_skill'],
-    run: async ctx => {
-      const prop = await ctx.callTool('archive_skill', {
-        action: 'propose',
-        input: {
-          name: '系统架构评审',
-          summary: '定期核对模块边界与数据迁移安全',
-          metrics: [{ key: 'reviews', label: '评审次数', unit: '次', type: 'number' }]
-        }
-      })
-      assert.ok(prop.id)
-      const listed = await ctx.callTool('archive_skill', { action: 'list' })
-      assert.ok(listed.proposals.some((p: any) => p.id === prop.id))
-      assert.equal(listed.cards.length, 0, 'proposal must remain a draft, not a confirmed card')
-    }
-  },
-  {
-    id: 'F08', group: 'cross-library', title: '多轮：archive_create_personal 创建 metric 测量值并写入关联', tools: ['archive_create_personal', 'archive_search'],
-    run: async ctx => {
-      const m = await ctx.callTool('archive_create_personal', {
-        kind: 'measurement', name: '本周阅读统计', body: '完成长手册精读',
-        data: { metricId: ctx.ids.metric, value: 120, date: '2026-11-21' }
-      })
-      assert.equal(m.created, true)
-      assert.equal(m.source.metadata.data.value, 120)
-      const found = await ctx.callTool('archive_search', { query: '本周阅读统计', kinds: ['personal'] })
-      assert.ok(found.items.some((x: any) => x.id === m.source.id))
-    }
-  },
-  {
-    id: 'F09', group: 'cross-library', title: 'archive_history 隐私模式下返回说明，开放后可搜索并按 id+kind 读原会话', tools: ['archive_history'],
-    run: async ctx => {
-      const hidden = await ctx.callTool('archive_history', { query: '合同' })
-      assert.equal(hidden.items.length, 0)
-      assert.match(hidden.reason, /隐私/)
-      ctx.hideHentai = false
-      const list = await ctx.callTool('archive_history', { query: '合同', kind: 'workspace' })
-      assert.equal(list.items.length, 1)
-      const full = await ctx.callTool('archive_history', { id: 'legacy-ws-1', kind: 'workspace' })
-      assert.equal(full.items.length, 1)
-      assert.ok(Array.isArray(full.items[0].history) && full.items[0].history.length === 2)
-    }
-  },
-  {
     id: 'F10', group: 'cross-library', title: 'archive_web_search 拦截本地路径泄露且未配置搜索服务时给出明确原因', tools: ['archive_web_search'],
     run: async ctx => {
       await ctx.callToolExpectError('archive_web_search', { query: 'C:\\Users\\alice\\secret.pdf' }, /不要包含本地路径/)
@@ -703,7 +636,7 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
 
-  /* ===================== Group G: 非法参数容错与 22 工具 Schema/Prompt 质量门禁 (8 cases) ===================== */
+  /* ===================== Group G: 非法参数容错与 19 工具 Schema/Prompt 质量门禁 ===================== */
   {
     id: 'G01', group: 'invalid-params', title: '未知工具名明确报错', tools: [],
     run: async ctx => {
@@ -729,13 +662,6 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'G03', group: 'invalid-params', title: 'archive_create_personal 拒绝无效类型及缺失 metricId 的 measurement', tools: ['archive_create_personal'],
-    run: async ctx => {
-      await ctx.callToolExpectError('archive_create_personal', { kind: 'skill', name: '应走 archive_skill' }, /支持的个人记录类型/)
-      await ctx.callToolExpectError('archive_create_personal', { kind: 'measurement', name: '缺少指标', data: { value: 10 } }, /指标|metric/i)
-    }
-  },
-  {
     id: 'G04', group: 'invalid-params', title: 'archive_project_files / archive_project_search 拦截路径穿越与非项目资源', tools: ['archive_project_files', 'archive_project_search'],
     run: async ctx => {
       await ctx.callToolExpectError('archive_project_files', { id: ctx.ids.pdfDoc }, /项目资源/)
@@ -743,12 +669,11 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'G05', group: 'invalid-params', title: 'archive_organize / archive_link / archive_skill 拒绝非法 action 与缺失模式', tools: ['archive_organize', 'archive_link', 'archive_skill'],
+    id: 'G05', group: 'invalid-params', title: 'archive_organize / archive_link 拒绝非法 action 与缺失模式', tools: ['archive_organize', 'archive_link'],
     run: async ctx => {
       await ctx.callToolExpectError('archive_organize', { action: 'delete_all' }, /操作无效/)
       await ctx.callToolExpectError('archive_organize', { action: 'preview', ids: [ctx.ids.pdfDoc], rootDir: ctx.paths.organizeRoot, mode: 'symlink' }, /移动或复制/)
       await ctx.callToolExpectError('archive_link', { action: 'merge', owner: 'project', ownerId: ctx.ids.project }, /关联操作无效/)
-      await ctx.callToolExpectError('archive_skill', { action: 'delete' }, /技能操作无效/)
     }
   },
   {
@@ -759,10 +684,10 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'G07', group: 'schema-quality', title: '22 工具 Schema 严格性审计：名称唯一、边界约束、additionalProperties: false 与关键提示完整', tools: [],
+    id: 'G07', group: 'schema-quality', title: '19 工具 Schema 严格性审计：名称唯一、边界约束、additionalProperties: false 与关键提示完整', tools: [],
     run: () => {
-      assert.equal(ARCHIVE_TOOLS.length, 22, `Expected 22 tools, got ${ARCHIVE_TOOLS.length}`)
-      assert.equal(TOOL_MAP.size, 22, 'All 22 tool names must be unique')
+      assert.equal(ARCHIVE_TOOLS.length, 19, `Expected 19 tools, got ${ARCHIVE_TOOLS.length}`)
+      assert.equal(TOOL_MAP.size, 19, 'All 19 tool names must be unique')
 
       // Check strict bounds on key tools so models don't emit out-of-range args
       const searchProps = (TOOL_MAP.get('archive_search')!.parameters as any).properties
@@ -790,7 +715,7 @@ export const ARCHIVE_EVAL_CASES: EvalCase[] = [
     }
   },
   {
-    id: 'G08', group: 'schema-quality', title: '22 工具描述与 ARCHIVE_SYSTEM 关键消歧规则审计', tools: [],
+    id: 'G08', group: 'schema-quality', title: '19 工具描述与 ARCHIVE_SYSTEM 关键消歧规则审计', tools: [],
     run: () => {
       assert.match(TOOL_MAP.get('archive_get')!.description, /protectedFields/, 'archive_get description must document protectedFields')
       assert.match(TOOL_MAP.get('archive_undo')!.description, /操作.*ID|action/i, 'archive_undo description must clarify id is action ID, not resource ID')

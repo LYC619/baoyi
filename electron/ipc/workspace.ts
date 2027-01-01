@@ -1,5 +1,5 @@
 import { tr } from '../services/system/language.ts'
-import { app,dialog, nativeImage, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
+import { app,dialog, shell, type BrowserWindow, type IpcMain, type IpcMainInvokeEvent } from 'electron'
 import { randomUUID } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -14,13 +14,11 @@ import { restoreWindowFocus } from '../services/system/window-focus.ts'
 import { DocumentLibrary } from '../workspace/documents.ts'
 import { DocumentCovers } from '../workspace/document-covers.ts'
 import { WorkspaceLinks } from '../workspace/links.ts'
+import { isWebProjectPath } from '../kinds/project/library.ts'
 import { TimelineLibrary } from '../workspace/timeline.ts'
-import { SkillProfiles } from '../workspace/skill-profiles.ts'
-import { PersonalLibrary } from '../workspace/personal.ts'
 import { workspaceOperation } from '../workspace/activity.ts'
 import { collectEvidence } from '../workspace/evidence.ts'
 import { generateTimeline } from '../workspace/assistant.ts'
-import type { ProjectSession } from '../../src/types/project.ts'
 import type { DocumentScan } from '../../src/types/workspace.ts'
 import { strings, keys, text, name } from '../workspace/validation.ts'
 import {DocumentFiles,type DocumentFilePlan} from '../workspace/document-files.ts'
@@ -28,18 +26,18 @@ import {DocumentRecycle,type RecycleRecord} from '../workspace/document-recycle.
 import {ModulePreferences} from '../workspace/preferences.ts'
 import {actualDirectory} from '../workspace/document-files.ts'
 import type {DocumentImportChoice} from '../../src/types/workspace.ts'
-import { optBool, optId, optNumber, optRecord, optString, optStringArray, reqBytes, reqId, reqNumber, reqRecord, reqString, reqStringArray, validateDocumentGroup } from './validate.ts'
+import { optBool, optId, optNumber, optRecord, optString, optStringArray, reqBytes, reqEnum, reqId, reqNumber, reqRecord, reqString, reqStringArray, validateDocumentGroup } from './validate.ts'
 
-export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null, ipc: Pick<IpcMain, 'handle'>, projects?:{organize:(id:string)=>ProjectSession;cancelProject:(id:string)=>void}) {
-  const docs = () => new DocumentLibrary(getDb(), path.join(app.getPath('userData'), 'cache/novel-index/v1')), links = () => new WorkspaceLinks(getDb(), getSettings(getDb()).hide_hentai)
+export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null, ipc: Pick<IpcMain, 'handle'>) {
+  const docs = () => new DocumentLibrary(getDb(), path.join(app.getPath('userData'), 'cache/novel-index/v1')), links = () => new WorkspaceLinks(getDb(), getPrivacyPolicy(getDb()))
   const covers=new DocumentCovers(getDb,path.join(app.getPath('userData'),'cache/document-covers/v1'))
-  const timeline = () => new TimelineLibrary(getDb()), personal = () => new PersonalLibrary(getDb())
+  const timeline = () => new TimelineLibrary(getDb())
   let preview: { token: string; at: number; scan: DocumentScan; categoryId:string; db: ReturnType<typeof getDb> } | null = null
   const changed = () => { const win = getWindow(); if (win && !win.isDestroyed()) win.webContents.send('workspace:changed') }
   const preferences=()=>new ModulePreferences(getDb(),() => getSettings(getDb()))
   const handle = (name: string, action: (...args: any[]) => unknown) => ipc.handle('workspace:' + name, (event: IpcMainInvokeEvent, ...args: any[]) => {
     const win = getWindow()
-    if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) throw new Error('只允许主窗口操作资料与个人记录')
+    if (!win || win.isDestroyed() || event.sender !== win.webContents || event.senderFrame !== win.webContents.mainFrame) throw new Error('只允许主窗口操作资料与工作区')
     return action(...args)
   })
   const write = (name: string, action: (...args: any[]) => unknown) => handle(name, (...args) => { assertLibraryIdle(); const result = action(...args); changed(); return result })
@@ -125,6 +123,7 @@ export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null, ipc:
     if(!['project','library'].includes(target))throw new Error('目标位置无效')
     const project=getDb().prepare("SELECT path FROM resource WHERE id=? AND kind='project'").get(choice.projectId) as {path:string}|undefined
     if(!project)throw new Error('项目不存在')
+    if(mode!=='link'&&target==='project'&&isWebProjectPath(project.path))throw new Error('纯网页参考项目尚未绑定本地目录，请先绑定本地目录或选择存到文库目录')
     const setting=getDb().prepare("SELECT value FROM settings WHERE key='document_data_dir'").get() as {value:string}|undefined
     const directory=target==='project'?project.path:setting?JSON.parse(setting.value):''
     if(mode!=='link'&&!directory)throw new Error('请先在资料设置中选择资料数据目录')
@@ -289,10 +288,12 @@ export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null, ipc:
     changed()
     return result
   }))
-  handle('links:list',(owner,id)=>links().list(reqString(owner,'owner',{max:64}) as any,reqId(id))); handle('links:resources',()=>links().resources())
+  handle('links:list',(owner,id)=>links().list(reqEnum(owner,['project','event'] as const,'owner'),reqId(id))); handle('links:resources',()=>links().resources())
   handle('links:project-references',ids=>links().projectReferences(reqStringArray(ids,'ids',{max:5000})))
-  handle('links:backlinks',id=>links().backlinks(reqId(id))); write('links:add',(owner,id,target,annotation)=>links().add(reqString(owner,'owner',{max:64}) as any,reqId(id),reqId(target,'target'),optString(annotation,'annotation',{max:2000})))
-  write('links:remove',(owner,id,link)=>links().remove(reqString(owner,'owner',{max:64}) as any,reqId(id),reqId(link,'link')))
+  handle('links:backlinks',id=>links().backlinks(reqId(id)))
+  handle('links:graph',id=>links().projectGraph(reqId(id)))
+  write('links:add',(owner,id,target,annotation)=>links().add(reqEnum(owner,['project','event'] as const,'owner'),reqId(id),reqId(target,'target'),optString(annotation,'annotation',{max:2000})))
+  write('links:remove',(owner,id,link)=>links().remove(reqEnum(owner,['project','event'] as const,'owner'),reqId(id),reqId(link,'link')))
   handle('timeline:context',id=>timeline().context(reqId(id))); write('timeline:update-context',(id,patch)=>{
     const result=timeline().updateContext(reqId(id),reqRecord(patch,'patch') as any),win=getWindow()
     if(win&&!win.isDestroyed())win.webContents.send('project:changed')
@@ -302,26 +303,7 @@ export function registerWorkspaceIpc(getWindow: () => BrowserWindow | null, ipc:
   write('timeline:publish',(id,event)=>timeline().publish(reqId(id),reqId(event,'event'))); write('timeline:dismiss',(id,event)=>timeline().dismiss(reqId(id),reqId(event,'event')))
   write('timeline:remove',(id,event)=>timeline().remove(reqId(id),reqId(event,'event')))
   handle('timeline:check',id=>operation(()=>collectEvidence(getDb(),reqId(id))))
-  handle('timeline:generate',(id,ai)=>{const safeId=reqId(id);if(optBool(ai,'ai')){if(!projects)throw new Error('项目会话服务未就绪');return projects.organize(safeId)}return operation(async()=>{const event=await generateTimeline(getDb(),safeId);changed();return event})})
-  handle('timeline:cancel',id=>projects?.cancelProject(reqId(id)))
+  handle('timeline:generate',id=>{const safeId=reqId(id);return operation(async()=>{const event=await generateTimeline(getDb(),safeId);changed();return event})})
   handle('timeline:export',id=>{const safeId=reqId(id);return operation(()=>exportFile((timeline().require(safeId).name_zh||'项目')+'-日志',timeline().export(safeId,links())))})
-  const skills=()=>new SkillProfiles(getDb())
-  handle('skills:list',()=>skills().list());handle('skills:proposals',()=>skills().proposals())
-  write('skills:save',draft=>skills().saveManual(reqRecord(draft,'draft') as any));write('skills:record',input=>skills().record(reqRecord(input,'input') as any));write('skills:confirm',(id,draft)=>skills().confirm(reqId(id),optRecord(draft,'draft') as any));write('skills:cancel',id=>skills().cancel(reqId(id)));write('skills:undo-record',id=>skills().undoRecord(reqId(id)))
-  handle('personal:choose-avatar',()=>operation(async()=>{
-    const result=await dialog.showOpenDialog(getWindow()!,{title:tr("选择个人头像"),properties:['openFile'],filters:[{name:tr("图片"),extensions:['png','jpg','jpeg','webp']}]});restoreWindowFocus(getWindow())
-    if(result.canceled||!result.filePaths[0])return null
-    const file=result.filePaths[0];if((await fs.stat(file)).size>10*1024*1024)throw new Error('头像图片请小于 10 MB')
-    const image=nativeImage.createFromBuffer(await fs.readFile(file));if(image.isEmpty())throw new Error('无法读取这张图片')
-    const size=image.getSize();if(size.width*size.height>40000000)throw new Error('头像图片尺寸过大')
-    const side=Math.min(size.width,size.height);return image.crop({x:Math.floor((size.width-side)/2),y:Math.floor((size.height-side)/2),width:side,height:side}).resize({width:256,height:256}).toDataURL()
-  }))
-  write('personal:capture-state',(name,unit,value,date,metricId,note)=>personal().captureState(reqString(name,'name',{max:300}),optString(unit,'unit',{max:50})??'',reqNumber(value,'value'),reqString(date,'date',{max:64}),optId(metricId,'metricId'),optString(note,'note',{max:4000})??''))
-  write('personal:renew',(id,input)=>personal().renew(reqId(id),reqRecord(input,'input') as any))
-  write('personal:snooze',(id,until)=>personal().snooze(reqId(id),optString(until,'until',{max:64})??null))
-  handle('personal:list',kind=>personal().list(optString(kind,'kind',{max:64}) as any)); write('personal:save',input=>{input=reqRecord(input,'input');if(input.kind==='profile'&&(input.data as any)?.avatar){const image=nativeImage.createFromDataURL((input.data as any).avatar);if(image.isEmpty()||image.getSize().width>256||image.getSize().height>256)throw new Error('头像无效或尺寸过大')}return personal().save(input as any)}); write('personal:remove',id=>personal().remove(reqId(id)))
-  handle('personal:overview',()=>{
-    return {counts:links().counts()}
-  })
   return ()=>{clearInterval(timer);return pending}
 }

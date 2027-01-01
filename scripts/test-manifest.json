@@ -86,6 +86,12 @@
     "status": "pass"
   },
   {
+    "file": "verify-base-engine.ts",
+    "module": "infra",
+    "kind": "unit",
+    "status": "pass"
+  },
+  {
     "file": "verify-build-boundaries.cjs",
     "module": "infra",
     "kind": "unit",
@@ -937,31 +943,6 @@
     "packaged": true
   },
   {
-    "file": "verify-personal-optimization-ui.ts",
-    "module": "personal",
-    "kind": "ui-dev",
-    "status": "pass",
-    "packaged": true
-  },
-  {
-    "file": "verify-personal-optimization.ts",
-    "module": "personal",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
-    "file": "verify-personal-revision-ui.ts",
-    "module": "personal",
-    "kind": "ui-dev",
-    "status": "pass"
-  },
-  {
-    "file": "verify-personal-revision.ts",
-    "module": "personal",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
     "file": "verify-photo-folder-sync.ts",
     "module": "image",
     "kind": "unit",
@@ -1012,30 +993,6 @@
     "status": "pass"
   },
   {
-    "file": "verify-project-agent-ui.ts",
-    "module": "project",
-    "kind": "ui-dev",
-    "status": "pass"
-  },
-  {
-    "file": "verify-project-agent-workflow.ts",
-    "module": "project",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
-    "file": "verify-project-agent.ts",
-    "module": "project",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
-    "file": "verify-project-automation.ts",
-    "module": "project",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
     "file": "verify-project-context.ts",
     "module": "project",
     "kind": "unit",
@@ -1049,44 +1006,6 @@
   },
   {
     "file": "verify-project-git.ts",
-    "module": "project",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
-    "file": "verify-project-handoff-ui.ts",
-    "module": "project",
-    "kind": "ui-dev",
-    "status": "pass",
-    "packaged": true
-  },
-  {
-    "file": "verify-project-handoff.ts",
-    "module": "project",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
-    "file": "verify-project-history.ts",
-    "module": "project",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
-    "file": "verify-project-job.ts",
-    "module": "project",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
-    "file": "verify-project-launch-ui.ts",
-    "module": "project",
-    "kind": "ui-dev",
-    "status": "pass",
-    "packaged": true
-  },
-  {
-    "file": "verify-project-launch.ts",
     "module": "project",
     "kind": "unit",
     "status": "pass"
@@ -1107,30 +1026,6 @@
     "file": "verify-project-notes.ts",
     "module": "project",
     "kind": "unit",
-    "status": "pass"
-  },
-  {
-    "file": "verify-project-runs.ts",
-    "module": "project",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
-    "file": "verify-project-summaries.ts",
-    "module": "project",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
-    "file": "verify-project-summary-panel.ts",
-    "module": "project",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
-    "file": "verify-project-summary-ui.ts",
-    "module": "project",
-    "kind": "ui-dev",
     "status": "pass"
   },
   {
@@ -1215,19 +1110,6 @@
     "status": "pass"
   },
   {
-    "file": "verify-review-fixes-ui.ts",
-    "module": "personal",
-    "kind": "ui-dev",
-    "status": "pass",
-    "packaged": true
-  },
-  {
-    "file": "verify-review-fixes.ts",
-    "module": "personal",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
     "file": "verify-search-log-scope.ts",
     "module": "infra",
     "kind": "unit",
@@ -1248,12 +1130,6 @@
   {
     "file": "verify-settings-taxonomy.ts",
     "module": "settings",
-    "kind": "unit",
-    "status": "pass"
-  },
-  {
-    "file": "verify-skill-profile.ts",
-    "module": "personal",
     "kind": "unit",
     "status": "pass"
   },
@@ -1335,6 +1211,19 @@
     "module": "infra",
     "kind": "unit",
     "status": "pass"
+  },
+  {
+    "file": "verify-tool-plugins.ts",
+    "module": "infra",
+    "kind": "unit",
+    "status": "pass"
+  },
+  {
+    "file": "verify-tool-plugins-ui.ts",
+    "module": "infra",
+    "kind": "ui-dev",
+    "status": "pass",
+    "packaged": true
   },
   {
     "file": "verify-unified-settings-ui.ts",

@@ -1,6 +1,5 @@
 <script setup lang="ts">
-import { tr } from "../../i18n/index.ts"
-
+import { tr } from '../../i18n/index.ts'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ArrowUpRight, Link2, Plus, Search as SearchIcon, Sparkles } from 'lucide-vue-next'
@@ -27,10 +26,7 @@ interface LinkTargetOption {
 
 const OWNER_LABEL: Record<LinkOwner, string> = {
   get project() { return tr('项目') },
-  get event() { return tr('项目日志') },
-  get skill() { return tr('技能') },
-  get experience() { return tr('经历') },
-  get asset() { return tr('背包') }
+  get event() { return tr('项目日志') }
 }
 
 const props = defineProps<{
@@ -106,10 +102,7 @@ async function togglePicker(): Promise<void> {
   if (!hasWorkspaceApi) return
   loadingOptions.value = true
   try {
-    const [projects, personal] = await Promise.all([
-      window.baoyi.project.list(),
-      window.baoyi.workspace.personal.list()
-    ])
+    const projects = await window.baoyi.project.list()
     const opts: LinkTargetOption[] = []
     for (const p of projects) {
       if (p.state === 'archived') continue
@@ -117,18 +110,8 @@ async function togglePicker(): Promise<void> {
         key: `project:${p.id}`,
         ownerType: 'project',
         ownerId: p.id,
-        get groupLabel() { return tr("项目") },
+        get groupLabel() { return tr('项目') },
         name: p.name
-      })
-    }
-    for (const r of personal) {
-      if (r.kind !== 'skill' && r.kind !== 'experience' && r.kind !== 'asset') continue
-      opts.push({
-        key: `${r.kind}:${r.id}`,
-        ownerType: r.kind,
-        ownerId: r.id,
-        groupLabel: tr("个人 · {p0}", {p0: (OWNER_LABEL[r.kind])}),
-        name: r.name
       })
     }
     targetOptions.value = opts
@@ -147,7 +130,7 @@ async function addLinkTarget(chosen?: LinkTargetOption): Promise<void> {
   saving.value = true
   try {
     await window.baoyi.workspace.links.add(target.ownerType, target.ownerId, props.resourceId)
-    success(tr("已关联到「{p0}」", {p0: (target.name)}))
+    success(tr('已关联到「{p0}」', { p0: target.name }))
     pickerOpen.value = false
     await loadBacklinks()
   } catch (cause) {
@@ -176,19 +159,13 @@ function cleanReturnFrom(): string {
 }
 
 function jumpToOwner(b: BacklinkEntry): void {
-  const target =
-    b.ownerType === 'project'
-      ? `/project/${encodeURIComponent(b.ownerId)}`
-      : b.ownerType === 'event' && b.projectId
-        ? `/project/${encodeURIComponent(b.projectId)}`
-        : `/personal`
+  const projectId = b.ownerType === 'project' ? b.ownerId : b.projectId
+  if (!projectId) return
+  const target = `/project/${encodeURIComponent(projectId)}`
   const query: Record<string, string> = { from: cleanReturnFrom() }
   if (b.ownerType === 'event') {
     query.tab = 'timeline'
     query.event = b.ownerId
-  } else if (b.ownerType !== 'project') {
-    query.section = b.ownerType
-    query.record = b.ownerId
   }
   void router.push({ path: target, query })
 }
@@ -199,16 +176,17 @@ function askAssistant(): void {
 </script>
 
 <template>
-  <section class="backlinks-panel" :aria-label="$t('关联的项目与个人记录')">
+  <section class="backlinks-panel" :aria-label="$t('关联的项目')">
     <header class="backlinks-panel__head">
       <div class="backlinks-panel__title">
         <Link2 :size="15" />
-        <h2>{{ $t("关联的项目与个人记录") }}</h2>
+        <h2>{{ $t('关联的项目') }}</h2>
         <span v-if="backlinks.length" class="backlinks-panel__count">{{ backlinks.length }}</span>
       </div>
       <div class="backlinks-panel__actions">
         <button type="button" class="btn btn--subtle btn--sm" @click="askAssistant">
-          <Sparkles :size="13" />{{ $t("交给归档助理") }}</button>
+          <Sparkles :size="13" />{{ $t('交给归档助理') }}
+        </button>
         <button type="button" class="btn btn--ghost btn--sm" @click="togglePicker">
           <Plus :size="13" />{{ pickerOpen ? $t('收起') : $t('添加关联') }}
         </button>
@@ -217,13 +195,13 @@ function askAssistant(): void {
 
     <div v-if="pickerOpen" class="backlinks-picker">
       <template v-if="loadingOptions">
-        <p class="backlinks-panel__empty">{{ $t("正在读取可关联的项目与个人记录…") }}</p>
+        <p class="backlinks-panel__empty">{{ $t('正在读取可关联的项目…') }}</p>
       </template>
       <template v-else-if="!targetOptions.length">
-        <p class="backlinks-panel__empty">{{ $t("暂无进行中的项目或个人技能/经历/背包记录，可先前往「项目」或「个人」建立。") }}</p>
+        <p class="backlinks-panel__empty">{{ $t('暂无进行中的项目，可先前往「项目」模块添加。') }}</p>
       </template>
       <template v-else-if="!unlinkedTargets.length">
-        <p class="backlinks-panel__empty">{{ $t("当前可关联的项目与个人记录均已建立关联。") }}</p>
+        <p class="backlinks-panel__empty">{{ $t('当前可关联的项目均已建立关联。') }}</p>
       </template>
       <div v-else class="backlinks-picker__body">
         <search class="backlinks-picker__search">
@@ -253,7 +231,7 @@ function askAssistant(): void {
             <span class="backlinks-candidate__name">{{ opt.name }}</span>
           </button>
         </div>
-        <p v-else class="backlinks-panel__empty">{{ $t("没有匹配的关联目标") }}</p>
+        <p v-else class="backlinks-panel__empty">{{ $t('没有匹配的关联目标') }}</p>
       </div>
     </div>
 
@@ -270,7 +248,9 @@ function askAssistant(): void {
         <ArrowUpRight :size="13" class="backlink-chip__arrow" />
       </button>
     </div>
-    <p v-else-if="!pickerOpen" class="backlinks-panel__empty">{{ $t("尚未关联项目或个人记录。可以把当前条目挂到相关项目、技能或背包记录里，方便来回查看。") }}</p>
+    <p v-else-if="!pickerOpen" class="backlinks-panel__empty">
+      {{ $t('尚未关联项目。可以把当前条目挂到相关项目里，方便来回查看。') }}
+    </p>
   </section>
 </template>
 

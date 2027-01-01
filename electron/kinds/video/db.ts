@@ -1,4 +1,5 @@
 import { parseJsonArray } from '../../services/system/json.ts'
+import { addLockedFields, removeLockedFields } from '../../services/storage/field-locks.ts'
 import { getPrivacyPolicy, videoPrivacySql, type ActivePrivacyPolicy } from '../../services/privacy/policy.ts'
 /**
  * 视频条目的落库出口。
@@ -1131,6 +1132,7 @@ function markUserEdited(d: SqlDb, id: string, changedFields: string[]): void {
     )?.user_edited
   )
   const merged = [...new Set([...before, ...mine])]
+  addLockedFields(d, id, mine)
   if (merged.length === before.length) return
   d.prepare('UPDATE video_meta SET user_edited = ? WHERE resource_id = ?').run(
     JSON.stringify(merged),
@@ -1158,6 +1160,7 @@ export function restoreScrapedFields(d: SqlDb, id: string, fields: string[]): Vi
   )
   const drop = fields.length === 0 ? before : fields
   const next = before.filter((f) => !drop.includes(f))
+  removeLockedFields(d, id, fields)
   if (next.length !== before.length) {
     d.prepare('UPDATE video_meta SET user_edited = ? WHERE resource_id = ?').run(
       JSON.stringify(next),

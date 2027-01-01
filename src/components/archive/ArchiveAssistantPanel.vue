@@ -97,11 +97,7 @@ function startResize(e: PointerEvent): void {
 }
 
 const routeResourceId = computed(() => {
-  const paramId = typeof route.params.id === 'string' ? route.params.id : ''
-  if (paramId) return paramId
-  const recordId = typeof route.query.record === 'string' ? route.query.record : ''
-  if (route.path === '/personal' && recordId) return recordId
-  return ''
+  return typeof route.params.id === 'string' ? route.params.id : ''
 })
 
 watch(
@@ -309,14 +305,7 @@ async function source(id: string) {
   try {
     const r = await window.baoyi.archive.source(id)
     const base = r.kind === 'software' ? '/detail' : `/${r.kind}`
-    if (r.kind === 'personal') {
-      await router.push({
-        path: '/personal',
-        query: { section: r.subtype === 'measurement' || r.subtype === 'metric' ? 'state' : r.subtype || 'overview' }
-      })
-    } else {
-      await router.push(`${base}/${encodeURIComponent(r.id)}`)
-    }
+    await router.push(`${base}/${encodeURIComponent(r.id)}`)
     if (window.innerWidth < 1080) a.open.value = false
   } catch (e) {
     a.error.value = errorMessage(e)

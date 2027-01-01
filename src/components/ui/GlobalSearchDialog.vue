@@ -8,6 +8,7 @@ import { latestOnly, STALE } from '@/composables/latestOnly'
 import { useGlobalSearch } from '@/composables/useGlobalSearch'
 import { useToast } from '@/composables/useToast'
 import { useSettingsStore } from '@/stores/settings'
+import { enabledModuleSet } from '@/composables/useModules'
 import { errorMessage } from '@/utils'
 import type { ArchiveSource } from '@/types/archive'
 
@@ -28,39 +29,29 @@ const searchError = ref('')
 
 const KIND_OPTIONS = [
   { key: '', get label() { return tr("全部") } },
+  { key: 'project', get label() { return tr("项目") } },
   { key: 'software', get label() { return tr("软件") } },
   { key: 'game', get label() { return tr("游戏") } },
   { key: 'video', get label() { return tr("影视与音频") } },
   { key: 'image', get label() { return tr("图片与漫画") } },
-  { key: 'document', get label() { return tr("文库") } },
-  { key: 'project', get label() { return tr("项目") } },
-  { key: 'personal', get label() { return tr("个人") } }
+  { key: 'document', get label() { return tr("文库") } }
 ] as const
 
 const KIND_LABELS: Record<string, string> = {
+  get project() { return tr('项目') },
   get software() { return tr('软件') },
   get game() { return tr('游戏') },
   get video() { return tr('影视 / 音频') },
   get image() { return tr('图片 / 漫画') },
-  get document() { return tr('文库') },
-  get project() { return tr('项目') },
-  get personal() { return tr('个人') }
-}
-
-const PERSONAL_SUBTYPE_LABELS: Record<string, string> = {
-  get profile() { return tr('个人概览') },
-  get skill() { return tr('技能') },
-  get asset() { return tr('背包') },
-  get metric() { return tr('状态指标') },
-  get measurement() { return tr('状态记录') },
-  get experience() { return tr('奖项与经历') },
-  get todo() { return tr('待办') }
+  get document() { return tr('文库') }
 }
 
 const visibleKindOptions = computed(() => {
-  if (!settingsStore.settings.hide_hentai) return KIND_OPTIONS
-  const hidden = new Set<string>(settingsStore.settings.privacy_rules?.hidden_modules ?? [])
-  return KIND_OPTIONS.filter((opt) => !opt.key || !hidden.has(opt.key))
+  const enabled = enabledModuleSet(settingsStore.settings)
+  const hidden = new Set<string>(
+    settingsStore.settings.hide_hentai ? (settingsStore.settings.privacy_rules?.hidden_modules ?? []) : []
+  )
+  return KIND_OPTIONS.filter((opt) => !opt.key || (enabled.has(opt.key) && !hidden.has(opt.key)))
 })
 
 const runSearch = latestOnly((q: string, kind: string) =>
@@ -130,30 +121,11 @@ function onClose(): void {
 }
 
 function itemBadge(item: ArchiveSource): string {
-  if (item.kind === 'personal' && item.subtype) {
-    return PERSONAL_SUBTYPE_LABELS[item.subtype] || tr("个人")
-  }
   return KIND_LABELS[item.kind] || item.kind
 }
 
 function targetRoute(item: ArchiveSource) {
   const fromPath = route.fullPath
-  if (item.kind === 'personal') {
-    const section =
-      item.subtype === 'measurement' || item.subtype === 'metric'
-        ? 'state'
-        : item.subtype && ['skill', 'asset', 'experience', 'todo'].includes(item.subtype)
-          ? item.subtype
-          : 'overview'
-    return {
-      path: '/personal',
-      query: {
-        section,
-        ...(section === 'skill' || section === 'asset' ? { record: item.id } : {}),
-        ...(route.path !== '/personal' ? { from: fromPath } : {})
-      }
-    }
-  }
   const base = item.kind === 'software' ? '/detail' : `/${item.kind}`
   const destPath = `${base}/${encodeURIComponent(item.id)}`
   return {

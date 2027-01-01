@@ -38,8 +38,6 @@ try{
  await pick(imported);await navigate('/document');await page.getByRole('button',{name:'导入资料',exact:true}).click();await page.getByRole('button',{name:'选择文件',exact:true}).click();assert.equal(await page.getByLabel('批量导入分类',{exact:true}).inputValue(),'certificate');await page.getByRole('button',{name:/导入所选 1 份资料/}).click()
  await until(()=>page.evaluate(async()=>{const d=(await window.baoyi.workspace.documents.list()).find(d=>d.name==='导入证书');return d?.type==='certificate'&&d.tags.includes('默认标签')}))
  await navigate('/document/'+doc.id);await page.locator('.document-prose').waitFor();assert.equal(await page.locator('.document-prose').evaluate(e=>getComputedStyle(e).fontSize),'21px');checks.push('global-and-module-settings','import-category-and-tags','reading-preference-applied')
- await navigate('/settings?module=personal&tab=personal');await page.getByLabel('资产分类').fill('VPS、研究设备');await page.getByLabel('到期提醒提前天数').fill('14');await page.getByRole('button',{name:'保存模块偏好'}).click();await page.getByRole('status').filter({hasText:'已保存'}).waitFor()
- await navigate('/personal?section=asset');await page.getByRole('button',{name:'添加资产 / 物品',exact:true}).first().click();assert.ok((await page.getByLabel('类别',{exact:true}).locator('option').allTextContents()).includes('研究设备'));await page.keyboard.press('Escape');checks.push('personal-custom-categories')
  await navigate('/project/'+project.id);await page.getByRole('button',{name:'选择电脑文件',exact:true}).waitFor()
  for(const mode of ['link','copy','move']){
   await pick(source);await page.getByRole('button',{name:'选择电脑文件',exact:true}).click();await page.getByLabel('处理方式').selectOption(mode)
@@ -68,7 +66,7 @@ try{
   await app.evaluate(({BrowserWindow},width)=>{const win=BrowserWindow.getAllWindows()[0];win.unmaximize();win.setSize(width,900);if(width===1440)win.maximize()},width)
   await navigate('/settings?scope=global&tab=appearance');await page.getByRole('radio',{name:new RegExp(meta.name)}).click();await page.waitForFunction(m=>document.documentElement.dataset.theme===m.polarity&&document.documentElement.dataset.skin===m.skin&&document.documentElement.dataset.themePreset===m.preset,{polarity:meta.polarity,skin:meta.skin,preset:theme})
   await page.screenshot({path:path.join(output,`files-settings-${theme}-${width}.png`)})
-  for(const url of ['/personal','/project','/','/game','/video','/image','/document']){
+  for(const url of ['/project','/','/game','/video','/image','/document']){
    await navigate(url);await page.locator('.settings').waitFor({state:'hidden'});await page.waitForFunction(()=>!!document.querySelector('.app__view,.home')&&!document.querySelector('.page-enter-active,.page-leave-active'))
    assert.ok(await page.getByRole('button',{name:'设置',exact:true}).isVisible())
    await page.screenshot({path:path.join(output,`layout-${theme}-${width}-${url.slice(1)||'software'}.png`)})

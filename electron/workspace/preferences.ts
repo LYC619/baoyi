@@ -7,7 +7,7 @@ export class ModulePreferences {
   private db:SqlDb;private settings:()=>{ai:AIConfig;ai_profiles:AIProfile[]}
   constructor(db:SqlDb,settings:()=>{ai:AIConfig;ai_profiles:AIProfile[]}){this.db=db;this.settings=settings}
   get(module:PreferenceModule):ModulePreferencesValue {
-    if(!['document','personal','project'].includes(module))throw new Error('设置模块无效')
+    if(!['document','project'].includes(module))throw new Error('设置模块无效')
     const row=this.db.prepare('SELECT value FROM settings WHERE key=?').get('_module_preferences_'+module) as {value:string}|undefined
     return {...structuredClone(DEFAULT_MODULE_PREFERENCES),...(row?JSON.parse(row.value):{})}
   }

@@ -7,7 +7,6 @@ import {KINDS} from '../electron/kinds/index.ts'
 import {ImageLibrary} from '../electron/kinds/image/library.ts'
 import {scanImageImport} from '../electron/kinds/image/scanner.ts'
 import {DocumentLibrary} from '../electron/workspace/documents.ts'
-import {PersonalLibrary} from '../electron/workspace/personal.ts'
 import {registerVideoContent} from '../electron/kinds/video/registration.ts'
 import {loadPlaywright,electronTestEnv} from './helpers/playwright.ts'
 import {pngImage} from './helpers/test-images.ts'
@@ -19,9 +18,6 @@ fs.writeFileSync(path.join(media,'1.png'),pngImage(720,1080));const file=path.jo
 const db=new DatabaseSync(path.join(profile,'baoyi.db'));initSchema(db,KINDS)
 for(const [key,value]of Object.entries({onboarded:true,theme:'light',hide_hentai:false,hanime_builtin_hosts:false}))db.prepare('INSERT OR REPLACE INTO settings(key,value) VALUES(?,?)').run(key,JSON.stringify(value))
 const image=new ImageLibrary(db).register((await scanImageImport(media,'comic',false))[0]),doc=await new DocumentLibrary(db).register(file,'novel')
-const asset=new PersonalLibrary(db).save({kind:'asset',name:'合成管理入口',body:'隔离验收',data:{url:'https://example.com/account'}})
-// Legacy imported records can lack a protocol; seed that historical shape directly.
-db.prepare('UPDATE personal_records SET data=? WHERE id=?').run(JSON.stringify({url:'example.com/account'}),asset.id)
 const wav=Buffer.alloc(44+16000*30);wav.write('RIFF');wav.writeUInt32LE(wav.length-8,4);wav.write('WAVEfmt ',8);wav.writeUInt32LE(16,16);wav.writeUInt16LE(1,20);wav.writeUInt16LE(1,22);wav.writeUInt32LE(8000,24);wav.writeUInt32LE(16000,28);wav.writeUInt16LE(2,32);wav.writeUInt16LE(16,34);wav.write('data',36);wav.writeUInt32LE(wav.length-44,40);const audioFile=path.join(profile,'浮条合成音频.wav');fs.writeFileSync(audioFile,wav)
 const audio=registerVideoContent(db,{mediaKind:'audio',title:'浮条合成音频',category:'音频',items:[{title:'浮条合成曲目',order:1,files:[{path:audioFile}],durationSec:30}]})
 const catalog=comicCatalog({provider:'jm',workId:'123',name:'合成',authors:[],tags:[],description:'',publication:'ongoing',adapterVersion:JM_ADAPTER_VERSION,chapters:[{id:'123',order:1,title:'第一章',pageIds:['page']}]})
@@ -56,8 +52,8 @@ try{
     })
     assert.deepEqual(stopped,[false,true,true,true]);assert.deepEqual(await app.evaluate(()=>(globalThis as any).__opened.splice(0)),['https://example.invalid/'])
   })
-  await check('个人管理入口补全HTTPS并走原生外链；主进程拒绝非HTTP协议',async()=>{
-    await route('/personal?section=asset&record='+asset.id);await page.getByRole('button',{name:'管理入口',exact:true}).click();assert.deepEqual(await app.evaluate(()=>(globalThis as any).__opened),['https://example.com/account'])
+  await check('主进程外链打开允许HTTPS并拒绝非HTTP协议',async()=>{
+    await page.evaluate(()=>window.baoyi.app.openUrl('https://example.com/account'));assert.deepEqual(await app.evaluate(()=>(globalThis as any).__opened),['https://example.com/account'])
     assert.equal(await page.evaluate(async()=>{try{await window.baoyi.app.openUrl('file:///C:/private');return false}catch{return true}}),true)
   })
   await check('阅读选文和标注Markdown使用Electron原生剪贴板',async()=>{
@@ -71,15 +67,14 @@ try{
     await app.evaluate(({ipcMain}:any,docs:any)=>{ipcMain.removeHandler('workspace:documents:list');ipcMain.handle('workspace:documents:list',()=>docs)},docs)
     await route('/document');await page.getByRole('button',{name:'列表视图',exact:true}).click();await page.locator('.document-row').filter({hasText:'合成摘录'}).click();await page.locator('.document-details-fields .document-cover').waitFor();await page.screenshot({path:path.join(output,'cover-with-insight.png')})
   })
-  await check('真实音频、项目药丸与最小化阅读器垂直排列；助理宽窄窗避让且播放器可控',async()=>{
+  await check('真实音频与最小化阅读器垂直排列；助理宽窄窗避让且播放器可控',async()=>{
     await resize(1360);await route('/video');await page.getByRole('button',{name:/^音频\s+\d/}).click();await page.getByRole('button',{name:'播放 浮条合成曲目',exact:true}).click();await page.waitForFunction(()=>!!document.querySelector<HTMLAudioElement>('.audio-mini audio')?.duration)
     await route('/image/'+image.id);await page.locator('.detail-actions .im-primary').click();await page.getByLabel('收起阅读器',{exact:true}).click()
-    await app.evaluate(({BrowserWindow}:any)=>BrowserWindow.getAllWindows()[0].webContents.send('project:run',{id:'synthetic',projectId:'synthetic',profileId:'fixture',profileName:'合成命令',status:'running',startedAt:Date.now()}))
-    await page.locator('.project-run-chip').waitFor();await page.locator('.image-reader.minimized').waitFor()
-    const stack=()=>page.waitForFunction(()=>{const reader=document.querySelector('.image-reader.minimized')!.getBoundingClientRect(),chip=document.querySelector('.project-run-chip')!.getBoundingClientRect(),audio=document.querySelector('.audio-mini')!.getBoundingClientRect();return reader.bottom<chip.top-8&&chip.bottom<audio.top-8})
-    await stack();await page.keyboard.press('Control+j');await page.locator('.archive-panel').waitFor();await page.waitForFunction(()=>{const panel=document.querySelector('.archive-panel')!.getBoundingClientRect(),audio=document.querySelector('.audio-mini')!.getBoundingClientRect();return ['.project-run-chip','.image-reader.minimized'].every(s=>document.querySelector(s)!.getBoundingClientRect().right<panel.left-10)&&panel.bottom<=audio.top+1});await stack();await page.screenshot({path:path.join(output,'all-floating-wide.png')})
-    await resize(720);await page.waitForFunction(()=>['.project-run-chip','.image-reader.minimized'].every(s=>getComputedStyle(document.querySelector(s)!).visibility==='hidden'));await page.getByLabel('暂停音频',{exact:true}).click();assert.equal(await page.locator('.audio-mini audio').evaluate((a:HTMLAudioElement)=>a.paused),true);await page.screenshot({path:path.join(output,'all-floating-narrow.png')})
-    await page.getByLabel('收起归档助理',{exact:true}).click();await page.waitForFunction(()=>['.project-run-chip','.image-reader.minimized'].every(s=>getComputedStyle(document.querySelector(s)!).visibility==='visible'));await stack()
+    await page.locator('.image-reader.minimized').waitFor()
+    const stack=()=>page.waitForFunction(()=>{const reader=document.querySelector('.image-reader.minimized')!.getBoundingClientRect(),audio=document.querySelector('.audio-mini')!.getBoundingClientRect();return reader.bottom<audio.top-8})
+    await stack();await page.keyboard.press('Control+j');await page.locator('.archive-panel').waitFor();await page.waitForFunction(()=>{const panel=document.querySelector('.archive-panel')!.getBoundingClientRect(),audio=document.querySelector('.audio-mini')!.getBoundingClientRect();return document.querySelector('.image-reader.minimized')!.getBoundingClientRect().right<panel.left-10&&panel.bottom<=audio.top+1});await stack();await page.screenshot({path:path.join(output,'all-floating-wide.png')})
+    await resize(720);await page.waitForFunction(()=>getComputedStyle(document.querySelector('.image-reader.minimized')!).visibility==='hidden');await page.getByLabel('暂停音频',{exact:true}).click();assert.equal(await page.locator('.audio-mini audio').evaluate((a:HTMLAudioElement)=>a.paused),true);await page.screenshot({path:path.join(output,'all-floating-narrow.png')})
+    await page.getByLabel('收起归档助理',{exact:true}).click();await page.waitForFunction(()=>getComputedStyle(document.querySelector('.image-reader.minimized')!).visibility==='visible');await stack()
     await page.getByLabel('关闭阅读器',{exact:true}).click();await resize(1360)
   })
   await check('原生库移除事件关闭正在播放的曲目并撤销队列',async()=>{await page.evaluate(id=>window.baoyi.video.remove(id),audio.resourceId);await page.locator('.audio-mini').waitFor({state:'detached'})})

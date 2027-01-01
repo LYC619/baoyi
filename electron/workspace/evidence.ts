@@ -13,6 +13,9 @@ const excluded = /^(?:\.|node_modules$|dist$|dist-electron$|build$|release$|outp
 const digest = (value: string) => createHash('sha256').update(value).digest('hex')
 export async function collectEvidence(db: SqlDb, id: string): Promise<EvidenceReport> {
   const item = new ProjectLibrary(db).get(id); if (!item) throw new Error('项目不存在')
+  if (item.isWebOnly || !item.path) {
+    return { source: 'directory', key: '', title: '纯网页参考项目', text: '', evidence: [], message: '纯网页参考项目尚未绑定本地目录，可直接手动记录日志。', occurredAt: Date.now(), version: '' }
+  }
   const timeline = new TimelineLibrary(db), stat = await fs.lstat(item.path)
   if (stat.isSymbolicLink()) throw new Error('请使用实际项目目录')
   const run = (args: string[]) => exec('git', ['--no-optional-locks', '-C', item.path, ...args], { timeout: 8000, maxBuffer: 512000, windowsHide: true, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } })

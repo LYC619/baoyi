@@ -42,7 +42,7 @@ export function useFilter() {
     void store.load()
   }
 
-  async function setViewMode(value: 'grid' | 'list'): Promise<void> {
+  async function setViewMode(value: 'grid' | 'list' | 'table'): Promise<void> {
     await settings.patch({ view_mode: value })
   }
 

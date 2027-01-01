@@ -12,8 +12,9 @@ import { tr } from "../i18n/index.ts"
  */
 
 import { ref } from 'vue'
+import type { AppModuleKey, AppSettings } from '@/types'
 
-export type ModuleKey = 'software' | 'game' | 'video' | 'image' | 'project' | 'personal' | 'document'
+export type ModuleKey = AppModuleKey
 
 export interface ModuleTab {
   key: ModuleKey
@@ -23,7 +24,6 @@ export interface ModuleTab {
 }
 
 export const MODULE_TABS: ModuleTab[] = [
-  { key: 'personal', get label() { return tr("个人") }, home: 'personal-home' },
   { key: 'project', get label() { return tr("项目") }, home: 'project-home' },
   { key: 'software', get label() { return tr("软件") }, home: 'home' },
   { key: 'game', get label() { return tr("游戏") }, home: 'game-home' },
@@ -41,8 +41,38 @@ export const MODULE_TABS: ModuleTab[] = [
 export const activeModule = ref<ModuleKey>('software')
 export const lastNonSettingsPath = ref('')
 
-const lastPath: Record<ModuleKey, string> = { software: '', game: '', video: '', image: '', project: '', personal:'', document:'' }
-const scrollTop: Record<ModuleKey, number> = { software: 0, game: 0, video: 0, image: 0, project: 0, personal:0, document:0 }
+const lastPath: Record<ModuleKey, string> = { project: '', software: '', game: '', video: '', image: '', document: '' }
+const scrollTop: Record<ModuleKey, number> = { project: 0, software: 0, game: 0, video: 0, image: 0, document: 0 }
+
+export function enabledModuleSet(settings?: Pick<AppSettings, 'enabled_modules'> | null): Set<ModuleKey> {
+  const list = settings?.enabled_modules
+  if (!Array.isArray(list) || !list.length) return new Set(MODULE_TABS.map((t) => t.key))
+  const valid = list.filter((k): k is ModuleKey => MODULE_TABS.some((t) => t.key === k))
+  return new Set(valid.length ? valid : MODULE_TABS.map((t) => t.key))
+}
+
+export function isModuleEnabled(
+  settings: Pick<AppSettings, 'enabled_modules'> | null | undefined,
+  key: ModuleKey
+): boolean {
+  return enabledModuleSet(settings).has(key)
+}
+
+export function visibleModuleTabs(
+  settings?: Pick<AppSettings, 'enabled_modules' | 'hide_hentai' | 'privacy_rules'> | null
+): ModuleTab[] {
+  const enabled = enabledModuleSet(settings)
+  const hidden = new Set<string>(settings?.hide_hentai ? (settings.privacy_rules?.hidden_modules ?? []) : [])
+  const visible = MODULE_TABS.filter((tab) => enabled.has(tab.key) && !hidden.has(tab.key))
+  if (visible.length) return visible
+  return MODULE_TABS.filter((tab) => enabled.has(tab.key)).slice(0, 1)
+}
+
+export function firstVisibleModule(
+  settings?: Pick<AppSettings, 'enabled_modules' | 'hide_hentai' | 'privacy_rules'> | null
+): ModuleTab {
+  return visibleModuleTabs(settings)[0] ?? MODULE_TABS[0]
+}
 
 /**
  * 路由上挂的模块标记。没标记的（设置 / 引导）返回 null。

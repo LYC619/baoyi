@@ -21,7 +21,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     state = ref(''),
     tag = ref(''),
     sort = ref('updated'),
-    view = ref<'list' | 'grid'>('grid'),
+    view = ref<'list' | 'grid' | 'table'>('grid'),
     favorite = ref(false),
     sourceDir = ref(''),
     collapsed = ref<string[]>([]),
@@ -45,7 +45,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     state: string
     tag: string
     sort: string
-    view: 'list' | 'grid'
+    view: 'list' | 'grid' | 'table'
     customGroupId: string
     groupBy: 'none' | 'category' | 'source' | 'custom' | 'tag'
     cardSize: number
@@ -62,7 +62,7 @@ export const useDocumentsStore = defineStore('documents', () => {
     if (saved) {
       for (const key of ['reading', 'archive'] as const) {
         const value = saved.memory?.[key]
-        if (value && ['list', 'grid', 'insights'].includes(value.view) && ['none', 'category', 'source', 'custom', 'tag'].includes(value.groupBy)) {
+        if (value && ['list', 'grid', 'table', 'insights'].includes(value.view) && ['none', 'category', 'source', 'custom', 'tag'].includes(value.groupBy)) {
           const normalizedView = value.view === 'insights' ? (key === 'archive' ? 'list' : 'grid') : value.view
           memory[key] = { ...memory[key], ...value, view: normalizedView }
         }

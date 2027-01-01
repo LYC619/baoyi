@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { tr } from "../../i18n/index.ts"
+import { locale, tr } from "../../i18n/index.ts"
 
 import { errorMessage } from '@/utils'
 import { ref, computed, watch, onMounted, onBeforeUnmount, nextTick } from 'vue'
@@ -17,10 +17,15 @@ import {
   SlidersHorizontal,
   ChevronDown,
   FolderPlus,
+  Table2,
 } from 'lucide-vue-next'
 import { useDocumentsStore } from '@/stores/documents'
 import { useSettingsStore } from '@/stores/settings'
 import { useToast } from '@/composables/useToast'
+import { useLibraryView } from '@/composables/useLibraryView'
+import LibraryTableView from '@/components/library/LibraryTableView.vue'
+import { documentTableColumns } from '@/components/library/library-table-columns'
+import { sortTableRows } from '@/components/library/library-table-sort'
 import { workspace } from '@/utils/workspace-api'
 import {
   type DocumentItem,
@@ -64,6 +69,8 @@ const store = useDocumentsStore()
 const settingsStore = useSettingsStore()
 const router = useRouter()
 const toast = useToast()
+const { tableDensity, tableHiddenColumns, tableSort } = useLibraryView('document')
+const docCols = computed(() => documentTableColumns())
 const details = ref(false)
 const menu = ref<'' | 'import' | 'display'>('')
 const bulk = ref(false)
@@ -453,11 +460,17 @@ watch(rows, (value) => {
 const page = ref(1)
 const pageSize = ref(Number(localStorage.getItem('baoyi.document.pageSize')) || 60)
 watch(pageSize, (v) => localStorage.setItem('baoyi.document.pageSize', String(v)))
-watch(() => [store.submodule, store.type, store.tag, store.search, store.favorite, store.state, store.sourceDir, store.sort, shelfMode.value], () => { page.value = 1 })
-const readingTotalPages = computed(() => Math.max(1, Math.ceil(readingFlatEntries.value.length / Math.max(1, pageSize.value))))
-watch(readingTotalPages, (max) => { if (page.value > max) page.value = max })
+watch(() => [store.submodule, store.type, store.tag, store.search, store.favorite, store.state, store.sourceDir, store.sort, shelfMode.value, store.view, tableSort.value?.key, tableSort.value?.dir], () => { page.value = 1 })
+const sortedTableRows = computed(() => sortTableRows(rows.value, docCols.value, tableSort.value, locale.value))
+const activeTotalPages = computed(() =>
+  Math.max(1, Math.ceil((store.view === 'table' ? sortedTableRows.value.length : readingFlatEntries.value.length) / Math.max(1, pageSize.value)))
+)
+watch(activeTotalPages, (max) => { if (page.value > max) page.value = max })
 const pagedReadingEntries = computed(() =>
   readingFlatEntries.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value)
+)
+const pagedTableRows = computed(() =>
+  sortedTableRows.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value)
 )
 function changePage(next: number) {
   page.value = next
@@ -607,9 +620,7 @@ const { dragging: dropActive, dropHandlers } = useFileDrop((paths) => {
 function ownerPath(b: (typeof backlinks.value)[number]) {
   return b.ownerType === 'project'
     ? `/project/${b.ownerId}`
-    : b.ownerType === 'event'
-      ? `/project/${b.projectId}?event=${b.ownerId}`
-      : `/personal?section=${b.ownerType}&record=${b.ownerId}`
+    : `/project/${b.projectId}?event=${b.ownerId}`
 }
 </script>
 
@@ -693,6 +704,9 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
             </button>
             <button type="button" :class="{ active: store.view === 'grid' }" :aria-label="$t('网格视图')" @click="store.view = 'grid'">
               <Grid2X2 :size="16" />
+            </button>
+            <button type="button" :class="{ active: store.view === 'table' }" :aria-label="$t('表格视图')" @click="store.view = 'table'">
+              <Table2 :size="16" />
             </button>
           </div>
 
@@ -819,7 +833,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
               :key="group.id"
               :group="group"
               :items="rows.filter((i) => i.customGroupId === group.id)"
-              :view="store.view"
+              :view="store.view === 'grid' ? 'grid' : 'list'"
               :category-name="store.categories.find((c) => c.id === group.categoryId)?.name"
               :submodule="store.submodule"
               :bulk="bulk"
@@ -871,8 +885,50 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
           <button v-else type="button" class="ws-button primary" :disabled="busy" @click="scan(false)">{{ $t("选择导入文件") }}</button>
         </div>
 
+        <template v-if="store.view === 'table' && rows.length">
+          <LibraryTableView
+            v-model:density="tableDensity"
+            v-model:hidden-columns="tableHiddenColumns"
+            v-model:sort="tableSort"
+            :items="pagedTableRows"
+            :total-count="sortedTableRows.length"
+            external-sort
+            :columns="docCols"
+            :selecting="bulk"
+            :selected-ids="checked"
+            :disabled="busy"
+            :caption="$t('资料表格视图')"
+            has-actions
+            @row-click="(row) => showDetails(row.id)"
+            @row-contextmenu="(row, ev) => openItemContextMenu(ev, row)"
+            @toggle-select="toggleItemSelection"
+            @toggle-select-all="checked = rows.every((i) => checked.includes(i.id)) ? [] : rows.map((i) => i.id)"
+          >
+            <template #actions="{ row }">
+              <button
+                type="button"
+                class="ws-icon"
+                :disabled="!row.available"
+                :title="row.submodule === 'reading' ? $t('立即阅读') : $t('查看文件')"
+                :aria-label="row.submodule === 'reading' ? $t('立即阅读') : $t('查看文件')"
+                @click.stop="open(row)"
+              >
+                <BookOpen v-if="row.submodule === 'reading'" :size="15" />
+                <FileText v-else :size="15" />
+              </button>
+            </template>
+          </LibraryTableView>
+          <PaginationBar
+            :total="rows.length"
+            :page="page"
+            :page-size="pageSize"
+            @update:page="changePage"
+            @update:page-size="pageSize = $event"
+          />
+        </template>
+
         <!-- 阅读模式：纯正番茄小说单层平铺书架（不再保留旧式折叠分段与独立最近在读外框） -->
-        <template v-if="store.submodule === 'reading' && readingFlatEntries.length">
+        <template v-else-if="store.submodule === 'reading' && readingFlatEntries.length">
         <div
           class="document-list document-section"
           :class="{ 'document-grid': store.view === 'grid' }"
@@ -883,7 +939,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
               v-if="entry.isGroup"
               :group="entry.group"
               :items="entry.items"
-              :view="store.view"
+              :view="store.view === 'grid' ? 'grid' : 'list'"
               :category-name="store.categories.find((c) => c.id === entry.group.categoryId)?.name"
               :submodule="store.submodule"
               :bulk="bulk"
@@ -896,7 +952,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
               v-else
               :item="entry.item"
               :selected="store.selected === entry.item.id"
-              :view="store.view"
+              :view="store.view === 'grid' ? 'grid' : 'list'"
               :bulk="bulk"
               :checked="checked.includes(entry.item.id)"
               :all-search="allSearch"
@@ -942,7 +998,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
                   v-if="entry.isGroup"
                   :group="entry.group"
                   :items="entry.items"
-                  :view="store.view"
+                  :view="store.view === 'grid' ? 'grid' : 'list'"
                   :category-name="store.categories.find((c) => c.id === entry.group.categoryId)?.name"
                   :submodule="store.submodule"
                   :bulk="bulk"
@@ -955,7 +1011,7 @@ function ownerPath(b: (typeof backlinks.value)[number]) {
                   v-else
                   :item="entry.item"
                   :selected="store.selected === entry.item.id"
-                  :view="store.view"
+                  :view="store.view === 'grid' ? 'grid' : 'list'"
                   :bulk="bulk"
                   :checked="checked.includes(entry.item.id)"
                   :all-search="allSearch"

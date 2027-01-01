@@ -125,7 +125,7 @@ async function finish(): Promise<void> {
         <h1 class="title">{{ $t("抱一") }}</h1>
         <p class="slogan">{{ $t("知止而后得。") }}</p>
         <p class="quote">{{ $t("是以圣人抱一为天下式。") }}<br />{{ $t("——《道德经》第二十二章") }}</p>
-        <p class="lead">{{ $t("抱一不帮你囤积，它帮你安放与掌握。") }}<br />{{ $t("软件、游戏、影视、漫图、文库、项目与日常记录，皆在本地安顿，随取随用。") }}</p>
+        <p class="lead">{{ $t("抱一不帮你囤积，它帮你安放与掌握。") }}<br />{{ $t("软件、游戏、影视、漫图、文库与项目，皆在本地安顿，随取随用。") }}</p>
         <div class="actions">
           <button class="btn btn--primary btn--lg" @click="step = 1">{{ $t("开始引导") }}<ArrowRight :size="15" />
           </button>
@@ -269,7 +269,7 @@ async function finish(): Promise<void> {
         <h2 class="head">{{ $t("准备就绪") }}</h2>
         <p v-if="aiDone.registered > 0" class="lead">{{ $t("AI 认出了 {p0} 个软件，还差你点一次头。", {p0: (aiDone.registered)}) }}<br />{{ $t("它给的名字和分类不一定对，过一遍再收录 —— 错进了库，往后就没人会回头改了。") }}</p>
         <p v-else-if="store.counts.all > 0" class="lead">{{ $t("已收录 {p0} 个软件。", {p0: (store.counts.all)}) }}<br />{{ $t("接下来做的事很简单：用它，或者放下它。") }}</p>
-        <p v-else class="lead">{{ $t("本地工作区已准备妥当。") }}<br />{{ $t("你可以从顶部切换个人、项目、软件、游戏、影视、图片或文库，随时导入自己的内容。") }}</p>
+        <p v-else class="lead">{{ $t("本地工作区已准备妥当。") }}<br />{{ $t("你可以从顶部切换项目、软件、游戏、影视、图片或文库，随时导入自己的内容。") }}</p>
         <button class="btn btn--primary btn--lg" @click="finish">
           {{ aiDone.registered > 0 ? $t('去确认这 {p0} 个', {p0: aiDone.registered}) : $t('进入抱一') }}
           <ArrowRight :size="15" />

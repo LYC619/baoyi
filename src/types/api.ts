@@ -186,7 +186,7 @@ export interface AppSettings {
   theme: AppTheme
   /** Interface language; independent from resource title preference. */
   language: 'system' | 'zh-CN' | 'en'
-  view_mode: 'grid' | 'list'
+  view_mode: 'grid' | 'list' | 'table'
   /** 影视海报墙一格的最小宽度（像素）。缺省 150，和游戏封面墙同尺寸；用户在影视库工具栏拖滑块改 */
   video_card_size?: number
   /**
@@ -199,7 +199,11 @@ export interface AppSettings {
   unused_days: number
   title_lang: TitleLang
   onboarded: boolean
+  /** 启用的顶栏模块列表（至少保留 1 项；独立于隐私隐藏模式） */
+  enabled_modules?: AppModuleKey[]
 }
+
+export type AppModuleKey = 'project' | 'software' | 'game' | 'video' | 'image' | 'document'
 
 export type PrivacyModuleKey = 'software' | 'game' | 'video' | 'image' | 'document'
 
@@ -337,6 +341,8 @@ export type Unsubscribe = () => void
 
 /** preload 暴露给渲染进程的完整 API */
 export interface BaoyiApi {
+  base: import('./base').BaseApi
+  plugins: import('./tool-plugin').ToolPluginsApi
   music: import('./music').MusicApi
   project: import('./project').ProjectApi
   workspace: import('./workspace').WorkspaceApi

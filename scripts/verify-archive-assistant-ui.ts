@@ -68,7 +68,7 @@ try{
   await open()
   await check('global assistant opens and remains across module navigation',async()=>{
     await page.getByRole('button',{name:'归档助理',exact:true}).click();await page.getByRole('heading',{name:'想找什么， 或整理些什么？'}).waitFor()
-    await page.evaluate(()=>{location.hash='/personal'});assert.equal(await panel().isVisible(),true)
+    await page.evaluate(()=>{location.hash='/project'});assert.equal(await panel().isVisible(),true)
     await page.screenshot({path:path.join(output,'welcome-light.png')})
   })
   await check('real Hermes invokes library tools, streams, saves notes and renders clickable source',async()=>{

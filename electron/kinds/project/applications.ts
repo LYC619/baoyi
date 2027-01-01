@@ -2,7 +2,10 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import {spawn} from 'node:child_process'
 import type {SqlDb} from '../../services/storage/schema.ts'
-import {projectChildEnvironment} from './launch-resolution.ts'
+function projectChildEnvironment(env:NodeJS.ProcessEnv=process.env):Record<string,string> {
+  const allowed=/^(?:SystemRoot|WINDIR|PATH|PATHEXT|ComSpec|TEMP|TMP|USERPROFILE|HOMEDRIVE|HOMEPATH|APPDATA|LOCALAPPDATA|ProgramFiles|ProgramFiles\(x86\)|ProgramW6432|NUMBER_OF_PROCESSORS|PROCESSOR_ARCHITECTURE|LANG|LC_ALL)$/i
+  return {...Object.fromEntries(Object.entries(env).filter(([key,value])=>allowed.test(key)&&typeof value==='string')) as Record<string,string>,PYTHONIOENCODING:'utf-8',PYTHONUTF8:'1'}
+}
 export type ProjectEditor='vscode'|'cursor'
 export interface ProjectApplication {id:ProjectEditor;name:string;path:string;available:boolean}
 const editors={vscode:{name:'VS Code',folder:'Microsoft VS Code',exe:'Code.exe'},cursor:{name:'Cursor',folder:'cursor',exe:'Cursor.exe'}}

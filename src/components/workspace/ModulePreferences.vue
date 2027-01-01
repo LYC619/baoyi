@@ -46,8 +46,6 @@ const value = ref(structuredClone(DEFAULT_MODULE_PREFERENCES))
 const directory = ref('')
 const tags = ref<string[]>([])
 const tagEditor = ref<InstanceType<typeof TagEditor> | null>(null)
-const assetCategories = ref('')
-const experienceCategories = ref('')
 const busy = ref(false)
 const loaded = ref(false)
 const loadFailed = ref(false)
@@ -125,7 +123,7 @@ const READER_THEMES: Array<{ id: ReaderTheme; label: string }> = [
 ]
 
 watch(
-  [value, tags, assetCategories, experienceCategories, readerLineHeight, readerTheme],
+  [value, tags, readerLineHeight, readerTheme],
   () => {
     if (!hydrating && loaded.value) saved.value = false
   },
@@ -140,8 +138,6 @@ onMounted(async () => {
     } else {
       value.value = await workspace.preferences.get(props.module)
       tags.value = [...value.value.defaultTags]
-      assetCategories.value = value.value.assetCategories.join('、')
-      experienceCategories.value = value.value.experienceCategories.join('、')
       if (props.module === 'document') {
         if (Number.isFinite(value.value.lineHeight)) readerLineHeight.value = clampLineHeight(value.value.lineHeight)
         if (['auto', 'light', 'sepia', 'eye', 'dark'].includes(value.value.readerTheme)) {
@@ -160,8 +156,6 @@ onMounted(async () => {
     hydrating = false
   }
 })
-
-const split = (text: string) => [...new Set(text.split(/[、,，\n]/).map((x) => x.trim()).filter(Boolean))]
 
 async function run(fn: () => Promise<void>) {
   busy.value = true
@@ -195,16 +189,6 @@ async function save() {
         instructions: value.value.instructions,
         defaultCategory: value.value.defaultCategory,
         defaultTags: [...flushed]
-      }
-    } else if (props.module === 'personal') {
-      patch = {
-        profileId: value.value.profileId,
-        instructions: value.value.instructions,
-        remindDays: value.value.remindDays,
-        showCompleted: value.value.showCompleted,
-        showCounts: value.value.showCounts,
-        assetCategories: split(assetCategories.value),
-        experienceCategories: split(experienceCategories.value)
       }
     } else if (props.module === 'project') {
       patch = {
@@ -269,7 +253,7 @@ async function save() {
       {{
         isDocReaderOnly
           ? $t('阅读器排版与缩放偏好')
-          : $t('{p0}偏好', { p0: module === 'document' ? $t('资料') : module === 'personal' ? $t('个人') : $t('项目') })
+          : $t('{p0}偏好', { p0: module === 'document' ? $t('资料') : $t('项目') })
       }}
     </h3>
     <p class="ws-muted">
@@ -435,15 +419,6 @@ async function save() {
             </div>
           </div>
         </template>
-      </template>
-
-      <template v-if="module === 'personal'">
-        <label>{{ $t("资产分类") }}<input v-model="assetCategories" :placeholder="$t('用顿号分隔')" /></label>
-        <label>{{ $t("经历分类") }}<input v-model="experienceCategories" :placeholder="$t('用顿号分隔')" /></label>
-        <label>{{ $t("到期提醒提前天数") }}<input v-model.number="value.remindDays" type="number" min="0" max="365" /></label>
-        <label class="check"><input v-model="value.showCompleted" type="checkbox" />{{ $t("显示已完成待办") }}</label>
-        <p class="ws-muted">{{ $t("开启后默认显示全部待办；今日、逾期和已完成等筛选仍按你的选择显示。") }}</p>
-        <label class="check"><input v-model="value.showCounts" type="checkbox" />{{ $t("总览显示资源库数量") }}</label>
       </template>
 
       <p v-if="error" class="ws-error" role="alert">{{ $systemMessage(error) }}</p>

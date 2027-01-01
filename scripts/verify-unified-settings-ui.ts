@@ -42,14 +42,14 @@ try {
   } finally { disk.close() }
   assert.equal((await page.evaluate(()=>window.baoyi.settings.getAll())).ai.api_key,'synthetic-new-ai')
   checks.push('existing and edited API keys round-trip with Windows encryption')
-  for (const [module, route] of [['software', '/'], ['game', '/game'], ['video', '/video'], ['image', '/image'], ['document', '/document'], ['project', '/project'], ['personal', '/personal']]) {
+  for (const [module, route] of [['software', '/'], ['game', '/game'], ['video', '/video'], ['image', '/image'], ['document', '/document'], ['project', '/project']]) {
     await navigate(route)
     await page.locator('.settings').waitFor({ state: 'hidden' })
     assert.equal(await page.getByRole('button', { name: '设置', exact: true }).count(), 1)
     await page.getByRole('button', { name: '设置', exact: true }).click()
     await page.locator('.settings').waitFor()
     await page.waitForFunction(module => location.hash.includes('module=' + module), module)
-    assert.equal(await page.locator('.scope-nav button').count(), 8)
+    assert.equal(await page.locator('.scope-nav button').count(), 7)
     const tabs = await page.locator('.settings .nav__item').allTextContents()
     for (const label of tabs) {
       await page.locator('.settings .nav').getByRole('button', { name: label.trim(), exact: true }).click()
@@ -62,7 +62,18 @@ try {
       assert.ok((await page.locator('.settings .body').innerText()).trim(), module + ': ' + label)
     }
   }
-  checks.push('one-titlebar-entry-and-current-module-default-for-seven-modules')
+  checks.push('one-titlebar-entry-and-current-module-default-for-six-modules')
+  await navigate('/settings?scope=global&module=software&tab=modules')
+  await page.getByRole('heading', { name: '启用模块', exact: true }).waitFor()
+  const projectToggle = page.getByRole('checkbox', { name: '启用项目模块', exact: true })
+  await projectToggle.uncheck()
+  await page.waitForFunction(async () => !((await window.baoyi.settings.getAll()).enabled_modules ?? []).includes('project'))
+  assert.equal(await page.locator('.titlebar .tabs .tab').count(), 5)
+  assert.equal(await page.locator('.scope-nav button').count(), 6)
+  await projectToggle.check()
+  await page.waitForFunction(async () => ((await window.baoyi.settings.getAll()).enabled_modules ?? []).includes('project'))
+  assert.equal(await page.locator('.titlebar .tabs .tab').count(), 6)
+  checks.push('enabled-modules-switch-syncs-titlebar-and-settings-scope')
   await navigate('/settings?scope=global&module=software&tab=ai')
   await page.getByRole('heading', { name: 'AI 模型配置', exact: true }).waitFor()
   await page.locator('.profiles__name').fill('local-fixture-profile')
@@ -73,7 +84,7 @@ try {
   await page.waitForFunction(async () => (await window.baoyi.settings.getAll()).ai.model === 'saved-fixture-model')
   await modelInput.fill('unsaved-fixture-model')
   await page.locator('.dirty').filter({ hasText: '有未保存的改动' }).waitFor()
-  for (const label of ['外观', '隐私内容显示', '联网搜索', '数据管理', '关于', 'AI 配置']) {
+  for (const label of ['外观', '启用模块', '隐私内容显示', '联网搜索', '数据管理', '关于', 'AI 配置']) {
     await page.locator('.settings .nav').getByRole('button', { name: label, exact: true }).click()
     assert.ok((await page.locator('.settings .body').innerText()).trim())
   }
@@ -220,7 +231,7 @@ try {
   await page.getByLabel('Language / 界面语言', { exact: true }).selectOption('en')
   await page.waitForFunction(() => document.documentElement.lang === 'en')
   await page.getByRole('heading', { name: 'Theme', exact: true }).waitFor()
-  assert.deepEqual((await page.locator('.titlebar .tabs .tab > span:first-child').allTextContents()).map(x => x.trim()), ['Personal', 'Projects', 'Software', 'Games', 'Video', 'Images', 'Documents'])
+  assert.deepEqual((await page.locator('.titlebar .tabs .tab > span:first-child').allTextContents()).map(x => x.trim()), ['Projects', 'Software', 'Games', 'Video', 'Images', 'Documents'])
   const englishSettings = await page.evaluate(() => window.baoyi.settings.getAll())
   assert.equal(englishSettings.language, 'en')
   assert.equal(englishSettings.title_lang, current.title_lang, 'interface language must not change resource title preference')
@@ -258,7 +269,6 @@ try {
     ['image', '/image', '.image-home'],
     ['document', '/document', '.document-home'],
     ['project', '/project', '.pj-home'],
-    ['personal', '/personal', '.personal-home'],
   ]) {
     await navigate(route)
     await page.locator(marker).waitFor({ state: 'visible' })
@@ -271,12 +281,12 @@ try {
     }
     await page.screenshot({ path: path.join(output, 'english-' + module + '.png') })
   }
-  checks.push('seven-english-module-pages-fit-960px-after-route-content-ready')
+  checks.push('six-english-module-pages-fit-960px-after-route-content-ready')
   await navigate('/settings?module=software&scope=global&tab=appearance')
   await page.getByRole('heading', { name: 'Theme', exact: true }).waitFor()
   await page.getByLabel('Language / 界面语言', { exact: true }).selectOption('zh-CN')
   await page.getByRole('heading', { name: '主题', exact: true }).waitFor()
-  assert.equal(await page.locator('.titlebar .tabs .tab > span:first-child').first().textContent(), '个人')
+  assert.equal(await page.locator('.titlebar .tabs .tab > span:first-child').first().textContent(), '项目')
   checks.push('live-language-switch-persistence-user-content-and-title-preference-preserved')
   assert.deepEqual(errors, [])
   await fs.writeFile(path.join(output, 'verification.json'), JSON.stringify({ status: 'passed', executable, profile, checks, errors }, null, 2))

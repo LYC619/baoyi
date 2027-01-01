@@ -3,6 +3,7 @@ import path from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { readExternalActiveAt } from '../../services/storage/activity.ts'
 import { insertCategories, insertTag } from '../../services/storage/schema.ts'
+import { addLockedFields } from '../../services/storage/field-locks.ts'
 import { FALLBACK_CATEGORY } from '../../services/taxonomy/taxonomy.ts'
 import { normalizeTagList } from '../../../src/utils/tags.ts'
 import type { Category, ConfirmResult, Launcher, MoveRisk, PendingItem, RegisterPayload, ScannedFile, SidebarCounts, SkippedItem, SoftwareItem, SoftwareQuery } from '../../../src/types/index.ts'
@@ -262,11 +263,18 @@ export function updateSoftware(d: SqlDb, id: string, patch: Partial<SoftwareItem
   const entries = Object.entries(normalizedPatch).filter(([k, v]) => WRITABLE_COLUMNS.has(k) && v !== undefined)
   if (entries.length === 0) return getSoftware(d, id)
 
+  const LOCKABLE_SOFTWARE_FIELDS: Record<string, string> = {
+    name_zh: 'name', name_en: 'name_en', summary: 'summary', description: 'description',
+    category: 'category', tags: 'tags', notes: 'notes', official_url: 'official_url'
+  }
+  const lockedKeys = entries.map(([k]) => LOCKABLE_SOFTWARE_FIELDS[k]).filter(Boolean)
+
   transaction(d, () => {
     if (normalizedPatch.category !== undefined) {
       d.prepare('INSERT OR IGNORE INTO software_meta (resource_id) VALUES (?)').run(id)
       d.prepare('UPDATE software_meta SET category_locked = 1 WHERE resource_id = ?').run(id)
     }
+    if (lockedKeys.length) addLockedFields(d, id, lockedKeys)
     for (const [table, cols, key] of [
       ['resource', RESOURCE_COLUMNS, 'id'],
       ['software_meta', META_COLUMNS, 'resource_id']
@@ -400,6 +408,7 @@ export function registerSoftware(
            category_locked = 1
          WHERE resource_id = @id`
       ).run({ ...aiFields, ...facts, id: existing.id })
+      addLockedFields(d, existing.id, ['category'])
     })
 
     return { id: existing.id, created: false, exe_path: primary.path }

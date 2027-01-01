@@ -11,10 +11,17 @@ import { useAudioStore } from '@/stores/audio'
 import TitleBar from '@/components/TitleBar.vue'
 import SourceDialog from '@/components/image/SourceDialog.vue'
 import { useComicIngest } from '@/composables/useComicIngest'
-import ProjectLauncher from '@/components/project/ProjectLauncher.vue'
 import VideoPreviewDrawer from '@/components/video/VideoPreviewDrawer.vue'
 import { useVideoPreview } from '@/composables/useVideoPreview'
-import { activeModule, lastNonSettingsPath, MODULE_TABS, moduleTarget } from '@/composables/useModules'
+import {
+  activeModule,
+  enabledModuleSet,
+  firstVisibleModule,
+  isModuleEnabled,
+  lastNonSettingsPath,
+  moduleTarget,
+  visibleModuleTabs
+} from '@/composables/useModules'
 import ReturnToSource from '@/components/workspace/ReturnToSource.vue'
 import ToastHost from '@/components/ui/ToastHost.vue'
 import AppDialogHost from '@/components/ui/AppDialogHost.vue'
@@ -158,15 +165,24 @@ function onGlobalKeydown(e: KeyboardEvent): void {
     return
   }
 
+  if (mod && e.shiftKey && !e.altKey && e.key.toLowerCase() === 't' && route.name !== 'onboarding') {
+    e.preventDefault()
+    if (route.name === 'tools') {
+      void router.push(lastNonSettingsPath.value || moduleTarget(activeModule.value))
+    } else {
+      void router.push({ name: 'tools' })
+    }
+    return
+  }
+
   if (mod && !e.shiftKey && !e.altKey && e.key === '/') {
     e.preventDefault()
     shortcutsOpen.value = !shortcutsOpen.value
     return
   }
 
-  if (mod && !e.shiftKey && !e.altKey && /^[1-5]$/.test(e.key) && route.name !== 'onboarding') {
-    const hidden = new Set<string>(settingsStore.settings.hide_hentai ? (settingsStore.settings.privacy_rules?.hidden_modules ?? []) : [])
-    const visibleTabs = MODULE_TABS.filter((t) => !hidden.has(t.key))
+  if (mod && !e.shiftKey && !e.altKey && /^[1-6]$/.test(e.key) && route.name !== 'onboarding') {
+    const visibleTabs = visibleModuleTabs(settingsStore.settings)
     const targetTab = visibleTabs[Number(e.key) - 1]
     if (targetTab) {
       e.preventDefault()
@@ -208,7 +224,7 @@ onMounted(() => {
       toast.success(notice)
     }
   } catch { /* best-effort */ }
-  if (typeof window.baoyi.video.checkLibraryUpdates === 'function') {
+  if (typeof window.baoyi.video.checkLibraryUpdates === 'function' && isModuleEnabled(settingsStore.settings, 'video')) {
     void videoUpdates.start(undefined, true)
   }
   window.addEventListener('keydown', onGlobalKeydown, true)
@@ -253,17 +269,39 @@ watch(
     archiveAssistant.privacyReset()
     videoPreview.close()
     if (route.name !== 'onboarding') {
+      const enabled = enabledModuleSet(settingsStore.settings)
       void Promise.all([
-        videoStore.reload().catch(() => {}),
-        images.refresh().catch(() => {}),
-        gameStore.reload().catch(() => {}),
-        softwareStore.reload().catch(() => {}),
-        documentsStore.refresh().catch(() => {})
+        enabled.has('video') ? videoStore.reload().catch(() => {}) : Promise.resolve(),
+        enabled.has('image') ? images.refresh().catch(() => {}) : Promise.resolve(),
+        enabled.has('game') ? gameStore.reload().catch(() => {}) : Promise.resolve(),
+        enabled.has('software') ? softwareStore.reload().catch(() => {}) : Promise.resolve(),
+        enabled.has('document') ? documentsStore.refresh().catch(() => {}) : Promise.resolve()
       ])
     }
     if (hidden && route.name !== 'settings' && route.name !== 'onboarding' && hiddenModules.has(activeModule.value)) {
-      const firstVisible = MODULE_TABS.find((t) => !hiddenModules.has(t.key))
-      if (firstVisible) void router.replace({ name: firstVisible.home })
+      const firstVisible = firstVisibleModule(settingsStore.settings)
+      void router.replace({ name: firstVisible.home })
+    }
+  }
+)
+watch(
+  () => JSON.stringify(settingsStore.settings.enabled_modules ?? []),
+  () => {
+    const enabled = enabledModuleSet(settingsStore.settings)
+    if (!enabled.has('video')) {
+      videoPreview.close()
+      videoAgent.hide()
+      audio.close()
+      music.open.value = false
+    }
+    if (!enabled.has('image')) {
+      comicIngest.open.value = false
+      if (imageReader.session.value) void imageReader.close()
+    }
+    archiveAssistant.privacyReset()
+    if (route.name !== 'settings' && route.name !== 'onboarding' && !enabled.has(activeModule.value)) {
+      const firstVisible = firstVisibleModule(settingsStore.settings)
+      void router.replace({ name: firstVisible.home })
     }
   }
 )
@@ -290,7 +328,6 @@ watch(
     <ShortcutsHelpDialog :open="shortcutsOpen" @close="shortcutsOpen = false" />
     <AppDialogHost /><ToastHost />
     <SourceDialog v-if="comicIngest.open.value && comicIngest.visible.value" />
-    <ProjectLauncher />
     <VideoPreviewDrawer v-if="videoPreview.visible.value" />
     <ArchiveAssistantPanel />
     <VideoImportPanel v-if="videoImport.open.value" />

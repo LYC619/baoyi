@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type { SqlDb } from '../services/storage/schema.ts'
+import { addLockedFields } from '../services/storage/field-locks.ts'
 import { getPrivacyPolicy, documentPrivacySql } from '../services/privacy/policy.ts'
 import { TextStreamService, type NovelIndexResult } from './text-stream.ts'
 import {
@@ -375,6 +376,7 @@ export class DocumentLibrary {
         finalSubmodule,
         customGroupId || null,
       )
+      if (categoryId) addLockedFields(this.db, id, ['type'])
       return this.require(id)
     })
   }
@@ -532,7 +534,11 @@ export class DocumentLibrary {
         next.customGroupId || null,
         id,
       )
-      if (source === 'user') this.db.prepare('UPDATE document_meta SET edited_fields=? WHERE resource_id=?').run(JSON.stringify([...new Set([...editedFields, ...Object.keys(patch)])]), id)
+      if (source === 'user') {
+        const mergedEdited = [...new Set([...editedFields, ...Object.keys(patch)])]
+        this.db.prepare('UPDATE document_meta SET edited_fields=? WHERE resource_id=?').run(JSON.stringify(mergedEdited), id)
+        addLockedFields(this.db, id, [...mergedEdited, ...(previous.typeLocked || patch.type !== undefined ? ['type'] : [])])
+      }
       return this.require(id)
     })
   }

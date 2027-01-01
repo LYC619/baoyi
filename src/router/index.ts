@@ -1,6 +1,6 @@
 import { createRouter, createWebHashHistory } from 'vue-router'
 import { useSettingsStore } from '@/stores/settings'
-import { trackRoute, activeModule, settingsModule } from '@/composables/useModules'
+import { trackRoute, activeModule, settingsModule, visibleModuleTabs, firstVisibleModule, isModuleEnabled } from '@/composables/useModules'
 
 declare module 'vue-router' {
   interface RouteMeta { module?: import('@/composables/useModules').ModuleKey; remountOnId?: boolean }
@@ -29,6 +29,11 @@ const router = createRouter({
       path: '/settings',
       name: 'settings',
       component: () => import('@/pages/Settings.vue')
+    },
+    {
+      path: '/tools',
+      name: 'tools',
+      component: () => import('@/pages/Tools.vue')
     },
     {
       path: '/confirm',
@@ -80,7 +85,6 @@ const router = createRouter({
     { path: '/project/:id', name: 'project-detail', component: () => import('@/pages/project/Detail.vue'), props: true, meta: { module: 'project', remountOnId: true } },
     { path: '/document', name: 'document-home', component: () => import('@/pages/document/Home.vue'), meta: { module: 'document' } },
     { path: '/document/:id', name: 'document-reader', component: () => import('@/pages/document/Reader.vue'), props: true, meta: { module: 'document', remountOnId: true } },
-    { path: '/personal', name: 'personal-home', component: () => import('@/pages/personal/Home.vue'), meta: { module: 'personal' } },
     { path: '/:pathMatch(.*)*', redirect: '/' }
   ]
 })
@@ -91,9 +95,19 @@ router.beforeEach((to) => {
   const onboarded = settings.settings.onboarded
 
   if (!onboarded && to.name !== 'onboarding') return { name: 'onboarding' }
-  if (onboarded && to.name === 'onboarding') return { name: 'home' }
+  if (onboarded && to.name === 'onboarding') return { name: firstVisibleModule(settings.settings).home }
+  if (to.meta.module) {
+    const visible = visibleModuleTabs(settings.settings)
+    if (!visible.some((tab) => tab.key === to.meta.module)) {
+      return { name: firstVisibleModule(settings.settings).home, replace: true }
+    }
+  }
   if (to.name === 'settings') {
-    const module = settingsModule(to.query.module, to.query.tab, activeModule.value)
+    const fallback = isModuleEnabled(settings.settings, activeModule.value)
+      ? activeModule.value
+      : firstVisibleModule(settings.settings).key
+    const candidate = settingsModule(to.query.module, to.query.tab, fallback)
+    const module = isModuleEnabled(settings.settings, candidate) ? candidate : fallback
     if (to.query.module !== module) return { name: 'settings', query: { ...to.query, module }, replace: true }
     activeModule.value = module
   }

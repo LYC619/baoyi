@@ -9,7 +9,7 @@ import {initSchema} from '../electron/services/storage/schema.ts'
 import {KINDS} from '../electron/kinds/index.ts'
 import {DocumentLibrary} from '../electron/workspace/documents.ts'
 import {WorkspaceLinks} from '../electron/workspace/links.ts'
-import {PersonalLibrary} from '../electron/workspace/personal.ts'
+import {ProjectLibrary} from '../electron/kinds/project/library.ts'
 import {VIDEO_JOBS_SQL} from '../electron/kinds/video/download/jobs.ts'
 import {buildLibraryBackup,restoreLibraryBackup} from '../electron/services/storage/library-backup.ts'
 test('文字范围区分重复句，更新后按上下文重定位；歧义不能伪造精确位置',async()=>{
@@ -33,10 +33,10 @@ test('锚点持久化、来源快照、备份恢复与旧数据迁移保留原�
   const doc=await docs.register(file),anchor=makeTextAnchor('原文\n第二行',0,6,'text')
   const note=docs.annotate(doc.id,{kind:'excerpt',quote:'原文\n第二',note:'想法',location:{page:1,offset:0,anchor}})
   assert.deepEqual(note.location.anchor,anchor)
-  const owner=new PersonalLibrary(db).save({kind:'experience',name:'测试',body:'',data:{}}),links=new WorkspaceLinks(db),link=links.add('experience',owner.id,doc.id,note.id)
+  const owner=new ProjectLibrary(db).register({path:root,name:'测试项目',summary:'',category:'软件项目',source:'self',version:'',entries:[],evidence:'',suggested:true,warnings:[]}),links=new WorkspaceLinks(db),link=links.add('project',owner.id,doc.id,note.id)
   assert.deepEqual(link.location?.anchor,anchor)
   const backup=buildLibraryBackup(db);restoreLibraryBackup(db,backup);assert.deepEqual(docs.annotations(doc.id)[0].location.anchor,anchor)
-  docs.removeAnnotation(doc.id,note.id);assert.deepEqual(links.list('experience',owner.id)[0].location?.anchor,anchor)
+  docs.removeAnnotation(doc.id,note.id);assert.deepEqual(links.list('project',owner.id)[0].location?.anchor,anchor)
   assert.throws(()=>docs.annotate(doc.id,{kind:'excerpt',quote:'无效',note:'',location:{page:1,offset:0,anchor:{...anchor,end:-1}}}),/锚点|范围/)
   const pdf={...anchor,kind:'pdf' as const,regions:[{x:.1,y:.2,width:.3,height:.02}]}
   assert.deepEqual(docs.annotate(doc.id,{kind:'excerpt',quote:'原文',note:'',location:{page:1,offset:0,anchor:pdf}}).location.anchor,pdf)

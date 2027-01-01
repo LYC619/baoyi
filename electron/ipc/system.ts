@@ -8,7 +8,6 @@ import { optBool, optEnum, optNumber, optRecord, optString, optStringArray, reqA
 import { mergeCloudflarePool, mergeJmApiHosts, parseCustomIps, refreshBuiltinNetworkPool } from '../services/network/builtin-pool-updater.ts'
 import { ArchiveLibrary } from '../archive/library.ts'
 import type { AIConfig, AppSettings, Category, IdentifyLogQuery, SearchConfig, TaskRecord, TmdbConfig } from '../../src/types'
-import { assertProjectRunsStopped } from '../kinds/project/activity.ts'
 import { assertLibraryIdle } from './library-backup.ts'
 import { stopServices } from '../services/system/lifecycle.ts'
 import { removeProfileEntry } from '../services/storage/reset-files.ts'
@@ -27,7 +26,7 @@ import {
   upsertCategory
 } from '../services/taxonomy/taxonomy-store.ts'
 import { dataStats, getDb, resetData, resolveSaveBackupRoot, vaultDir } from '../services/storage/database'
-import { getSettings, patchSettings } from '../services/storage/settings-store.ts'
+import { ALL_APP_MODULES, getSettings, patchSettings } from '../services/storage/settings-store.ts'
 import { buildPrivacyPolicy, getPrivacyPolicy, isAdultVideoSourcesHidden, isOnlineComicsHidden } from '../services/privacy/policy.ts'
 import { clearTaskRecords, listTaskRecords, saveTaskRecord } from '../services/storage/task-records.ts'
 import { isPortable } from '../services/storage/portable'
@@ -204,6 +203,10 @@ export function registerSystemIpc(
   ipcMain.handle('settings:patch', async (_e, patch: Partial<AppSettings>) => {
     patch = reqRecord(patch, 'patch') as Partial<AppSettings>
     if ('language' in patch) patch.language = validateLanguageSetting(patch.language)
+    if ('enabled_modules' in patch) {
+      const raw = reqStringArray(patch.enabled_modules, 'enabled_modules', { min: 1, max: ALL_APP_MODULES.length, itemMax: 32 })
+      patch.enabled_modules = raw.map((item, i) => reqEnum(item, ALL_APP_MODULES, `enabled_modules[${i}]`))
+    }
     if ('proxy' in patch) parseProxyInput(patch.proxy ?? '')
     if ('video_online_proxy' in patch) parseProxyInput(patch.video_online_proxy ?? 'system://')
     if ('image_proxy' in patch) parseProxyInput(optString(patch.image_proxy, 'image_proxy', { allowEmpty: true, max: 2048 }) ?? '')
@@ -237,8 +240,11 @@ export function registerSystemIpc(
     }
     const prev = getSettings(getDb())
     const previousPolicy = buildPrivacyPolicy(prev.hide_hentai === true, prev.privacy_rules)
+    const prevModulesKey = (prev.enabled_modules ?? ALL_APP_MODULES).join(',')
     const next = patchSettings(getDb(), patch)
     const nextPolicy = buildPrivacyPolicy(next.hide_hentai === true, next.privacy_rules)
+    const nextModules = next.enabled_modules ?? [...ALL_APP_MODULES]
+    const modulesChanged = prevModulesKey !== nextModules.join(',')
     if ('theme' in patch) {
       const bg = next.theme === 'light' ? '#fbfbfd' : next.theme === 'ink-light' ? '#f4f0e6' : next.theme === 'ink-dark' ? '#15181a' : '#15151c'
       if (nativeTheme) nativeTheme.themeSource = (next.theme === 'light' || next.theme === 'ink-light') ? 'light' : 'dark'
@@ -248,17 +254,17 @@ export function registerSystemIpc(
     if ('search' in patch) clearSearchCache()
     if ('tmdb' in patch) clearTmdbCache()
     if ('language' in patch) setNativeLanguage(next.language, app.getPreferredSystemLanguages())
-    if (previousPolicy.fingerprint !== nextPolicy.fingerprint) {
+    if (previousPolicy.fingerprint !== nextPolicy.fingerprint || modulesChanged) {
       deps.refreshLanPrivacy()
       await Promise.all([
-        closeVideoPreview(false, 'privacy'),
+        ...((previousPolicy.fingerprint !== nextPolicy.fingerprint || !nextModules.includes('video')) ? [closeVideoPreview(false, 'privacy')] : []),
         closeArchiveAssistant(),
-        stopComicIngest(),
-        ...(isOnlineComicsHidden(nextPolicy) ? [Promise.resolve(imageSource.stop())] : [])
+        ...((previousPolicy.fingerprint !== nextPolicy.fingerprint || !nextModules.includes('image')) ? [stopComicIngest()] : []),
+        ...((isOnlineComicsHidden(nextPolicy) || !nextModules.includes('image')) ? [Promise.resolve(imageSource.stop())] : [])
       ])
-      if (!isOnlineComicsHidden(nextPolicy)) reopenComicIngest()
+      if (nextModules.includes('image') && !isOnlineComicsHidden(nextPolicy)) reopenComicIngest()
     }
-    if (isAdultVideoSourcesHidden(nextPolicy)) hanimeBrowser.close()
+    if (isAdultVideoSourcesHidden(nextPolicy) || !nextModules.includes('video')) hanimeBrowser.close()
     if ('proxy' in patch) {
       const applied = await reapplyProxy(next.proxy)
       if (!applied.ok) throw new Error(applied.message)
@@ -383,7 +389,6 @@ export function registerSystemIpc(
   ipcMain.handle('data:reset', (_e, mode: 'library' | 'all') =>
     activity.reset(async () => {
       mode = reqEnum(mode, ['library', 'all'] as const, 'mode')
-      assertProjectRunsStopped()
       assertLibraryIdle()
       const all = mode === 'all'
       const profile = app.getPath('userData')

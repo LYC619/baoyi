@@ -22,7 +22,7 @@ assert.equal(settingsModule(undefined, 'project', 'software'), 'project')
 assert.equal(settingsModule('video', 'organize', 'video'), 'video')
 assert.equal(settingsModule(undefined, 'organize', 'video'), 'video')
 assert.equal(settingsModule(undefined, 'organize', 'game'), 'game')
-assert.equal(settingsModule(undefined, 'organize', 'personal'), 'software')
+assert.equal(settingsModule(undefined, 'organize', 'project'), 'software')
 assert.equal(settingsModule(undefined, 'downloads', 'game'), 'video')
 assert.equal(settingsModule(undefined, 'saves', 'software'), 'game')
 assert.equal(settingsModule(undefined, 'document', 'software'), 'document')
@@ -35,7 +35,7 @@ assert.equal(resolveLocale('zh-CN', ['en-US']), 'zh-CN')
 for (const language of ['system','en','zh-CN']) assert.equal(validateLanguageSetting(language), language)
 for (const language of ['fr', '', null, {}, ['en']]) assert.throws(() => validateLanguageSetting(language))
 locale.value = 'en'
-assert.equal(MODULE_TABS[0].label, 'Personal')
+assert.equal(MODULE_TABS[0].label, 'Projects')
 assert.equal(tr('保存失败：{p0}', { p0: 'C:\\资料\\原文.txt' }), 'Could not save: C:\\资料\\原文.txt')
 assert.equal(tr('constructor'), 'constructor')
 assert.equal(tr('用户自己的笔记'), '用户自己的笔记')
@@ -53,7 +53,7 @@ setNativeLanguage('system', ['zh-TW'])
 assert.equal(tr('选择存档备份存放目录'), '选择存档备份存放目录')
 setLocaleReader(() => locale.value)
 locale.value = 'zh-CN'
-assert.equal(MODULE_TABS[0].label, '个人', 'constant navigation labels react without remounting or losing drafts')
+assert.equal(MODULE_TABS[0].label, '项目', 'constant navigation labels react without remounting or losing drafts')
 console.log('PASS language selection, runtime validation, live navigation labels, formatting and untouched interpolated content')
 
 applyLanguage('en')
@@ -105,12 +105,11 @@ for (const [mode, preferred, expected] of [['all', 'zh-CN', 'zh-CN'], ['all', 'e
     electron: { app: { getPath: () => '/isolated-fixture', getPreferredSystemLanguages: () => [preferred] }, dialog: { showOpenDialog: async (_win: unknown, options: any) => { pickedTitle = options.title; return { canceled: true } } } },
     '../kinds/video/tmdb': { clearTmdbCache: () => { tmdbCacheClears++ } },
     '../services/network/searchService': { clearSearchCache: () => { searchCacheClears++ } },
-    '../kinds/project/activity.ts': { assertProjectRunsStopped() {} },
     './library-backup.ts': { assertLibraryIdle() {} },
     '../services/system/lifecycle.ts': { stopServices: async (...actions: (() => unknown)[]) => { for (const action of actions) await action() } },
     '../services/storage/reset-files.ts': { removeProfileEntry: async () => {} },
     '../services/storage/database': { vaultDir: () => '/mock-vault', getDb: () => ({}), resetData: (value: string) => { resets++; if (value === 'all') settings = { ...settings, language: 'system' }; return 'reset complete' } },
-    '../services/storage/settings-store.ts': { getSettings: () => settings, patchSettings: (_db: unknown, patch: Record<string, unknown>) => { settings = { ...settings, ...patch }; return settings } },
+    '../services/storage/settings-store.ts': { ALL_APP_MODULES: ['project', 'software', 'game', 'video', 'image', 'document'], getSettings: () => settings, patchSettings: (_db: unknown, patch: Record<string, unknown>) => { settings = { ...settings, ...patch }; return settings } },
     '../services/hanime/hanime-browser.ts': { createHanimeBrowser: () => ({ close() {} }) },
     './archive.ts': { closeArchiveAssistant: async () => {} },
     './video-preview.ts': { closeVideoPreview() {} },

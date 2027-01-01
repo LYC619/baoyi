@@ -393,10 +393,6 @@ export function resetData(mode: 'library' | 'all'): ResetSummary {
     d.prepare('DELETE FROM image_download_jobs').run()
     d.prepare('DELETE FROM task_records').run()
     if (mode === 'all') {
-      // Personal records are independent of library indexes. Only factory reset clears them.
-      d.prepare('DELETE FROM personal_records').run()
-      d.prepare('DELETE FROM skill_proposal').run()
-      d.prepare('DELETE FROM workspace_sessions').run()
       d.prepare('DELETE FROM archive_actions').run()
       d.prepare('DELETE FROM archive_runs').run()
       d.prepare('DELETE FROM document_categories').run()

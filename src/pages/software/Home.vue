@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { tr } from '../../i18n/index.ts'
+import { locale, tr } from '../../i18n/index.ts'
 import { confirmDialog } from '@/composables/useDialog'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
@@ -14,16 +14,22 @@ import {
   Leaf,
   List,
   ListChecks,
+  Play,
   Plus,
   RefreshCw,
   Sparkles,
+  Table2,
   Timer,
   Unlink
 } from 'lucide-vue-next'
 import CardGrid from '@/components/software/CardGrid.vue'
 import LibraryBulkPanel from '@/components/library/LibraryBulkPanel.vue'
+import LibraryTableView from '@/components/library/LibraryTableView.vue'
 import LibraryToolbarMenu from '@/components/library/LibraryToolbarMenu.vue'
+import { softwareTableColumns } from '@/components/library/library-table-columns'
+import { sortTableRows } from '@/components/library/library-table-sort'
 import { useLibrarySelection } from '@/composables/useLibrarySelection'
+import { useLibraryView } from '@/composables/useLibraryView'
 import ReportDialog from '@/components/identify/ReportDialog.vue'
 import SearchBar from '@/components/software/SearchBar.vue'
 import Sidebar from '@/components/software/Sidebar.vue'
@@ -60,6 +66,8 @@ const {
   masteryOptions,
   sortOptions
 } = useFilter()
+const { tableDensity, tableHiddenColumns, tableSort } = useLibraryView('software')
+const swTableColumns = computed(() => softwareTableColumns(settings.settings.title_lang, store.unavailableIds))
 const ai = useAI()
 const scan = useScan()
 const bulkBusy = ref(false)
@@ -310,17 +318,22 @@ watch(
     store.pendingOnly,
     store.sort,
     groupMode.value,
-    tagGroupPrefix.value
+    tagGroupPrefix.value,
+    viewMode.value,
+    tableSort.value?.key,
+    tableSort.value?.dir
   ],
   () => {
     page.value = 1
   }
 )
+const sortedTableItems = computed(() => sortTableRows(store.items, swTableColumns.value, tableSort.value, locale.value))
 const totalPages = computed(() => Math.max(1, Math.ceil(store.items.length / Math.max(1, pageSize.value))))
 watch(totalPages, (max) => {
   if (page.value > max) page.value = max
 })
 const pagedItems = computed(() => store.items.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
+const pagedTableItems = computed(() => sortedTableItems.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 function changePage(next: number) {
   page.value = next
   content.value?.scrollTo({ top: 0 })
@@ -567,6 +580,9 @@ const emptyHint = computed(() => {
                 </button>
                 <button type="button" :aria-pressed="viewMode === 'list'" @click="setViewMode('list')">
                   <List :size="13" />{{ $t('列表') }}
+                </button>
+                <button type="button" :aria-pressed="viewMode === 'table'" @click="setViewMode('table')">
+                  <Table2 :size="13" />{{ $t('表格') }}
                 </button>
               </div>
             </div>
@@ -829,7 +845,47 @@ const emptyHint = computed(() => {
 
       <section ref="content" class="home__content">
         <template v-if="store.items.length > 0">
-          <template v-if="groupMode === 'category'">
+          <template v-if="viewMode === 'table'">
+            <LibraryTableView
+              v-model:density="tableDensity"
+              v-model:hidden-columns="tableHiddenColumns"
+              v-model:sort="tableSort"
+              :items="pagedTableItems"
+              :total-count="sortedTableItems.length"
+              external-sort
+              :columns="swTableColumns"
+              :selecting="selecting"
+              :selected-ids="selectedIds"
+              :disabled="bulkBusy || store.queryPending"
+              :caption="$t('软件表格视图')"
+              has-actions
+              @row-click="(row) => open(row.id)"
+              @row-contextmenu="openCardContext"
+              @toggle-select="selection.toggle"
+              @toggle-select-all="selectedIds.size === store.items.length ? selection.clear() : selection.selectAll()"
+            >
+              <template #actions="{ row }">
+                <button
+                  type="button"
+                  class="btn btn--subtle"
+                  :disabled="store.unavailableIds.has(row.id)"
+                  :title="$t('启动软件')"
+                  :aria-label="$t('启动软件')"
+                  @click.stop="launch(row.id)"
+                >
+                  <Play :size="13" />
+                </button>
+              </template>
+            </LibraryTableView>
+            <PaginationBar
+              :total="store.items.length"
+              :page="page"
+              :page-size="pageSize"
+              @update:page="changePage"
+              @update:page-size="pageSize = $event"
+            />
+          </template>
+          <template v-else-if="groupMode === 'category'">
             <section v-for="block in categoryBlocks" :key="block.name" class="block">
               <h2 class="block__head">
                 <component :is="categories.iconComponent(block.name)" :size="15" />
@@ -838,7 +894,7 @@ const emptyHint = computed(() => {
               </h2>
               <CardGrid
                 :items="block.items"
-                :view="viewMode"
+                :view="viewMode === 'list' ? 'list' : 'grid'"
                 :unused-days="settings.settings.unused_days"
                 :selectable="selecting"
                 :selected-ids="selectedIds"
@@ -869,7 +925,7 @@ const emptyHint = computed(() => {
               </h2>
               <CardGrid
                 :items="block.items"
-                :view="viewMode"
+                :view="viewMode === 'list' ? 'list' : 'grid'"
                 :unused-days="settings.settings.unused_days"
                 :selectable="selecting"
                 :selected-ids="selectedIds"
@@ -886,7 +942,7 @@ const emptyHint = computed(() => {
           <CardGrid
             v-else
             :items="pagedItems"
-            :view="viewMode"
+            :view="viewMode === 'list' ? 'list' : 'grid'"
             :unused-days="settings.settings.unused_days"
             :selectable="selecting"
             :selected-ids="selectedIds"
@@ -898,7 +954,7 @@ const emptyHint = computed(() => {
             @context="openCardContext"
           />
           <PaginationBar
-            v-if="groupMode === 'none'"
+            v-if="viewMode !== 'table' && groupMode === 'none'"
             :total="store.items.length"
             :page="page"
             :page-size="pageSize"

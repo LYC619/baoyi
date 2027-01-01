@@ -15,7 +15,9 @@ import {
   RefreshCw,
   Sparkles,
   Trash2,
+  Wrench,
 } from 'lucide-vue-next'
+import PluginRunDialog from '@/components/plugins/PluginRunDialog.vue'
 import UnifiedVideoPlayer, { type UnifiedPlayerEpisode } from '@/components/video/UnifiedVideoPlayer.vue'
 import VideoCollectDialog, { type CollectDialogChoice } from '@/components/video/VideoCollectDialog.vue'
 import VideoSourceDialog from '@/components/video/VideoSourceDialog.vue'
@@ -179,7 +181,29 @@ const itemHidden = computed(
 )
 const organizeMode = ref<'relocate' | 'history' | ''>('')
 const episodeArtworkOpen = ref(false)
+const toolsOpen = ref(false)
 const organizeReturnFocus = ref<HTMLElement | null>(null)
+
+const localToolEpisodes = computed(() => {
+  const out: Array<{ label: string; path: string }> = []
+  const seen = new Set<string>()
+  for (const ep of library.value?.contents || []) {
+    const videoAsset = ep.assets?.find((a) => a.role === 'video' && a.state !== 'missing' && a.state !== 'offline')
+    const file = videoAsset?.path || (ep.path && !/^baoyi-remote:/i.test(ep.path) ? ep.path : '')
+    if (!file || seen.has(file.toLowerCase())) continue
+    seen.add(file.toLowerCase())
+    out.push({ label: ep.display_label || ep.title || file.split(/[\\/]/).pop() || file, path: file })
+  }
+  if (
+    !out.length &&
+    item.value?.path &&
+    !/^baoyi-remote:/i.test(item.value.path) &&
+    /\.(mp4|mkv|mov|avi|webm|ts|m4v|flv|wmv)$/i.test(item.value.path)
+  ) {
+    out.push({ label: videoTitle(item.value), path: item.value.path })
+  }
+  return out
+})
 
 watch(
   itemHidden,
@@ -694,6 +718,16 @@ async function afterRemoval(_detachedId: string, action: string): Promise<void> 
             <button class="btn btn--ghost" :title="$t('搜索作品或粘贴来源链接，绑定后可更新资料与补集')" :aria-label="$t('关联来源')" @click="sourceOpen=true"><Link2 :size="15"/>{{ $t('关联来源') }}</button>
             <button class="btn btn--ghost" :disabled="reidentifying" :title="item.category===HENTAI_CATEGORY ? $t('按本地文件与里番资料库识别片名、封面和标签（将调用 AI 模型）') : $t('按本地文件名识别片名、封面与资料（将调用 AI 模型）')" :aria-label="$t('AI 识别')" @click="reidentify(item.category===HENTAI_CATEGORY)"><Sparkles :size="15"/>{{ $t('AI 识别') }}</button>
           </template>
+          <button
+            v-if="localToolEpisodes.length && item.storage_state !== 'remote'"
+            type="button"
+            class="btn btn--ghost"
+            :title="$t('使用本地插件对本视频提取音频、压缩瘦身、加字幕或截取片段')"
+            :aria-label="$t('实用工具')"
+            @click="toolsOpen = true"
+          >
+            <Wrench :size="15" />{{ $t('实用工具') }}
+          </button>
         </div>
         <div class="head__actions">
           <button class="btn detail__play" :class="playable?'btn--primary':'btn--ghost'" :disabled="playing || !playable" :title="playable ? $t('用外部播放器打开本地视频') : $t('尚未下载到本地，请使用在线播放或先下载')" :aria-label="$t('播放')" @click="play"><Play :size="15"/>{{ $t('播放') }}</button>
@@ -740,6 +774,12 @@ async function afterRemoval(_detachedId: string, action: string): Promise<void> 
         :without-season="item.category === HENTAI_CATEGORY"
         @close="episodeArtworkOpen = false"
         @changed="refreshLibrary"
+      />
+      <PluginRunDialog
+        v-if="toolsOpen && item && localToolEpisodes.length"
+        :title="$t('实用工具 · {p0}', { p0: videoTitle(item) })"
+        :episodes="localToolEpisodes"
+        @close="toolsOpen = false"
       />
 
       <main class="body">

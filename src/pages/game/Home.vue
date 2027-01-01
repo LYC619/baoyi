@@ -4,10 +4,13 @@ import { isWindowsGameEntry } from '@/utils/game-entry'
 import LibraryToolbarMenu from '@/components/library/LibraryToolbarMenu.vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
-import { AlertTriangle, FilePlus, FolderPlus, FolderSync, Image, ListChecks, RefreshCw, Search, X } from 'lucide-vue-next'
+import { AlertTriangle, FilePlus, FolderPlus, FolderSync, Image, LayoutGrid, ListChecks, RefreshCw, Search, Table2, X } from 'lucide-vue-next'
 import GameCard from '@/components/game/GameCard.vue'
 import GameOrganizeDialog from '@/components/game/GameOrganizeDialog.vue'
 import LibraryBulkPanel from '@/components/library/LibraryBulkPanel.vue'
+import LibraryTableView from '@/components/library/LibraryTableView.vue'
+import { gameTableColumns } from '@/components/library/library-table-columns'
+import { sortTableRows } from '@/components/library/library-table-sort'
 import { useLibrarySelection } from '@/composables/useLibrarySelection'
 import Sidebar from '@/components/game/Sidebar.vue'
 import CardContextMenu, { type ContextMenuItem } from '@/components/ui/CardContextMenu.vue'
@@ -42,20 +45,23 @@ function onSearchEscape(): void {
   searchInput.value?.blur()
 }
 
-const { grouping, cardSize, coverShape } = useLibraryView('game')
+const { grouping, cardSize, coverShape, layout, tableDensity, tableHiddenColumns, tableSort } = useLibraryView('game')
+const gameCols = computed(() => gameTableColumns(PLAY_STATUS_LABEL, SAVE_STATUS_LABEL))
 const page = ref(1)
 const pageSize = ref(Number(typeof localStorage !== 'undefined' ? localStorage.getItem('baoyi.game.pageSize') : 0) || 60)
 watch(pageSize, (v) => {
   if (typeof localStorage !== 'undefined') localStorage.setItem('baoyi.game.pageSize', String(v))
 })
-watch(() => [store.activeKey, store.keyword, store.sort, store.statusFilter, store.saveFilter, grouping.value], () => {
+watch(() => [store.activeKey, store.keyword, store.sort, store.statusFilter, store.saveFilter, grouping.value, layout.value, tableSort.value?.key, tableSort.value?.dir], () => {
   page.value = 1
 })
+const sortedTableItems = computed(() => sortTableRows(store.items, gameCols.value, tableSort.value, locale.value))
 const totalPages = computed(() => Math.max(1, Math.ceil(store.items.length / Math.max(1, pageSize.value))))
 watch(totalPages, (max) => {
   if (page.value > max) page.value = max
 })
 const pagedItems = computed(() => store.items.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
+const pagedTableItems = computed(() => sortedTableItems.value.slice((page.value - 1) * pageSize.value, page.value * pageSize.value))
 function changePage(next: number) {
   page.value = next
   content.value?.scrollTo({ top: 0 })
@@ -602,13 +608,24 @@ const emptyHint = computed(() => {
 
           <LibraryToolbarMenu :label="$t('视图')">
             <div class="view-section">
+              <span>{{ $t('展示样式') }}</span>
+              <div class="view-seg">
+                <button type="button" :aria-pressed="layout !== 'table'" @click="layout = 'grid'">
+                  <LayoutGrid :size="13" />{{ $t('海报墙') }}
+                </button>
+                <button type="button" :aria-pressed="layout === 'table'" @click="layout = 'table'">
+                  <Table2 :size="13" />{{ $t('表格') }}
+                </button>
+              </div>
+            </div>
+            <div v-if="layout !== 'table'" class="view-section">
               <span>{{ $t('封面形状') }}</span>
               <div class="view-seg">
                 <button :aria-pressed="coverShape === 'portrait'" @click="coverShape = 'portrait'">{{ $t('竖版 2:3') }}</button>
                 <button :aria-pressed="coverShape === 'landscape'" @click="coverShape = 'landscape'">{{ $t('横版 16:9') }}</button>
               </div>
             </div>
-            <div class="view-section">
+            <div v-if="layout !== 'table'" class="view-section">
               <span>{{ $t('分组') }}</span>
               <div class="view-seg">
                 <button
@@ -621,7 +638,7 @@ const emptyHint = computed(() => {
                 </button>
               </div>
             </div>
-            <label class="card-size">
+            <label v-if="layout !== 'table'" class="card-size">
               {{ $t('卡片大小 {p0} px', { p0: cardSize }) }}
               <input v-model.number="cardSize" type="range" min="110" max="260" step="10" :aria-label="$t('游戏卡片大小')" />
             </label>
@@ -817,36 +834,64 @@ const emptyHint = computed(() => {
 
       <section ref="content" class="home__content">
         <template v-if="store.items.length > 0">
-          <section v-for="block in blocks" :key="block.key" class="game-group">
-            <h2 v-if="block.name">{{ block.name }} <small>{{ block.items.length }}</small></h2>
-            <div
-              class="wall"
-              :style="{
-                gridTemplateColumns: `repeat(auto-fill, minmax(${coverShape === 'landscape' ? Math.round(cardSize * 1.55) : cardSize}px, 1fr))`
-              }"
-            >
-              <GameCard
-                v-for="g in block.items"
-                :key="g.id"
-                :item="g"
-                :cover-shape="coverShape"
-                :selectable="selecting"
-                :selected="selectedIds.has(g.id)"
-                :locked="bulkBusy || store.queryPending"
-                @open="open"
-                @select="toggleSelected"
-                @context="openCardContext"
-              />
-            </div>
-          </section>
-          <PaginationBar
-            v-if="grouping === 'none'"
-            :total="store.items.length"
-            :page="page"
-            :page-size="pageSize"
-            @update:page="changePage"
-            @update:page-size="pageSize = $event"
-          />
+          <template v-if="layout === 'table'">
+            <LibraryTableView
+              v-model:density="tableDensity"
+              v-model:hidden-columns="tableHiddenColumns"
+              v-model:sort="tableSort"
+              :items="pagedTableItems"
+              :total-count="sortedTableItems.length"
+              external-sort
+              :columns="gameCols"
+              :selecting="selecting"
+              :selected-ids="selectedIds"
+              :disabled="bulkBusy || store.queryPending"
+              :caption="$t('游戏表格视图')"
+              @row-click="(row) => open(row.id)"
+              @row-contextmenu="openCardContext"
+              @toggle-select="toggleSelected"
+              @toggle-select-all="selectedIds.size === store.items.length ? selection.clear() : selection.selectAll()"
+            />
+            <PaginationBar
+              :total="store.items.length"
+              :page="page"
+              :page-size="pageSize"
+              @update:page="changePage"
+              @update:page-size="pageSize = $event"
+            />
+          </template>
+          <template v-else>
+            <section v-for="block in blocks" :key="block.key" class="game-group">
+              <h2 v-if="block.name">{{ block.name }} <small>{{ block.items.length }}</small></h2>
+              <div
+                class="wall"
+                :style="{
+                  gridTemplateColumns: `repeat(auto-fill, minmax(${coverShape === 'landscape' ? Math.round(cardSize * 1.55) : cardSize}px, 1fr))`
+                }"
+              >
+                <GameCard
+                  v-for="g in block.items"
+                  :key="g.id"
+                  :item="g"
+                  :cover-shape="coverShape"
+                  :selectable="selecting"
+                  :selected="selectedIds.has(g.id)"
+                  :locked="bulkBusy || store.queryPending"
+                  @open="open"
+                  @select="toggleSelected"
+                  @context="openCardContext"
+                />
+              </div>
+            </section>
+            <PaginationBar
+              v-if="grouping === 'none'"
+              :total="store.items.length"
+              :page="page"
+              :page-size="pageSize"
+              @update:page="changePage"
+              @update:page-size="pageSize = $event"
+            />
+          </template>
         </template>
         <div v-else-if="!store.loading" class="empty">
           <h2>{{ emptyHint.title }}</h2>

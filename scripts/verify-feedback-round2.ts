@@ -94,8 +94,8 @@ test('archive IPC sends while downloads are busy, while writes and restore remai
   class Assistant{constructor(options:any){operation=options.operation}async send(){sent++;return {status:'running'}}}
   const load=createRendererLoader({'node:path':{default:path},electron:{app:{getPath:()=>os.tmpdir(),getAppPath:()=>process.cwd(),on:()=>{}},},
     '../services/storage/database.ts': { getDb:()=>db, vaultDir:()=>os.tmpdir() },
-    '../services/storage/settings-store.ts': { getSettings:()=>({hide_hentai:false,ai:{},ai_profiles:[]}) },
-    '../kinds/game/service.ts':{},'../kinds/video/service.ts':{},'../kinds/project/handoff.ts':{},'../workspace/timeline.ts':{},
+    '../services/storage/settings-store.ts': { getSettings:()=>({hide_hentai:false,ai:{},ai_profiles:[]}), getEnabledModules:()=>['project','software','game','video','image','document'] },
+    '../kinds/game/service.ts':{},'../kinds/video/service.ts':{},'../workspace/timeline.ts':{},
     '../workspace/document-insight-service.ts':{},'../workspace/document-insights.ts':{},'../workspace/documents.ts':{},'../workspace/preferences.ts':{},
     '../archive/service.ts':{ArchiveAssistant:Assistant},'../workspace/activity.ts':{workspaceOperation:(fn:Function)=>fn()},
     './library-backup.ts':{assertLibraryIdle:()=>{throw new Error('下载进行中')},libraryRestoreInProgress:()=>restore}

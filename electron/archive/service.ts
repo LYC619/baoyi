@@ -12,10 +12,11 @@ import {ARCHIVE_TOOLS,ARCHIVE_SYSTEM} from './tools.ts'
 import {DocumentLibrary} from '../workspace/documents.ts'
 import {DocumentFiles,actualDirectory} from '../workspace/document-files.ts'
 import {WorkspaceLinks} from '../workspace/links.ts'
-import {SkillProfiles} from '../workspace/skill-profiles.ts'
+import {TimelineLibrary} from '../workspace/timeline.ts'
+import {ProjectLibrary} from '../kinds/project/library.ts'
+import {projectGitCache} from '../kinds/project/git-status.ts'
 import * as v from '../workspace/validation.ts'
 import {jsonTextPage} from '../services/agent/context.ts'
-import {projectWorkbenchSnapshot} from '../kinds/project/handoff.ts'
 import {archiveTurnMode} from './turn-policy.ts'
 
 interface Options {
@@ -85,10 +86,10 @@ export class ArchiveAssistant {
     }catch(e){await Promise.allSettled(this.toolCalls);if(this.current()){run.status=controller.signal.aborted?'interrupted':'failed';run.error=(e as Error).message;run.updatedAt=Date.now();this.previews.clear();this.resultPages.clear();this.active=null;this.controller=null;this.save(run);this.emit({sessionId:run.sessionId,event:'finished',run:{...run}})}}
     finally{if(this.controller===controller){this.active=null;this.controller=null;this.previews.clear();this.resultPages.clear()}if(this.current())this.options.changed()}
   }
-  async runWorkflow(input:{kind:'project_prompt'|'document_insight';text:string;config:AIConfig;tools:HermesTool[];system:string;execute:(name:string,args:Record<string,any>)=>Promise<unknown>;priority?:'interactive'|'background';signal?:AbortSignal}){
+  async runWorkflow(input:{kind:'document_insight';text:string;config:AIConfig;tools:HermesTool[];system:string;execute:(name:string,args:Record<string,any>)=>Promise<unknown>;priority?:'interactive'|'background';signal?:AbortSignal}){
     if(!this.current())throw new Error('资料库或隐私范围已变化，请重新开始')
     if(this.active)throw new Error('归档助理正在处理任务，请等待完成或先停止')
-    if(!input.config.enabled||!input.config.model||!input.config.api_url||!input.config.api_key)throw new Error('请先配置模型，或复制本地交接模板')
+    if(!input.config.enabled||!input.config.model||!input.config.api_url||!input.config.api_key)throw new Error('请先在设置中启用并配置 AI 模型')
     const sessionId=randomUUID(),controller=new AbortController(),now=Date.now()
     input.signal?.throwIfAborted()
     let deadline:ReturnType<typeof setTimeout>|undefined
@@ -169,7 +170,7 @@ export class ArchiveAssistant {
       case 'archive_result':return this.resultPage(sessionId,args.cursor)
       case 'archive_search':result=lib.search(args);break
       case 'archive_get':result=lib.get(args.id);break
-      case 'archive_project_workbench':lib.sourceById(args.id);result=await projectWorkbenchSnapshot(db,args.id,this.controller?.signal);break
+      case 'archive_project_workbench':lib.sourceById(args.id);result=await this.projectWorkbench(args.id);break
       case 'archive_catalog':result=lib.catalog();break
       case 'archive_create_category':result=await this.options.operation(async()=>lib.createTaxonomy(args as any));this.options.changed();break
       case 'archive_read':result=await lib.read(args.id,args);break
@@ -178,20 +179,17 @@ export class ArchiveAssistant {
       case 'archive_project_search':result=await lib.projectSearch(args.id,args.path,args.query,args.cursor);break
       case 'archive_check':result=await lib.check(args.ids);break
       case 'archive_update':result=await this.options.operation(async()=>lib.update(sessionId,args.changes,args.reason));this.options.changed();break
-      case 'archive_create_personal':result=await this.options.operation(async()=>lib.createPersonal(sessionId,args));this.options.changed();break
       case 'archive_actions':result=lib.actions(args.sessionId||sessionId);break
       case 'archive_undo':result=await this.options.operation(async()=>lib.undo(args.id));this.options.changed();break
       case 'archive_relocate':lib.get(args.id);result=await this.options.operation(async()=>{await docs.relocate(args.id,v.text(args.file,'文件位置',4096));return {relocated:true,source:lib.get(args.id)}});this.options.changed();break
       case 'archive_locate':result=await this.locate(args.id,args.directory);break
       case 'archive_organize':result=await this.organize(args,files);break
       case 'archive_link':{
-        const links=new WorkspaceLinks(db,this.options.hideHentai())
+        const links=new WorkspaceLinks(db,lib.policy(),lib.enabledModules())
         if(args.action==='list')result=links.list(args.owner,args.ownerId)
         else result=await this.options.operation(async()=>{if(args.action==='add'){lib.get(args.resourceId);return links.add(args.owner,args.ownerId,args.resourceId,args.annotationId)}if(args.action==='remove'){links.remove(args.owner,args.ownerId,args.linkId);return {removed:true}}throw new Error('关联操作无效')})
         this.options.changed();break
       }
-      case 'archive_skill':{const skills=new SkillProfiles(db);if(args.action==='list')result={cards:skills.list(),proposals:skills.proposals()};else result=await this.options.operation(async()=>{if(args.action==='propose')return skills.propose(args.input);if(args.action==='record')return skills.record(args.input);throw new Error('技能操作无效')});this.options.changed();break}
-      case 'archive_history':result=this.legacyHistory(args);break
       case 'archive_web_search':{
         const query=v.text(args.query,'公开搜索词',500)
         if(!query||/[a-z]:[\\/]|\\|\/(?:Users|home|root|AppData)\//i.test(query))throw new Error('请使用公开名称或关键词搜索，不要包含本地路径')
@@ -227,15 +225,17 @@ export class ArchiveAssistant {
     }
     throw new Error('文件整理操作无效')
   }
-  private legacyHistory(args:any){
-    // Old transcripts have no privacy provenance and may contain cached sources.
-    if(this.options.hideHentai())return {items:[],reason:'旧对话没有记录隐私范围。请在设置中关闭里番隐藏后读取旧历史；当前归档助理的新对话不受影响。'}
-    const query=v.text(args.query||'','历史关键词',200).toLowerCase(),out:any[]=[]
-    for(const kind of ['workspace','project']){if(args.kind&&args.kind!==kind)continue;for(const row of this.options.db.prepare(`SELECT * FROM ${kind}_sessions ORDER BY updated_at DESC LIMIT 200`).all() as any[]){
-      if(args.id&&args.id!==row.id)continue
-      const payload=String(row.payload)
-      if(query&&!(row.title+' '+payload).toLowerCase().includes(query))continue
-      out.push({id:row.id,kind,title:row.title,updatedAt:row.updated_at,...(args.id?{history:JSON.parse(payload)}:{})})
-    }}return {items:out.slice(0,args.id?1:30)}
+  private async projectWorkbench(id:string){
+    const db=this.options.db,project=new ProjectLibrary(db).get(id)
+    if(!project)throw new Error('项目不存在')
+    const context=new TimelineLibrary(db).context(id)
+    if(project.isWebOnly||!project.path){
+      return {projectId:project.id,name:project.name,path:'',repoUrl:project.repoUrl,isWebOnly:true,category:project.category,state:project.state,context,contextRevision:context.revision,git:{available:false,branch:'',changed:0,status:'',message:'纯网页参考项目尚未绑定本地目录',readAt:Date.now(),head:'',repoPath:'',candidates:[],truncated:false},readAt:Date.now()}
+    }
+    let repoPath=''
+    const savedRepo=(db.prepare('SELECT value FROM settings WHERE key=?').get('project_repository:'+id) as {value:string}|undefined)?.value
+    if(savedRepo){try{const parsed=JSON.parse(savedRepo);if(parsed?.root===project.path)repoPath=parsed.repoPath||''}catch{}}
+    const git=await projectGitCache.read(project.path,{repoPath})
+    return {projectId:project.id,name:project.name,path:project.path,repoUrl:project.repoUrl,isWebOnly:false,category:project.category,state:project.state,context,contextRevision:context.revision,git,readAt:Date.now()}
   }
 }
